@@ -793,6 +793,106 @@ final class ConversationUITests: XCTestCase {
         snap("cold-start-changed-revision-isolated")
     }
 
+    func testColdFailurePreservesOutboxAndSameOriginRepairCannotReplayIt() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["MAIRON_COLD_CACHE_RELAY_DIR"],
+              let container = env["MAIRON_COLD_CACHE_APP_CONTAINER"] else {
+            throw XCTSkip("Requires the disposable signed app and its controlled loopback relay")
+        }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        app.launchEnvironment["MAIRON_COLD_CACHE_RELAY_DIR"] = directory
+        defer { app.terminate() }
+        func file(_ name: String) -> URL { root.appendingPathComponent(name) }
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: file(name).path) }
+        func write(_ name: String, _ string: String = "") throws {
+            try Data(string.utf8).write(to: file(name), options: .atomic)
+        }
+        func wait(_ name: String, seconds: TimeInterval = 11) {
+            let deadline = ProcessInfo.processInfo.systemUptime + seconds
+            while !exists(name), ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            XCTAssertTrue(exists(name), "Missing expected receipt: \(name)")
+        }
+        func read(_ name: String) throws -> String {
+            wait(name)
+            return try String(contentsOf: file(name), encoding: .utf8)
+        }
+        func launch(_ phase: String, _ mode: String) throws {
+            try write("phase", phase)
+            app.launchEnvironment["MAIRON_UI_MUTABLE_FIXTURE"] = mode
+            app.launch()
+            openTab(app, "Chat")
+            wait("lanes-held-\(phase)")
+            XCTAssertFalse(exists("release-\(phase)"))
+        }
+        let composer = app.descendants(matching: .any)["lane-composer"].firstMatch
+        let queued = app.staticTexts["Synthetic original-pair queued row"]
+        let uncertain = app.staticTexts["Synthetic original-pair uncertain row"]
+        let outgoing = app.buttons["lane-send"]
+        let originalDraft = "Synthetic original-pair draft"
+
+        try launch("mutable-seed", "seed")
+        try write("release-mutable-seed")
+        wait("mutable-seed-nonce")
+        XCTAssertTrue(queued.waitForExistence(timeout: 8))
+        XCTAssertTrue(uncertain.exists)
+        XCTAssertEqual(composer.value as? String, originalDraft)
+        app.terminate()
+
+        try launch("mutable-failure", "failure")
+        XCTAssertEqual(try read("mutable-failure-starting"), "preserved/readonly")
+        XCTAssertTrue(composer.exists)
+        XCTAssertFalse(composer.isEnabled)
+        XCTAssertFalse(outgoing.isEnabled)
+        XCTAssertFalse(queued.exists)
+        XCTAssertFalse(uncertain.exists)
+        XCTAssertNotEqual(composer.value as? String, originalDraft)
+        if app.buttons["lane-choose-recipient"].firstMatch.isHittable {
+            app.buttons["lane-choose-recipient"].firstMatch.tap()
+            let coldLane = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] 'Instinct' AND label CONTAINS[c] 'offline'")).firstMatch
+            if coldLane.isHittable { coldLane.tap() }
+            let cancel = app.buttons["Cancel"]
+            if cancel.isHittable { cancel.tap() }
+        }
+        try write("release-mutable-failure")
+        wait("mutable-failure-returned")
+        XCTAssertEqual(try read("mutable-failure-failed"), "preserved/readonly")
+        XCTAssertFalse(queued.exists)
+        XCTAssertFalse(uncertain.exists)
+        app.terminate()
+
+        try launch("mutable-recovery", "recovered")
+        XCTAssertEqual(try read("mutable-recovered-starting"), "preserved/readonly")
+        try write("release-mutable-recovery")
+        XCTAssertEqual(try read("mutable-recovered-verified"), "preserved/verified")
+        XCTAssertTrue(queued.waitForExistence(timeout: 8))
+        XCTAssertTrue(uncertain.exists)
+        XCTAssertEqual(composer.value as? String, originalDraft)
+        snap("mutable-original-scope-restored")
+        app.terminate()
+
+        // Same loopback URL and same server lane revision, but a different real
+        // transfer nonce and Keychain bearer for this disposable simulator app.
+        let transfer = URL(fileURLWithPath: container, isDirectory: true)
+            .appendingPathComponent("Library/Caches/mairon-chat.json")
+        try Data(contentsOf: file("replacement-pairing.json")).write(to: transfer, options: .atomic)
+        try launch("mutable-repaired", "repaired")
+        XCTAssertEqual(try read("mutable-repaired-starting"), "preserved/readonly")
+        try write("release-mutable-repaired")
+        wait("mutable-new-pair-lanes")
+        XCTAssertEqual(try read("mutable-repaired-verified"), "preserved/verified")
+        wait("mutable-new-pair-thread")
+        XCTAssertFalse(queued.exists)
+        XCTAssertFalse(uncertain.exists)
+        XCTAssertNotEqual(composer.value as? String, originalDraft)
+        XCTAssertFalse(exists("mutable-new-pair-send"))
+        XCTAssertFalse(exists("mutable-new-pair-status"))
+        XCTAssertFalse(exists("unexpected-operation"))
+        snap("mutable-repaired-scope-isolated")
+    }
+
     func testPassiveTailUpdateKeepsUnfocusedReaderUntilPillTap() {
         let app = fixtureApp("populated", lanes: true, extraEnv: [
             "MAIRON_UI_EDITOR_REFRESH_PROOF": "1", "MAIRON_UI_PASSIVE_ARRIVAL_PROOF": "1",

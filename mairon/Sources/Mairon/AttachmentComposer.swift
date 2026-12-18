@@ -16,6 +16,13 @@ import PhotosUI
 struct AttachmentScope: Hashable, Sendable {
     let origin: String
     let laneID: String
+    var pairing: String? = nil
+    var revision: String? = nil
+
+    var storageLane: String {
+        guard let pairing, let revision else { return laneID }
+        return laneID + "\u{0}" + pairing + "\u{0}" + revision
+    }
 }
 
 struct ThreadAttachment: Codable, Identifiable, Equatable, Sendable {
@@ -39,7 +46,7 @@ enum ThreadAttachmentStore {
     static let maximumBytes = 32 * 1024 * 1024
 
     static func metadataKey(scope: AttachmentScope, purpose: String) -> String {
-        "mairon.threadAttachment.\(digest(scope.origin + "\u{0}" + scope.laneID)).\(digest(purpose))"
+        "mairon.threadAttachment.\(digest(scope.origin + "\u{0}" + scope.storageLane)).\(digest(purpose))"
     }
 
     static func write(_ data: Data, attachment: ThreadAttachment, scope: AttachmentScope) throws {
@@ -135,7 +142,7 @@ enum ThreadAttachmentStore {
                                                create: true)
             .appending(path: "Mairon/ThreadAttachments", directoryHint: .isDirectory)
         let originDirectory = base.appending(path: digest(scope.origin), directoryHint: .isDirectory)
-        let laneDirectory = originDirectory.appending(path: digest(scope.laneID), directoryHint: .isDirectory)
+        let laneDirectory = originDirectory.appending(path: digest(scope.storageLane), directoryHint: .isDirectory)
         #if os(iOS)
         try FileManager.default.createDirectory(at: laneDirectory, withIntermediateDirectories: true,
                                                 attributes: [.protectionKey: FileProtectionType.complete])

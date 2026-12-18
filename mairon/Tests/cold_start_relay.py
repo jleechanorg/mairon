@@ -10,7 +10,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PHASES = ("seed", "same", "changed")
+PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired")
 ROWS = {
     "seed": ("cold-a", "Cold launch seed row", 1_800_000_000_000, 1),
     "same": ("cold-b", "Same revision appended row", 1_800_000_001_000, 2),
@@ -23,7 +23,7 @@ def cursor(sequence):
 
 
 def row(name):
-    guid, text, ts, _seq = ROWS[name]
+    guid, text, ts, _seq = ROWS["seed" if name.startswith("mutable-") else name]
     return {"guid": guid, "text": text, "ts": ts}
 
 
@@ -40,7 +40,7 @@ def private_open(path, flags):
     return os.open(path, flags, 0o600)
 
 
-def make_handler(root, bearer):
+def make_handler(root, bearer, replacement):
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
@@ -58,9 +58,10 @@ def make_handler(root, bearer):
             return True
 
         def do_POST(self):
-            if self.path != "/v1/chat" or not secrets.compare_digest(
-                self.headers.get("Authorization", ""), f"Bearer {bearer}"
-            ):
+            auth = self.headers.get("Authorization", "")
+            original = secrets.compare_digest(auth, f"Bearer {bearer}")
+            repaired = secrets.compare_digest(auth, f"Bearer {replacement}")
+            if self.path != "/v1/chat" or not (original or repaired):
                 self.send_json(403, {"error": "not a fixture request"})
                 return
             try:
@@ -75,6 +76,8 @@ def make_handler(root, bearer):
             except (OSError, ValueError, KeyError, TypeError):
                 self.send_json(400, {"error": "invalid fixture request"})
                 return
+            if phase == "mutable-repaired" and repaired:
+                (root / f"mutable-new-pair-{op if op in ('lanes', 'status', 'send', 'thread') else 'unexpected'}").touch()
             if op == "ping":
                 self.send_json(200, {"ok": True})
             elif op == "lanes":
@@ -86,8 +89,13 @@ def make_handler(root, bearer):
                         self.send_json(503, {"error": "fixture gate timed out"})
                         return
                     time.sleep(0.04)
+                if phase == "mutable-failure":
+                    (root / "mutable-failure-returned").touch()
+                    self.send_json(503, {"error": "deliberate destination failure"})
+                    return
                 reply = {"lanes": [{"id": "instinct", "name": "Instinct", "kind": "assistant",
-                                    "online": True, "revision": ("b" if phase == "changed" else "a") * 64}]}
+                                    "online": phase not in ("mutable-seed", "mutable-recovery"),
+                                    "revision": ("b" if phase == "changed" else "a") * 64}]}
                 if self.send_json(200, reply):
                     (root / f"lanes-served-{phase}").touch()
             elif op == "thread" and req.get("lane") == "instinct":
@@ -96,7 +104,7 @@ def make_handler(root, bearer):
                     self.send_json(409, {"error": "thread requested before validation"})
                     return
                 (root / f"thread-requested-{phase}").touch()
-                latest = cursor(ROWS[phase][3])
+                latest = cursor(ROWS["seed" if phase.startswith("mutable-") else phase][3])
                 after = req.get("after")
                 if phase == "same" and after == cursor(1):
                     (root / "same-cursor-verified").touch()
@@ -110,6 +118,11 @@ def make_handler(root, bearer):
                     time.sleep(0.15)
                 self.send_json(200, {"items": items, "next_after": latest,
                                      "epoch": "cold-b" if phase == "changed" else "cold-a"})
+            elif op == "status" and original and phase in ("mutable-seed", "mutable-recovery"):
+                # Keep the seeded uncertain record unchanged while the test audits its storage.
+                (root / f"mutable-original-status-{phase}").touch()
+                time.sleep(20)
+                self.send_json(503, {"error": "test status remained unconfirmed"})
             else:
                 (root / "unexpected-operation").touch()
                 self.send_json(405, {"error": "fixture does not send or mutate"})
@@ -126,17 +139,18 @@ def main():
     root = args.root.resolve()
     if not root.is_dir() or any(root.glob("lanes-*")) or (root / "pairing-transfer.json").exists():
         parser.error("use a fresh private scratch directory")
-    bearer = secrets.token_hex(32)
+    bearer, replacement = secrets.token_hex(32), secrets.token_hex(32)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(args.cert, args.key)
-    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(root, bearer)) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(root, bearer, replacement)) as server:
         server.socket = context.wrap_socket(server.socket, server_side=True)
         (root / "phase").write_text("seed", encoding="utf-8")
-        write_json(root / "pairing-transfer.json", {
-            "endpoint": f"https://127.0.0.1:{server.server_port}",
-            "nonce": str(uuid.uuid4()), "contact": "cold-start-fixture@example.invalid",
-            "bearer": bearer, "expires": time.time() + 270,
-        })
+        for name, credential in (("pairing-transfer", bearer), ("replacement-pairing", replacement)):
+            write_json(root / f"{name}.json", {
+                "endpoint": f"https://127.0.0.1:{server.server_port}",
+                "nonce": str(uuid.uuid4()), "contact": "cold-start-fixture@example.invalid",
+                "bearer": credential, "expires": time.time() + 270,
+            })
         server.serve_forever(poll_interval=0.1)
 
 

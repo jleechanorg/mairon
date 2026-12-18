@@ -54,8 +54,9 @@ jobs:
         run: |
           set -euo pipefail
           sim="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d.get("isAvailable") and d["name"] == "iPhone 17"))')"
+          sim_arch="$(uname -m)"
           xcodebuild test -project mairon/Mairon.xcodeproj -scheme Mairon \
-            -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
+            -destination "platform=iOS Simulator,id=$sim,arch=$sim_arch" -parallel-testing-enabled NO \
             -only-testing:MaironUITests/ConversationUITests/testChatIsFirstAndSelectedOnLaunch \
             -only-testing:MaironUITests/ConversationUITests/testReplyActionSendsFlatAndKeepsAssociationOnLane \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+            ARCHS="$sim_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO

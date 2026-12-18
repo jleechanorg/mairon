@@ -104,6 +104,7 @@ instead of handing them back.
 After Stage 5 and every exact-head gate, merge authorized `jleechanorg/ai_pet`, `jleechanorg/worldai_2d` and
 Mairon `jleechanorg/mairon` PRs into `origin/main`; use only an existing authorized project
 promotion route. Before any merge, identify that route and its single writer, including CI ownership.
+- **WorldAI Stage 5 standing merge** (`worldarchitect.ai` PRs of at most 150 prod LOC, Jeffrey 2026-12-18 12:39 PM PT): requires `/pr` Stage 5 **with captioned video evidence**, and all `testing_ui/` tests must align **100% with user stories**.
 
 If merging automatically promotes, verify promotion authority, account, exact target, audience and locks
 before merging. Verify that the workflow deploys the exact merge-event SHA, not a moving branch. Hold a

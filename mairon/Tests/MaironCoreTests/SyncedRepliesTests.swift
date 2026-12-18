@@ -113,6 +113,49 @@ final class SyncedRepliesTests: XCTestCase {
         XCTAssertFalse(state.requiresNewestTimeline)
     }
 
+    func testHeldOldCleanAndFaultResultsCannotMutateTimelineAfterBindingRotation() throws {
+        let old = try XCTUnwrap(lane().verifiedReplyScope)
+        let rotated = try XCTUnwrap(lane(scopePatch: ["provenanceBinding": seal("9")]).verifiedReplyScope)
+        let samePairing = "fixture-pairing"
+        var state = session(try lane())
+        var timeline = ThreadStore()
+        let retained = ThreadPage(items: rows, nextAfter: "v3:10:0000000000000000", epoch: epoch)
+        timeline.apply(retained, kind: .newest)
+        let preRotation = try XCTUnwrap(state.captureTimeline(.after))
+
+        // A new descriptor can already be visible even before the UI rebinds the session.
+        XCTAssertFalse(state.permitsTimelineSideEffects(preRotation, currentScope: rotated, currentPairing: samePairing))
+        state.bind(scope: rotated, pairing: samePairing)
+        let baseline = timeline
+        let foreign = ThreadItem(guid: "late-old-clean", ts: 9000, text: "Older binding must stay out")
+        let held = [ThreadPage(items: [foreign], nextAfter: "v3:99:0000000000000000", epoch: epoch),
+                    ThreadPage(items: [foreign], stale: true, epoch: epoch),
+                    ThreadPage(items: [foreign], reset: true, epoch: epoch)]
+        func applyResult(_ page: ThreadPage, request: SyncedTimelineRead, state: inout SyncedReplySession, store: inout ThreadStore) {
+            guard state.permitsTimelineSideEffects(request, currentScope: rotated, currentPairing: samePairing) else { return }
+            if page.stale || page.reset { store.invalidateCursors() }
+            else { store.apply(page, kind: .after) }
+            state.acceptTimeline(page, requested: request)
+        }
+        // Release an old clean reply before recovery. It may not change rows or cursors or re-arm proof.
+        applyResult(held[0], request: preRotation, state: &state, store: &timeline)
+        XCTAssertTrue(state.requiresNewestTimeline)
+        XCTAssertEqual(timeline, baseline)
+
+        // Accept a clean newest for the new binding, then release both an old stale and an old reset.
+        acceptTimeline(&state, retained, .newest)
+        XCTAssertFalse(state.requiresNewestTimeline)
+        for fault in held.dropFirst() { applyResult(fault, request: preRotation, state: &state, store: &timeline) }
+        if state.permitsTimelineSideEffects(preRotation, currentScope: rotated, currentPairing: samePairing) {
+            // Same result gate covers a delayed HTTP failure or invalid-cursor exception.
+            state.rejectTimeline(requested: preRotation)
+            timeline.invalidateCursors()
+        }
+        XCTAssertFalse(state.requiresNewestTimeline)
+        XCTAssertEqual(timeline, baseline)
+        XCTAssertNotNil(state.requestNewest())
+    }
+
     func testScopeAdvertisedOnlyOnValidLiveLaneAndNeverCached() throws {
         let live = try lane()
         XCTAssertNotNil(live.verifiedReplyScope)

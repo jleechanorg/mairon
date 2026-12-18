@@ -56,6 +56,7 @@ struct ThreadItemRow: View {
         .contextMenu {
             if let onVerifiedReply {
                 Button(action: onVerifiedReply) { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                    .accessibilityIdentifier("verified-thread-context-reply-\(item.guid)")
             }
         }
         .frame(maxWidth: .infinity, alignment: item.fromMe ? .trailing : .leading)

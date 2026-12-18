@@ -947,6 +947,11 @@ struct LaneThreads: View {
         }
     }
 
+    private func isTimelineResultCurrent(_ read: SyncedTimelineRead?, context: SyncedContext?) -> Bool {
+        syncedContext == context && syncedReplySession.permitsTimelineSideEffects(
+            read, currentScope: context?.scope, currentPairing: context?.pairing)
+    }
+
     /// Foreground only: one request in flight, long-polling for rows after the stored cursor.
     private func syncThread() async {
         guard showsThread, selectedLane != nil, scenePhase == .active, !origin.isEmpty,
@@ -967,13 +972,14 @@ struct LaneThreads: View {
                 let page = try await fetch(request)
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing else { return }
+                // A same-origin/revision lanes refresh can still rotate the exact binding.
+                // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
+                guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 if request.kind != .before {
                     replyLinkSession.accept(page, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
                 }
-                let context = syncedContext
-                syncedReplySession.bind(scope: context?.scope, pairing: context?.pairing)
                 // Preserve displayed rows and require a clean newest read for a scoped cursor fault.
-                if context != nil, page.stale || page.reset || (request.kind != .newest && threadStore.epoch != page.epoch) {
+                if dispatchContext != nil, page.stale || page.reset || (request.kind != .newest && threadStore.epoch != page.epoch) {
                     if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                     var next = threadStore
                     next.invalidateCursors()
@@ -994,6 +1000,9 @@ struct LaneThreads: View {
             } catch InstinctClientError.threadInvalid {
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing else { return }
+                // A same-origin/revision lanes refresh can still rotate the exact binding.
+                // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
+                guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 replyLinkSession.accept(nil, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 var next = threadStore
@@ -1004,6 +1013,9 @@ struct LaneThreads: View {
             } catch {
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing else { return }
+                // A same-origin/revision lanes refresh can still rotate the exact binding.
+                // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
+                guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 replyLinkSession.accept(nil, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadSyncFailing = true
@@ -1027,16 +1039,15 @@ struct LaneThreads: View {
             do {
                 let page = try await fetch(request)
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
-                      syncedContext == expectedContext else { return }
+                      isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead {
-                    guard syncedReplySession.isCurrent(proofTimelineRead) else { return }
                     syncedReplySession.acceptTimeline(page, requested: proofTimelineRead)
                     guard !page.stale, !page.reset, threadStore.epoch == page.epoch else { return }
                 }
                 applyThread(page, kind: .before)
             } catch {
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
-                      syncedContext == expectedContext else { return }
+                      isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadNotice = "Couldn’t load earlier messages. Try again."
             }

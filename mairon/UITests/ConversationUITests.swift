@@ -301,7 +301,14 @@ final class ConversationUITests: XCTestCase {
         let text = "Exact synthetic draft"
         for attempt in 0..<2 {
             XCTAssertTrue(replyB.waitForExistence(timeout: 8))
-            replyB.tap()
+            if attempt == 0 {
+                replyB.tap()
+            } else {
+                b.press(forDuration: 0.8)
+                let menuReply = app.buttons["verified-thread-context-reply-fixture-answer-b"].firstMatch
+                XCTAssertTrue(menuReply.waitForExistence(timeout: 6))
+                menuReply.tap()
+            }
             XCTAssertTrue(editor.waitForExistence(timeout: 8))
             XCTAssertTrue(child.waitForExistence(timeout: 8))
             XCTAssertTrue(all["verified-thread-original-fixture-answer-b"].firstMatch.exists)

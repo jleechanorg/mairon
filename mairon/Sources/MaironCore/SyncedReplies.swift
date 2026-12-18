@@ -201,6 +201,14 @@ public struct SyncedReplySession: Sendable {
         read.scope == scope && read.pairing == pairing && read.generation == generation
     }
 
+    /// Check before changing either the proof session or the physical timeline cache.
+    public func permitsTimelineSideEffects(_ read: SyncedTimelineRead?, currentScope: SyncedReplyScope?,
+                                            currentPairing: String?) -> Bool {
+        guard currentScope == scope, currentPairing == pairing else { return false }
+        if let read { return isCurrent(read) }
+        return scope == nil && pairing == nil
+    }
+
     public mutating func acceptTimeline(_ page: ThreadPage, requested read: SyncedTimelineRead) {
         guard isCurrent(read) else { return }
         guard !page.stale, !page.reset, read.scope.epoch == page.epoch else { invalidateTimeline(); return }

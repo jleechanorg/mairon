@@ -34,6 +34,7 @@ import {
   LaneDraft,
   ReplyQuote,
   ThreadMode,
+  ThreadItem,
   ThreadState,
   clearThread,
   emptyThread,
@@ -410,20 +411,50 @@ export default function Chat({ icon }: { icon: string }) {
     [thread, threadMode],
   );
   const advertised = lane?.transcript_scope;
-  const currentScope = useMemo(() => {
+  const account = advertised?.account;
+  const conversation = advertised?.conversation;
+  const epoch = advertised?.epoch;
+  const pairingGeneration = advertised?.pairingGeneration;
+  const provenanceBinding = advertised?.provenanceBinding;
+  const receiptRevision = advertised?.revision;
+  const receiptContract = advertised?.contract;
+  const receiptLane = advertised?.lane;
+  // Depend on the validated scope fields, not the decoded metadata object's identity.
+  const currentScope = useMemo<NegotiatedReadback["scope"] | null>(() => {
     if (!relayReachable || !threadMode || savedOpen || lane?.online !== true ||
-        lane.threaded_replies !== true || advertised?.contract !== "scope-receipts-v1" ||
-        advertised.lane !== THREAD_LANE || advertised.revision !== lane.revision) return null;
-    return advertised;
-  }, [relayReachable, threadMode, savedOpen, lane?.online, lane?.threaded_replies, lane?.revision, advertised]);
+        lane.threaded_replies !== true || receiptContract !== "scope-receipts-v1" ||
+        receiptLane !== THREAD_LANE || receiptRevision !== lane.revision ||
+        !account || !conversation || !epoch || !pairingGeneration || !provenanceBinding || !receiptRevision) return null;
+    return {lane: THREAD_LANE, account, conversation, epoch, pairingGeneration,
+            provenanceBinding, revision: receiptRevision};
+  }, [relayReachable, threadMode, savedOpen, lane?.online, lane?.threaded_replies, lane?.revision,
+      account, conversation, epoch, pairingGeneration, provenanceBinding, receiptRevision, receiptContract, receiptLane]);
   const syncedProjection = useMemo(() => projectReadback({
     rows: threadItems, withdrawnGUIDs: thread.retractedGUIDs ?? [],
     threadedReplies: !threadStale && thread.epoch === currentScope?.epoch,
     currentScope, newestRequest: syncedProof?.request ?? "", verifiedPage: syncedProof?.page ?? null,
   }), [currentScope, syncedProof, thread.epoch, thread.retractedGUIDs, threadItems, threadStale]);
-  const scopeKey = currentScope ? JSON.stringify([currentScope.provenanceBinding, currentScope.epoch, currentScope.revision]) : null;
+  const scopeKey = currentScope ? JSON.stringify(currentScope) : null;
   const syncedTarget = syncedSelection && scopeKey && syncedSelection.key === JSON.stringify([scopeKey, syncedSelection.guid]) &&
     syncedProjection.replyTargets.has(syncedSelection.guid) ? threadItems.find(item => item.guid === syncedSelection.guid) : undefined;
+  const syncedDescendants = useMemo(() => {
+    const rows: ThreadItem[] = [];
+    const depth = new Map<string, number>();
+    if (!syncedTarget) return {rows, depth};
+    const seen = new Set([syncedTarget.guid]);
+    const queue = [...(syncedProjection.childrenByParent.get(syncedTarget.guid) ?? [])].reverse()
+      .map(item => ({item, level: 1}));
+    while (queue.length) {
+      const next = queue.pop()!;
+      if (seen.has(next.item.guid)) continue;
+      seen.add(next.item.guid);
+      rows.push(next.item);
+      depth.set(next.item.guid, next.level);
+      for (const child of [...(syncedProjection.childrenByParent.get(next.item.guid) ?? [])].reverse())
+        queue.push({item: child, level: next.level + 1});
+    }
+    return {rows, depth};
+  }, [syncedTarget, syncedProjection.childrenByParent]);
   const openSyncedReply = (guid: string) => {
     if (!scopeKey || !syncedProjection.replyTargets.has(guid)) return;
     setSyncedSelection({guid, key: JSON.stringify([scopeKey, guid])});
@@ -545,8 +576,7 @@ export default function Chat({ icon }: { icon: string }) {
   }, []);
 
   useEffect(() => {
-    if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen || loadingLanes) return;
-    setSyncedProof(null);
+    if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen) return;
     const controller = new AbortController();
     const { signal } = controller;
     const run = async () => {
@@ -560,42 +590,20 @@ export default function Chat({ icon }: { icon: string }) {
           continue;
         }
         const cursor = threadRef.current.after;
-        const mode: ThreadMode = currentScope || catchUp || !cursor ? "newest" : "after";
+        const mode: ThreadMode = catchUp || !cursor ? "newest" : "after";
         try {
-          const body = {
+          const page = await chat<unknown>({
             op: "thread", lane: THREAD_LANE, limit: catchUp ? 200 : 100,
             ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
-          };
-          if (currentScope) {
-            // Scope comes from a distinct authenticated lanes read. Only this owned
-            // current HTTP transaction may provide its negotiated newest page.
-            const request = crypto.randomUUID();
-            const expected: NegotiatedReadback = {
-              scope: currentScope, request, mode: "newest", transcriptContract: currentScope.contract,
-            };
-            let pageText: string | undefined;
-            const page = await readVerifiedReplyPage(expected, async receipt => {
-              pageText = await chatText({ ...body, transcript_contract: receipt.transcriptContract }, signal);
-              return signal.aborted ? null : { body: pageText, receipt };
-            });
-            if (signal.aborted) break;
-            if (pageText === undefined) throw new Error("Negotiated transcript unavailable");
-            applyThread(JSON.parse(pageText), "newest");
-            setSyncedProof(page ? {request, page} : null);
-          } else {
-            const page = await chat<unknown>(body, signal);
-            if (signal.aborted) break;
-            applyThread(page, mode);
-          }
+          }, signal);
+          if (signal.aborted) break;
+          applyThread(page, mode);
           catchUp = false;
           lastSync = Date.now();
           delay = POLL_ERROR_MIN;
           setThreadStale(false);
-          // A newest read is not a long poll. Legacy routes keep their cursor cadence.
-          if (currentScope) await pause(2500, signal);
         } catch (error) {
           if (signal.aborted) break;
-          setSyncedProof(null);
           const failure = error as { status?: number; body?: { error?: string } };
           if (failure.status === 400 && failure.body?.error === "invalid operation") {
             setThreadSupported(false);
@@ -609,7 +617,37 @@ export default function Chat({ icon }: { icon: string }) {
     };
     void run();
     return () => controller.abort();
-  }, [selectedLane, threadSupported, savedOpen, loadingLanes, applyThread, currentScope]);
+  }, [selectedLane, threadSupported, savedOpen, applyThread]);
+
+  useEffect(() => {
+    setSyncedProof(null);
+    if (!currentScope) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Proof is a bounded latest-window capability read, never a timeline/cursor writer.
+    const refreshProof = async () => {
+      while (!signal.aborted) {
+        if (document.hidden) {
+          await foreground(signal);
+          if (signal.aborted) return;
+        }
+        const request = crypto.randomUUID();
+        const expected: NegotiatedReadback = {
+          scope: currentScope, request, mode: "newest", transcriptContract: "scope-receipts-v1",
+        };
+        const page = await readVerifiedReplyPage(expected, async receipt => {
+          const body = await chatText({op: "thread", lane: THREAD_LANE, limit: 100,
+            transcript_contract: receipt.transcriptContract}, AbortSignal.any([signal, AbortSignal.timeout(8500)]));
+          return signal.aborted ? null : {body, receipt};
+        });
+        if (signal.aborted) return;
+        setSyncedProof(page ? {request, page} : null);
+        await pause(2500, signal);
+      }
+    };
+    void refreshProof();
+    return () => controller.abort();
+  }, [currentScope]);
 
   const loadEarlier = async () => {
     const cursor = threadRef.current.before;
@@ -1507,7 +1545,7 @@ export default function Chat({ icon }: { icon: string }) {
             </section>
             <section aria-label="Thread replies" className="chat-synced-thread__replies">
               <h3>Replies</h3>
-              <ThreadMessages items={[...(syncedProjection.childrenByParent.get(syncedTarget.guid) ?? [])]}
+              <ThreadMessages items={syncedDescendants.rows} depthByGUID={syncedDescendants.depth}
                 retractedGUIDs={thread.retractedGUIDs} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
                 visibleTurns={[]} renderTurn={() => null} />
             </section>

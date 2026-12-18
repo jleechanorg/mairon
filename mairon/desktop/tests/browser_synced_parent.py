@@ -20,9 +20,10 @@ from playwright.async_api import async_playwright
 CONTRACT = "scope-receipts-v1"
 PARENT_TEXT = "Synthetic duplicated parent"
 CHILD_TEXT = "Synthetic linked child after refresh"
+GRANDCHILD_TEXT = "Synthetic nested descendant"
 
 
-def loopback_fixture(repo):
+def loopback_fixture(repo, nested=False):
     sys.path.insert(0, str(repo / "tests"))
     from test_mairon_thread import Fixture
     from test_mairon_thread_provenance import ProviderFixture
@@ -31,6 +32,7 @@ def loopback_fixture(repo):
     parent_a = "00000000-0000-4000-8000-000000000001"
     parent_b = "00000000-0000-4000-8000-000000000002"
     child = "00000000-0000-4000-8000-000000000003"
+    grandchild = "00000000-0000-4000-8000-000000000004"
     fixture = Fixture()
     fixture.setUp()
     try:
@@ -39,10 +41,13 @@ def loopback_fixture(repo):
         messages = [(parent_a, PARENT_TEXT, "fixture-parent-a"),
                     (parent_b, PARENT_TEXT, "fixture-parent-b"),
                     (child, CHILD_TEXT, "fixture-child")]
+        if nested:
+            messages.append((grandchild, GRANDCHILD_TEXT, "fixture-grandchild"))
+        chain = {child: parent_b, **({grandchild: child} if nested else {})}
         for logical, text, guid in messages:
             body = {"op": "send", "id": logical, "text": text}
-            if logical == child:
-                body["reply_to"] = {"lane": "instinct", "kind": "message_id", "id": parent_b}
+            if target := chain.get(logical):
+                body["reply_to"] = {"lane": "instinct", "kind": "message_id", "id": target}
             status, accepted = fixture.post(body)
             assert (status, accepted["message_id"]) == (200, logical)
             fixture.header_row(logical, text, guid=guid)
@@ -54,15 +59,16 @@ def loopback_fixture(repo):
                                                 ledger_digest(ledger["instinct:" + logical]))
                            for logical, _, guid in messages]
         verified = fixture.thread(transcript_contract=CONTRACT)
-        assert verified["app_reply_links"]["edges"] == [
-            {"child_id": child, "parent_id": parent_b, "parent_kind": "message_id"}
-        ]
+        assert { (e["child_id"], e["parent_id"], e["parent_kind"])
+                 for e in verified["app_reply_links"]["edges"] } == {
+            (child_id, parent_id, "message_id") for child_id, parent_id in chain.items()
+        }
         receipts = verified["transcript_proof"]["same_row_receipts"]
         assert {(r["logical_id"], r["canonical_guid"]) for r in receipts} == {
             (logical, guid) for logical, _, guid in messages}
         assert "transcript_proof" not in legacy and legacy["app_reply_links"] == verified["app_reply_links"]
         assert all(row["reply_to"] is None for row in legacy["items"])
-        assert fixture.runner.calls.count("send") == 3
+        assert fixture.runner.calls.count("send") == len(messages)
         status, forbidden = fixture.post({"op": "thread", "transcript_contract": CONTRACT}, token="unpaired")
         assert status == 401 and "transcript_proof" not in forbidden
         _, lanes = fixture.post({"op": "lanes"})
@@ -85,12 +91,20 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     errors = []
     served_verified = []
     withdrawn = False
+    lane_reads = 0
+    refresh_started = asyncio.Event()
+    release_refresh = asyncio.Event()
+    burst_released = False
+    burst = [{**legacy["items"][-1], "guid": f"fixture-burst-{i:03}",
+              "text": f"Synthetic burst row {i}", "ts": legacy["items"][-1]["ts"] + i,
+              "turn": None, "origin": "external"} for i in range(1, 131)]
     context = await browser.new_context(service_workers="block", viewport={"width": 1200, "height": 900})
     page = await context.new_page()
     page.set_default_timeout(6000)
     page.on("pageerror", lambda error: errors.append(str(error)))
 
     async def route(request):
+        nonlocal lane_reads
         url = request.request.url
         if not url.startswith(base):
             external.append(url)
@@ -110,19 +124,46 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         body = request.request.post_data_json or {}
         op = body.get("op")
         if op == "lanes":
-            await request.fulfill(json=lanes)
+            lane_reads += 1
+            response_lanes = lanes
+            if mode == "scope-rotation" and lane_reads >= 2:
+                response_lanes = {**lanes, "lanes": [
+                    {**lane, "transcript_scope": {**lane["transcript_scope"], "pairingGeneration": "f" * 64,
+                                                   "provenanceBinding": "e" * 64}}
+                    if lane.get("transcript_scope") else lane for lane in lanes["lanes"]
+                ]}
+            await request.fulfill(json=response_lanes)
+            if lane_reads == 2:
+                refresh_started.set()
         elif op == "reviews":
             await request.fulfill(json={"cards": [], "history": [], "errors": []})
         elif op == "thread":
             requests.append(body.get("transcript_contract"))
             allowed = not withdrawn and (
-                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale")
+                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "same-scope-refresh", "scope-rotation", "burst")
                                                and body.get("transcript_contract") == CONTRACT)
             )
             served_verified.append(allowed)
             if withdrawn and mode == "stale":
                 await request.fulfill(status=503, json={"error": "chat unavailable"})
                 return
+            if mode == "burst" and burst_released:
+                cursor = body.get("after")
+                # Real newest is bounded at 100; only a chain of after reads can
+                # fetch the entire previously unseen interior range.
+                if cursor == legacy["next_after"]:
+                    rows, next_after = burst[:100], "fixture-burst-cursor-100"
+                elif cursor == "fixture-burst-cursor-100":
+                    rows, next_after = burst[100:], "fixture-burst-cursor-130"
+                elif cursor == "fixture-burst-cursor-130":
+                    rows, next_after = [], cursor
+                else:
+                    rows, next_after = burst[-100:], "fixture-burst-cursor-130"
+                await asyncio.sleep(0.15)
+                await request.fulfill(json={**legacy, "items": rows, "next_after": next_after})
+                return
+            if mode == "same-scope-refresh" and refresh_started.is_set():
+                await release_refresh.wait()
             if "after" in body:
                 await asyncio.sleep(0.2)
             try:
@@ -139,7 +180,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     await context.route("**/*", route)
     results = []
     try:
-        async def render():
+        async def render(trigger="visible"):
             await page.get_by_role("button", name="Chat", exact=True).click()
             a = page.locator('[data-guid="fixture-parent-a"]')
             b = page.locator('[data-guid="fixture-parent-b"]')
@@ -151,7 +192,23 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             reply_b = b.get_by_role("button", name=re.compile(r"^Reply\b", re.I))
             if mode != "fallback":
                 await reply_b.wait_for(state="visible")
-                await reply_b.click()
+                if trigger == "visible":
+                    await reply_b.click()
+                else:
+                    if trigger == "keyboard":
+                        await reply_b.focus()
+                        await reply_b.press("Shift+F10")
+                        menu = page.get_by_role("menu", name="Message actions")
+                        await menu.wait_for(state="visible")
+                        await menu.get_by_role("menuitem", name="Reply").press("Escape")
+                        await menu.wait_for(state="hidden")
+                        assert await reply_b.evaluate("button => button === document.activeElement")
+                        await reply_b.press("Shift+F10")
+                    else:
+                        await b.click(button="right")
+                    menu = page.get_by_role("menu", name="Message actions")
+                    await menu.wait_for(state="visible")
+                    await menu.get_by_role("menuitem", name="Reply", exact=True).click()
             view = page.get_by_role("dialog")
             if mode != "fallback":
                 await view.wait_for(state="visible")
@@ -164,7 +221,62 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                     "reply_action": await reply_b.count()}
 
         await page.goto(base)
+        if mode == "burst":
+            await page.get_by_role("button", name="Chat", exact=True).click()
+            await page.locator('[data-guid="fixture-parent-b"]').wait_for()
+            burst_released = True
+            await page.locator('[data-guid="fixture-burst-130"]').wait_for(timeout=14000)
+            await page.wait_for_timeout(400)
+            ids = await page.locator('[data-guid^="fixture-burst-"]').evaluate_all(
+                "rows => rows.map(row => row.dataset.guid)"
+            )
+            passed = len(ids) == len(set(ids)) == len(burst)
+            print(json.dumps({"case": mode, "pass": passed, "seen": len(ids), "expected": len(burst),
+                              "seen_first": "fixture-burst-001" in ids, "browser_send_calls": len(browser_sends)}), flush=True)
+            return passed
         results.append(await render())
+        if mode == "nested":
+            row = page.locator('[data-guid="fixture-grandchild"]')
+            panel = page.get_by_role("dialog")
+            total = await row.count()
+            inside = await panel.locator('[data-guid="fixture-grandchild"]').count()
+            await page.reload()
+            again = await render("right-click")
+            reopened = await page.get_by_role("dialog").locator('[data-guid="fixture-grandchild"]').count()
+            correct_depth = await page.get_by_role("dialog").locator(
+                '[data-thread-depth="2"] [data-guid="fixture-grandchild"]'
+            ).count()
+            passed = total == inside == reopened == correct_depth == 1 and again["top_level_child"] == 0
+            print(json.dumps({"case": mode, "pass": passed, "nested_total": total,
+                              "inside_panel": inside, "on_reopen": reopened, "browser_send_calls": len(browser_sends)}), flush=True)
+            return passed
+        if mode == "scope-rotation":
+            draft = page.get_by_role("textbox", name="Thread draft")
+            await draft.fill("Keep this after pairing rotation")
+            await asyncio.wait_for(refresh_started.wait(), timeout=18)
+            await page.get_by_role("status").get_by_text("The reply target is no longer verified.", exact=False).wait_for()
+            after = await draft.input_value()
+            readonly = await draft.evaluate("field => field.readOnly")
+            assert not browser_sends and not external and not errors, (browser_sends, external, errors)
+            passed = after == "Keep this after pairing rotation" and readonly
+            print(json.dumps({"case": mode, "pass": passed, "draft_readonly": readonly,
+                              "browser_send_calls": len(browser_sends)}), flush=True)
+            return passed
+        if mode == "same-scope-refresh":
+            draft = page.get_by_role("textbox", name="Thread draft")
+            await draft.fill("Keep editing with identical scope")
+            try:
+                await asyncio.wait_for(refresh_started.wait(), timeout=18)
+                await page.wait_for_timeout(500)
+                readonly = await draft.evaluate("field => field.readOnly")
+                remained = await draft.input_value() == "Keep editing with identical scope"
+                passed = not readonly and remained
+                print(json.dumps({"case": mode, "pass": passed, "lane_reads": lane_reads,
+                                  "draft_became_readonly": readonly, "draft_retained": remained,
+                                  "browser_send_calls": len(browser_sends)}), flush=True)
+                return passed
+            finally:
+                release_refresh.set()
         if mode in ("revoked", "stale"):
             draft = page.get_by_role("textbox", name="Thread draft")
             await draft.fill("Keep this unsent draft")
@@ -182,7 +294,10 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         if screenshot_dir:
             await page.screenshot(path=screenshot_dir / (mode + ".png"))
         await page.reload()
-        results.append(await render())
+        results.append(await render("right-click" if mode == "negotiate" else "visible"))
+        if mode == "negotiate":
+            await page.reload()
+            results.append(await render("keyboard"))
         assert not browser_sends and not external and not errors, (browser_sends, external, errors)
         if mode == "fallback":
             passed = all(r["top_level_child"] == 1 and r["nested_child"] == 0
@@ -193,7 +308,8 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                       "top_level_child": 0, "reply_action": 1} for r in results)
         print(json.dumps({"case": mode, "pass": passed, "verified_response_served": any(served_verified),
                           "requested_contracts": sorted({str(x) for x in requests}),
-                          "browser_send_calls": len(browser_sends), "first_and_reopen": results}), flush=True)
+                          "browser_send_calls": len(browser_sends), "first_and_reopen": results,
+                          "open_actions": ["visible", "right-click", "keyboard"] if mode == "negotiate" else ["visible"]}), flush=True)
         return passed
     finally:
         await context.close()
@@ -201,6 +317,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
 
 async def run(args):
     fixture_pages = loopback_fixture(args.repo)
+    nested_pages = loopback_fixture(args.repo, nested=True) if not args.case or "nested" in args.case else None
     root = args.repo / "mairon/desktop/dist"
     assert (root / "index.html").is_file(), "Build desktop before running"
     with ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietStatic, directory=str(root))) as http:
@@ -212,8 +329,11 @@ async def run(args):
             async with async_playwright() as tooling:
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
-                    for mode in ("fallback", "negotiate", "inject-verified", "revoked", "stale"):
-                        results.append(await browser_case(browser, url, mode, fixture_pages, args.screenshot_dir))
+                    for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
+                                               "stale", "nested", "same-scope-refresh", "scope-rotation", "burst")):
+                        results.append(await browser_case(browser, url, mode,
+                                                          nested_pages if mode == "nested" else fixture_pages,
+                                                          args.screenshot_dir))
                 finally:
                     await browser.close()
         finally:
@@ -226,4 +346,5 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--screenshot-dir", type=Path)
+    p.add_argument("--case", action="append")
     raise SystemExit(asyncio.run(run(p.parse_args())))

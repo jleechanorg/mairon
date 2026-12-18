@@ -140,16 +140,37 @@ export function ThreadMessages({
   renderTurn,
   canReply,
   onReply,
+  depthByGUID,
 }: {
   items: ThreadItem[];
   visibleTurns: ChatTurn[];
   renderTurn: (turn: ChatTurn) => ReactNode;
   canReply?: (guid: string) => boolean;
   onReply?: (guid: string) => void;
+  depthByGUID?: ReadonlyMap<string, number>;
   retractedGUIDs?: readonly string[];
   lane: string;
   laneName: string;
 }) {
+  const [replyMenu, setReplyMenu] = useState<string | null>(null);
+  const menuReply = useRef<HTMLButtonElement>(null);
+  const menuInvoker = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (replyMenu) menuReply.current?.focus();
+  }, [replyMenu]);
+  useEffect(() => {
+    if (replyMenu && !canReply?.(replyMenu)) setReplyMenu(null);
+  }, [canReply, replyMenu]);
+  function openMenu(guid: string, invoker: HTMLElement | null) {
+    if (!canReply?.(guid)) return;
+    menuInvoker.current = invoker;
+    setReplyMenu(guid);
+  }
+  function closeMenu(restoreFocus: boolean) {
+    setReplyMenu(null);
+    if (restoreFocus) menuInvoker.current?.focus();
+    menuInvoker.current = null;
+  }
   const jump = (guid: string) =>
     document
       .querySelector('[data-guid="' + CSS.escape(guid) + '"]')
@@ -164,8 +185,10 @@ export function ThreadMessages({
         if (row.kind === "local") return renderTurn(row.turn);
         const { item } = row;
         const canOpen = onReply && canReply?.(item.guid) && !item.retracted;
+        const depth = depthByGUID?.get(item.guid);
         return (
-        <div key={item.turn && !item.turn.answers ? "t:" + item.turn.id : "g:" + item.guid} className="chat-exchange">
+        <div key={item.turn && !item.turn.answers ? "t:" + item.turn.id : "g:" + item.guid} className="chat-exchange"
+          data-thread-depth={depth} style={depth && depth > 1 ? {marginRight: Math.min(depth - 1, 4) * 16} : undefined}>
           <div
             className={"chat-message chat-message--" + (item.from_me ? "outgoing" : "incoming")}
             data-testid="thread-item"
@@ -173,7 +196,13 @@ export function ThreadMessages({
             data-origin={item.origin}
             onContextMenu={canOpen ? event => {
               event.preventDefault();
-              onReply(item.guid);
+              openMenu(item.guid, event.currentTarget.querySelector("button[data-synced-reply]"));
+            } : undefined}
+            onKeyDown={canOpen ? event => {
+              if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+                event.preventDefault();
+                openMenu(item.guid, event.currentTarget.querySelector("button[data-synced-reply]"));
+              }
             } : undefined}
           >
             {!item.from_me && (
@@ -228,9 +257,28 @@ export function ThreadMessages({
             <div className="chat-message__meta chat-message__meta--thread">
               <span className="chat-message__stamp">{formatStamp(item.ts)}</span>
               {canOpen && (
-                <button type="button" className="chat-thread__link" onClick={() => onReply(item.guid)}>
+                <button type="button" data-synced-reply className="chat-thread__link"
+                  onClick={() => { closeMenu(false); onReply(item.guid); }}>
                   Reply to synced message
                 </button>
+              )}
+              {canOpen && replyMenu === item.guid && (
+                <div role="menu" aria-label="Message actions" className="chat-synced-reply-menu"
+                  onBlur={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget)) closeMenu(false);
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      closeMenu(true);
+                    }
+                  }}>
+                  <button type="button" role="menuitem" ref={menuReply} onClick={() => {
+                    closeMenu(false);
+                    if (canReply?.(item.guid)) onReply(item.guid);
+                  }}>Reply</button>
+                </div>
               )}
               {item.edited && !item.retracted && <span>Edited</span>}
               {trackLabel(item) && (

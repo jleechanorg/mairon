@@ -270,6 +270,53 @@ final class ConversationUITests: XCTestCase {
         snap("chat-tappable-links")
     }
 
+    /// Run only in a new disposable simulator paired to the fixture TLS relay.
+    /// The runner starts negotiated or legacy fixture mode before launching this test.
+    func testVerifiedSyncedIncomingReplyOnLoopback() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let mode = env["MAIRON_SCOPED_LOOPBACK_UI"], ["verified", "legacy"].contains(mode) else {
+            throw XCTSkip("Requires a disposable simulator paired to a synthetic loopback relay.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        openTab(app, "Chat")
+        let all = app.descendants(matching: .any)
+        let b = all["thread-item-fixture-answer-b"].firstMatch
+        let replyB = app.buttons["verified-thread-reply-fixture-answer-b"].firstMatch
+        let genericReply = app.buttons["verified-thread-reply-fixture-generic-incoming"].firstMatch
+        let child = all["thread-item-fixture-child"].firstMatch
+        XCTAssertTrue(b.waitForExistence(timeout: 12))
+        if mode == "legacy" {
+            XCTAssertTrue(child.waitForExistence(timeout: 8))
+            XCTAssertFalse(replyB.exists)
+            XCTAssertFalse(genericReply.exists)
+            snap("synced-reply-incoming-legacy")
+            return
+        }
+        XCTAssertTrue(replyB.waitForExistence(timeout: 12))
+        XCTAssertFalse(genericReply.exists)
+        let editor = app.textViews["verified-thread-draft"].firstMatch
+        let text = "Exact synthetic draft"
+        for attempt in 0..<2 {
+            XCTAssertTrue(replyB.waitForExistence(timeout: 8))
+            replyB.tap()
+            XCTAssertTrue(editor.waitForExistence(timeout: 8))
+            XCTAssertTrue(child.waitForExistence(timeout: 8))
+            XCTAssertTrue(all["verified-thread-original-fixture-answer-b"].firstMatch.exists)
+            XCTAssertFalse(all["verified-thread-original-fixture-answer-a"].firstMatch.exists)
+            XCTAssertFalse(app.buttons["Send threaded reply"].exists)
+            if attempt == 0 {
+                editor.tap()
+                editor.typeText(text)
+            }
+            XCTAssertTrue((editor.value as? String ?? "").contains(text))
+            snap("synced-reply-incoming-verified-\(attempt)")
+            app.buttons["Close"].firstMatch.tap()
+        }
+    }
+
     func testSyncedChatLinkOpensOnlyWhenTapped() {
         let app = fixtureApp("populated", lanes: true, chatLinks: true, thread: true)
         openTab(app, "Chat")

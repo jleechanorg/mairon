@@ -188,7 +188,7 @@ export function ThreadMessages({
         const depth = depthByGUID?.get(item.guid);
         return (
         <div key={item.turn && !item.turn.answers ? "t:" + item.turn.id : "g:" + item.guid} className="chat-exchange"
-          data-thread-depth={depth} style={depth && depth > 1 ? {marginRight: Math.min(depth - 1, 4) * 16} : undefined}>
+          data-thread-depth={depth} style={depth && depth > 1 ? {boxSizing: "border-box", paddingInline: Math.min(depth - 1, 4) * 16} : undefined}>
           <div
             className={"chat-message chat-message--" + (item.from_me ? "outgoing" : "incoming")}
             data-testid="thread-item"

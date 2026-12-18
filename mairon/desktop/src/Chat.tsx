@@ -378,7 +378,11 @@ export default function Chat({ icon }: { icon: string }) {
   const [threadStale, setThreadStale] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const threadRef = useRef(thread);
-  const [syncedProof, setSyncedProof] = useState<{ request: string; page: VerifiedReplyPage } | null>(null);
+  // Only a live accepted timeline page can authorize a separately fetched receipt.
+  const timelineAuthority = useRef<{ epoch: string | null; generation: number }>({epoch: null, generation: 0});
+  const [liveTimeline, setLiveTimeline] = useState(timelineAuthority.current);
+  const needsNewest = useRef(false);
+  const [syncedProof, setSyncedProof] = useState<{ request: string; page: VerifiedReplyPage; generation: number } | null>(null);
   const [syncedSelection, setSyncedSelection] = useState<{ guid: string; key: string } | null>(null);
   const [syncedDrafts, setSyncedDrafts] = useState<Record<string, string>>({});
   const syncedDialog = useRef<HTMLDialogElement>(null);
@@ -429,11 +433,12 @@ export default function Chat({ icon }: { icon: string }) {
             provenanceBinding, revision: receiptRevision};
   }, [relayReachable, threadMode, savedOpen, lane?.online, lane?.threaded_replies, lane?.revision,
       account, conversation, epoch, pairingGeneration, provenanceBinding, receiptRevision, receiptContract, receiptLane]);
+  const activeProof = syncedProof?.generation === liveTimeline.generation ? syncedProof : null;
   const syncedProjection = useMemo(() => projectReadback({
     rows: threadItems, withdrawnGUIDs: thread.retractedGUIDs ?? [],
-    threadedReplies: !threadStale && thread.epoch === currentScope?.epoch,
-    currentScope, newestRequest: syncedProof?.request ?? "", verifiedPage: syncedProof?.page ?? null,
-  }), [currentScope, syncedProof, thread.epoch, thread.retractedGUIDs, threadItems, threadStale]);
+    threadedReplies: Boolean(currentScope && liveTimeline.epoch === currentScope.epoch && thread.epoch === currentScope.epoch),
+    currentScope, newestRequest: activeProof?.request ?? "", verifiedPage: activeProof?.page ?? null,
+  }), [currentScope, activeProof, thread.epoch, thread.retractedGUIDs, threadItems, liveTimeline]);
   const scopeKey = currentScope ? JSON.stringify(currentScope) : null;
   const syncedTarget = syncedSelection && scopeKey && syncedSelection.key === JSON.stringify([scopeKey, syncedSelection.guid]) &&
     syncedProjection.replyTargets.has(syncedSelection.guid) ? threadItems.find(item => item.guid === syncedSelection.guid) : undefined;
@@ -456,7 +461,7 @@ export default function Chat({ icon }: { icon: string }) {
     return {rows, depth};
   }, [syncedTarget, syncedProjection.childrenByParent]);
   const openSyncedReply = (guid: string) => {
-    if (!scopeKey || !syncedProjection.replyTargets.has(guid)) return;
+    if (!scopeKey || liveTimeline !== timelineAuthority.current || !syncedProjection.replyTargets.has(guid)) return;
     setSyncedSelection({guid, key: JSON.stringify([scopeKey, guid])});
     const dialog = syncedDialog.current;
     if (dialog && !dialog.open) dialog.showModal();
@@ -568,12 +573,40 @@ export default function Chat({ icon }: { icon: string }) {
     setComposerSaveFailed(!saveComposer({ drafts, quotes }));
   }, [drafts, quotes]);
 
-  const applyThread = useCallback((page: unknown, mode: ThreadMode) => {
-    const next = mergeThread(threadRef.current, parseThreadPage(page), mode);
+  const invalidateTimeline = useCallback(() => {
+    const denied = {epoch: null, generation: timelineAuthority.current.generation + 1};
+    timelineAuthority.current = denied;
+    setLiveTimeline(denied);
+    setSyncedProof(null);
+    setThreadStale(true);
+  }, []);
+
+  const applyThread = useCallback((raw: unknown, mode: ThreadMode) => {
+    const page = parseThreadPage(raw);
+    const state = threadRef.current;
+    if (page.stale || page.reset || (mode !== "newest" && state.epoch !== null && state.epoch !== page.epoch)) {
+      needsNewest.current = true;
+      invalidateTimeline();
+      return false;
+    }
+    // Keep visible last-known rows, but discard stale cursor positions before a clean newest read.
+    const next = mergeThread(needsNewest.current && mode === "newest"
+      ? {...state, after: null, before: null, hasEarlier: false} : state, page, mode);
+    if (mode === "newest") needsNewest.current = false;
     threadRef.current = next;
     setThread(next);
     saveThread(next);
-  }, []);
+    if (mode !== "before") {
+      const authority = timelineAuthority.current;
+      if (authority.epoch !== page.epoch) {
+        const live = {epoch: page.epoch, generation: authority.generation + 1};
+        timelineAuthority.current = live;
+        setLiveTimeline(live);
+        setSyncedProof(null);
+      }
+    }
+    return true;
+  }, [invalidateTimeline]);
 
   useEffect(() => {
     if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen) return;
@@ -590,26 +623,29 @@ export default function Chat({ icon }: { icon: string }) {
           continue;
         }
         const cursor = threadRef.current.after;
-        const mode: ThreadMode = catchUp || !cursor ? "newest" : "after";
+        const mode: ThreadMode = catchUp || needsNewest.current || !cursor ? "newest" : "after";
         try {
           const page = await chat<unknown>({
             op: "thread", lane: THREAD_LANE, limit: catchUp ? 200 : 100,
             ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
           }, signal);
           if (signal.aborted) break;
-          applyThread(page, mode);
+          if (!applyThread(page, mode)) {
+            await pause(POLL_ERROR_MIN, signal);
+            continue;
+          }
           catchUp = false;
           lastSync = Date.now();
           delay = POLL_ERROR_MIN;
           setThreadStale(false);
         } catch (error) {
           if (signal.aborted) break;
+          invalidateTimeline();
           const failure = error as { status?: number; body?: { error?: string } };
           if (failure.status === 400 && failure.body?.error === "invalid operation") {
             setThreadSupported(false);
             break;
           }
-          setThreadStale(true);
           await pause(delay, signal);
           delay = Math.min(POLL_MAX, delay * 2);
         }
@@ -617,11 +653,11 @@ export default function Chat({ icon }: { icon: string }) {
     };
     void run();
     return () => controller.abort();
-  }, [selectedLane, threadSupported, savedOpen, applyThread]);
+  }, [selectedLane, threadSupported, savedOpen, applyThread, invalidateTimeline]);
 
   useEffect(() => {
     setSyncedProof(null);
-    if (!currentScope) return;
+    if (!currentScope || liveTimeline.epoch !== currentScope.epoch || timelineAuthority.current !== liveTimeline) return;
     const controller = new AbortController();
     const { signal } = controller;
     // Proof is a bounded latest-window capability read, never a timeline/cursor writer.
@@ -631,6 +667,7 @@ export default function Chat({ icon }: { icon: string }) {
           await foreground(signal);
           if (signal.aborted) return;
         }
+        if (timelineAuthority.current !== liveTimeline) return;
         const request = crypto.randomUUID();
         const expected: NegotiatedReadback = {
           scope: currentScope, request, mode: "newest", transcriptContract: "scope-receipts-v1",
@@ -640,26 +677,25 @@ export default function Chat({ icon }: { icon: string }) {
             transcript_contract: receipt.transcriptContract}, AbortSignal.any([signal, AbortSignal.timeout(8500)]));
           return signal.aborted ? null : {body, receipt};
         });
-        if (signal.aborted) return;
-        setSyncedProof(page ? {request, page} : null);
+        if (signal.aborted || timelineAuthority.current !== liveTimeline) return;
+        setSyncedProof(page ? {request, page, generation: liveTimeline.generation} : null);
         await pause(2500, signal);
       }
     };
     void refreshProof();
     return () => controller.abort();
-  }, [currentScope]);
+  }, [currentScope, liveTimeline]);
 
   const loadEarlier = async () => {
     const cursor = threadRef.current.before;
-    if (!cursor || loadingEarlier) return;
+    if (!cursor || loadingEarlier || needsNewest.current) return;
+    const authority = timelineAuthority.current;
     setLoadingEarlier(true);
     try {
-      applyThread(
-        await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100 }),
-        "before",
-      );
+      const raw = await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100 });
+      if (authority === timelineAuthority.current) applyThread(raw, "before");
     } catch {
-      setThreadStale(true);
+      if (authority === timelineAuthority.current) invalidateTimeline();
     } finally {
       setLoadingEarlier(false);
     }
@@ -671,11 +707,12 @@ export default function Chat({ icon }: { icon: string }) {
     if (selectedLane !== THREAD_LANE || !revision) return;
     if (revisionRef.current && revisionRef.current !== revision) {
       clearThread();
+      invalidateTimeline();
       threadRef.current = emptyThread();
       setThread(threadRef.current);
     }
     revisionRef.current = revision;
-  }, [selectedLane, revision]);
+  }, [selectedLane, revision, invalidateTimeline]);
 
   const refreshLanes = useCallback(async () => {
     const read = ++laneRead.current;

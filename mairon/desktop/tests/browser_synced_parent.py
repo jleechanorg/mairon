@@ -15,7 +15,7 @@ import re
 import sys
 import threading
 
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 CONTRACT = "scope-receipts-v1"
 PARENT_TEXT = "Synthetic duplicated parent"
@@ -103,6 +103,15 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     page.set_default_timeout(6000)
     page.on("pageerror", lambda error: errors.append(str(error)))
 
+    timeline_fault = asyncio.Event()
+    first_bad_cursor = asyncio.Event()
+    held_proof = asyncio.Event()
+    release_old_proof = asyncio.Event()
+    allow_fresh_timeline = asyncio.Event()
+    allow_fresh_proof = asyncio.Event()
+    accepted_fresh_timeline = asyncio.Event()
+    recovery_modes = []
+
     async def route(request):
         nonlocal lane_reads
         url = request.request.url
@@ -140,10 +149,34 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         elif op == "thread":
             requests.append(body.get("transcript_contract"))
             allowed = not withdrawn and (
-                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "same-scope-refresh", "scope-rotation", "burst")
+                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset")
                                                and body.get("transcript_contract") == CONTRACT)
             )
             served_verified.append(allowed)
+            if mode in ("cursor-stale", "cursor-reset") and timeline_fault.is_set():
+                if body.get("transcript_contract") == CONTRACT:
+                    if not held_proof.is_set():
+                        held_proof.set()
+                        await release_old_proof.wait()
+                    else:
+                        await allow_fresh_proof.wait()
+                    try:
+                        await request.fulfill(json=verified)
+                    except Exception:
+                        pass  # A denied generation's request can be aborted.
+                    return
+                if not first_bad_cursor.is_set() and "after" in body:
+                    await held_proof.wait()
+                    await request.fulfill(json={**legacy, "stale": mode == "cursor-stale", "reset": mode == "cursor-reset",
+                        "next_after": "invalidated-cursor", "items": [{**legacy["items"][-1], "text": "FAULT PAGE MUST STAY OUT"}]})
+                    first_bad_cursor.set()
+                    return
+                await allow_fresh_timeline.wait()
+                recovery_modes.append("after" if "after" in body else "newest")
+                await asyncio.sleep(0.15)
+                await request.fulfill(json=legacy)
+                accepted_fresh_timeline.set()
+                return
             if withdrawn and mode == "stale":
                 await request.fulfill(status=503, json={"error": "chat unavailable"})
                 return
@@ -246,10 +279,49 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             correct_depth = await page.get_by_role("dialog").locator(
                 '[data-thread-depth="2"] [data-guid="fixture-grandchild"]'
             ).count()
+            if screenshot_dir:
+                await page.screenshot(path=screenshot_dir / (mode + ".png"))
             passed = total == inside == reopened == correct_depth == 1 and again["top_level_child"] == 0
             print(json.dumps({"case": mode, "pass": passed, "nested_total": total,
                               "inside_panel": inside, "on_reopen": reopened, "browser_send_calls": len(browser_sends)}), flush=True)
             return passed
+        if mode in ("cursor-stale", "cursor-reset"):
+            draft = page.get_by_role("textbox", name="Thread draft")
+            await draft.fill("Keep this during cursor recovery")
+            timeline_fault.set()
+            try:
+                await asyncio.wait_for(first_bad_cursor.wait(), timeout=10)
+                await page.wait_for_timeout(300)
+                readonly_after_fault = await draft.evaluate("field => field.readOnly")
+                child = page.locator('[data-guid="fixture-child"]')
+                child_retained_flat = await child.count() == 1 and await page.get_by_role("dialog").locator('[data-guid="fixture-child"]').count() == 0
+                release_old_proof.set()
+                await page.wait_for_timeout(300)
+                readonly_after_old = await draft.evaluate("field => field.readOnly")
+                readonly_after_fresh_timeline = False
+                if readonly_after_fault:
+                    allow_fresh_timeline.set()
+                    await asyncio.wait_for(accepted_fresh_timeline.wait(), timeout=6)
+                    await page.wait_for_timeout(450)
+                    readonly_after_fresh_timeline = await draft.evaluate("field => field.readOnly")
+                    allow_fresh_proof.set()
+                    await expect(draft).to_be_editable(timeout=6500)
+                same_draft = await draft.input_value() == "Keep this during cursor recovery"
+                fault_rows_rejected = await page.get_by_text("FAULT PAGE MUST STAY OUT", exact=True).count() == 0
+                no_send = await page.get_by_role("dialog").get_by_role("button", name=re.compile(r"Send", re.I)).count() == 0
+                assert not browser_sends and not external and not errors, (browser_sends, external, errors)
+                passed = readonly_after_fault and child_retained_flat and readonly_after_old and readonly_after_fresh_timeline and same_draft and fault_rows_rejected and no_send and recovery_modes[:1] == ["newest"]
+                print(json.dumps({"case": mode, "pass": passed, "readonly_after_fault": readonly_after_fault,
+                                  "child_retained_flat": child_retained_flat, "readonly_after_old_proof": readonly_after_old,
+                                  "readonly_after_fresh_timeline_only": readonly_after_fresh_timeline,
+                                  "draft_retained": same_draft, "fault_rows_rejected": fault_rows_rejected,
+                                  "first_recovery_mode": recovery_modes[:1], "send_action_present": not no_send,
+                                  "browser_send_calls": len(browser_sends)}), flush=True)
+                return passed
+            finally:
+                release_old_proof.set()
+                allow_fresh_timeline.set()
+                allow_fresh_proof.set()
         if mode == "scope-rotation":
             draft = page.get_by_role("textbox", name="Thread draft")
             await draft.fill("Keep this after pairing rotation")
@@ -330,7 +402,7 @@ async def run(args):
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
                     for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
-                                               "stale", "nested", "same-scope-refresh", "scope-rotation", "burst")):
+                                               "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset")):
                         results.append(await browser_case(browser, url, mode,
                                                           nested_pages if mode == "nested" else fixture_pages,
                                                           args.screenshot_dir))

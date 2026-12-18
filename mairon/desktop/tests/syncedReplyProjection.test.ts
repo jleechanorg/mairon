@@ -94,7 +94,9 @@ test("fresh request, scope, pairing generation, revision and epoch are all requi
 });
 test("stale, reset, older pages and withdrawal leave no cached grouping", () => {
   for (const delta of [{ stale: true }, { reset: true }, { stale: "false" }, { stale: undefined }]) {
-    const draft = input({ ...page(), ...delta });
+    // These cases exercise receipt rejection independently from desktop timeline parsing.
+    const raw = { ...page(), ...delta };
+    const draft = { ...input(), rawPage: raw };
     expectFlat(draft);
     assert.equal(projectSyncedReplies(draft).replyTargets.size, 0);
   }

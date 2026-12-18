@@ -793,16 +793,29 @@ final class ConversationUITests: XCTestCase {
         snap("cold-start-changed-revision-isolated")
     }
 
+    /// The test runner can replace the installed app container during setup.
+    /// Resolve the two real paths from the signed, launch-scoped fixture app.
+    private func fixtureContainerPaths(_ receipt: URL) throws -> [String] {
+        let paths = try JSONDecoder().decode([String].self, from: Data(contentsOf: receipt))
+        guard paths.count == 2, paths[0].contains("/Containers/Data/Application/"),
+              paths[0].hasSuffix("/Library/Caches"), paths[1].hasSuffix("/tmp"),
+              paths[1].dropLast(4) == paths[0].dropLast("/Library/Caches".count) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return paths
+    }
+
     func testCachedMediaWaitsForDiscoveryAndRejectsOldPairingCompletion() throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
-        guard let dir = env["MAIRON_COLD_CACHE_RELAY_DIR"], let container = env["MAIRON_COLD_CACHE_APP_CONTAINER"] else {
+        guard let dir = env["MAIRON_COLD_CACHE_RELAY_DIR"] else {
             throw XCTSkip("Requires the isolated TLS relay and its disposable app container")
         }
         let root = URL(fileURLWithPath: dir, isDirectory: true)
-        let appData = URL(fileURLWithPath: container, isDirectory: true)
         let app = XCUIApplication()
         app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        app.launchEnvironment["MAIRON_UI_MUTABLE_FIXTURE"] = "media-paths"
+        app.launchEnvironment["MAIRON_COLD_CACHE_RELAY_DIR"] = dir
         defer { app.terminate() }
         func marker(_ name: String) -> URL { root.appendingPathComponent(name) }
         func write(_ name: String, _ text: String = "") throws {
@@ -814,8 +827,11 @@ final class ConversationUITests: XCTestCase {
             while !exists(name), ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
             XCTAssertTrue(exists(name), "Missing expected receipt: \(name)")
         }
+        func paths() throws -> [String] {
+            try fixtureContainerPaths(marker("actual-test-container-paths"))
+        }
         func stagedTemporaryMedia() throws -> Set<String> {
-            Set(try FileManager.default.contentsOfDirectory(atPath: appData.appendingPathComponent("tmp").path)
+            Set(try FileManager.default.contentsOfDirectory(atPath: paths()[1])
                 .filter { $0.hasPrefix("mairon-thread-") })
         }
         func coldOpen(_ phase: String) throws {
@@ -850,7 +866,7 @@ final class ConversationUITests: XCTestCase {
 
         try write("phase", "media-repaired")
         try Data(contentsOf: marker("replacement-pairing.json")).write(
-            to: appData.appendingPathComponent("Library/Caches/mairon-chat.json"), options: .atomic)
+            to: URL(fileURLWithPath: try paths()[0], isDirectory: true).appendingPathComponent("mairon-chat.json"), options: .atomic)
         XCUIDevice.shared.press(.home)
         app.activate()
         wait("lanes-held-media-repaired")
@@ -870,8 +886,7 @@ final class ConversationUITests: XCTestCase {
     func testColdFailurePreservesOutboxAndSameOriginRepairCannotReplayIt() throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
-        guard let directory = env["MAIRON_COLD_CACHE_RELAY_DIR"],
-              let container = env["MAIRON_COLD_CACHE_APP_CONTAINER"] else {
+        guard let directory = env["MAIRON_COLD_CACHE_RELAY_DIR"] else {
             throw XCTSkip("Requires the disposable signed app and its controlled loopback relay")
         }
         let root = URL(fileURLWithPath: directory, isDirectory: true)
@@ -949,8 +964,8 @@ final class ConversationUITests: XCTestCase {
 
         // Same loopback URL and same server lane revision, but a different real
         // transfer nonce and Keychain bearer for this disposable simulator app.
-        let transfer = URL(fileURLWithPath: container, isDirectory: true)
-            .appendingPathComponent("Library/Caches/mairon-chat.json")
+        let paths = try fixtureContainerPaths(file("actual-test-container-paths"))
+        let transfer = URL(fileURLWithPath: paths[0], isDirectory: true).appendingPathComponent("mairon-chat.json")
         try Data(contentsOf: file("replacement-pairing.json")).write(to: transfer, options: .atomic)
         try launch("mutable-repaired", "repaired")
         XCTAssertEqual(try read("mutable-repaired-starting"), "preserved/readonly")

@@ -1836,6 +1836,13 @@ struct LaneThreads: View {
               let endpoint = URL(string: origin), endpoint.host == "127.0.0.1",
               let port = endpoint.port, port > 0 else { return }
         let dir = URL(fileURLWithPath: root, isDirectory: true)
+        if event == "starting", mode == "seed" || mode == "media-paths" {
+            let paths = [URL.cachesDirectory.path, FileManager.default.temporaryDirectory.path]
+            if let bytes = try? JSONEncoder().encode(paths) {
+                try? bytes.write(to: dir.appendingPathComponent("actual-test-container-paths"), options: .atomic)
+            }
+        }
+        guard mode != "media-paths" else { return }
         let defaults = UserDefaults.standard
         let legacyQueue = "mairon.threads.\(origin).instinct"
         let legacyDraft = "mairon.threadDraft.\(origin).instinct"

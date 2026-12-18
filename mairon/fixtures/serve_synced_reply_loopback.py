@@ -28,9 +28,12 @@ def main():
     parser.add_argument("--mode", choices=("verified", "legacy"), required=True)
     parser.add_argument("--hold-old", choices=("clean", "stale", "reset"),
                         help="Allow a synthetic test to hold one after result while the binding rotates")
+    parser.add_argument("--stale-burst", action="store_true", help="Replay one same-epoch stale page before a 130-row burst")
     args = parser.parse_args()
-    if args.hold_old and args.mode != "verified":
-        parser.error("--hold-old requires verified mode")
+    if (args.hold_old or args.stale_burst) and args.mode != "verified":
+        parser.error("race fixtures require verified mode")
+    if args.hold_old and args.stale_burst:
+        parser.error("select one race fixture")
     token = args.token_file.read_text().strip()
     if len(token) < 32 or not token.isascii() or any(not 33 <= ord(char) <= 126 for char in token):
         parser.error("Use a fresh synthetic token of at least 32 printable ASCII characters")
@@ -54,6 +57,18 @@ def main():
     race = {"armed": False, "held": False, "rotated": False, "released": False,
             "newest": 0, "verified": 0, "first_after_preserved": None}
     release = threading.Event()
+    burst_state = {"armed": False, "stale": False, "newest": False,
+                   "first_after_preserved": None, "rows_served": 0}
+    burst_cursor_100 = "v3:106:bbbbbbbbbbbbbbbb"
+    burst_cursor_end = "v3:136:cccccccccccccccc"
+    sample = fixture["legacy"]["items"][-1]
+    burst = [{**sample, "guid": f"fixture-burst-{index:03}", "text": f"Synthetic burst row {index}",
+              "ts": sample["ts"] + index, "reply_to": None} for index in range(1, 131)]
+    if args.stale_burst:
+        quote = {**sample, "guid": "fixture-flat-quote", "text": "Flat quote fixture",
+                 "ts": sample["ts"] + 500, "reply_to": {"guid": "fixture-child", "excerpt": "Synthetic linked child"}}
+        for mode in ("legacy", "verified"):
+            fixture[mode]["items"].append(quote)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -85,6 +100,13 @@ def main():
                 return self.respond(400, {"error": "invalid fixture request"})
             op = body.get("op")
             if self.path == "/fixture/timeline":
+                if args.stale_burst:
+                    with lock:
+                        if op == "arm" and not burst_state["armed"]:
+                            burst_state["armed"] = True
+                        elif op != "status":
+                            return self.respond(409, {"error": "invalid burst transition"})
+                        return self.respond(200, {**burst_state, "send_attempts": counts["send_attempt"]})
                 if not args.hold_old:
                     return self.respond(404, {"error": "race fixture disabled"})
                 with lock:
@@ -120,6 +142,23 @@ def main():
                     return self.respond(200, view)
                 if contract is None and "before" not in body:
                     with lock:
+                        if args.stale_burst and burst_state["armed"]:
+                            legacy = fixture["legacy"]
+                            if cursor == original_cursor and not burst_state["stale"]:
+                                burst_state["stale"] = True
+                                return self.respond(200, {**legacy, "items": [], "stale": True})
+                            if burst_state["stale"]:
+                                if cursor is None:
+                                    burst_state["newest"] = True
+                                    return self.respond(200, {**legacy, "items": burst[-100:], "next_after": burst_cursor_end})
+                                if burst_state["newest"] and burst_state["first_after_preserved"] is None:
+                                    burst_state["first_after_preserved"] = cursor == original_cursor
+                                if cursor == original_cursor:
+                                    burst_state["rows_served"] += 100
+                                    return self.respond(200, {**legacy, "items": burst[:100], "next_after": burst_cursor_100, "has_more": True})
+                                if cursor == burst_cursor_100:
+                                    burst_state["rows_served"] += 30
+                                    return self.respond(200, {**legacy, "items": burst[100:], "next_after": burst_cursor_end})
                         if cursor is None:
                             if race["rotated"]:
                                 race["newest"] += 1
@@ -137,7 +176,7 @@ def main():
                                "text": "Old binding row must stay out"}
                         return self.respond(200, {**fixture["legacy"], "items": [bad], "next_after": poison_cursor,
                                                   "stale": args.hold_old == "stale", "reset": args.hold_old == "reset"})
-                    if cursor in (original_cursor, replacement_cursor, poison_cursor):
+                    if cursor in (original_cursor, replacement_cursor, poison_cursor) or (args.stale_burst and cursor == burst_cursor_end):
                         time.sleep(0.2)
                         return self.respond(200, {**fixture["legacy"], "items": [], "next_after": cursor,
                                                   "stale": False, "reset": False})

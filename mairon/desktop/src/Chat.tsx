@@ -381,7 +381,7 @@ export default function Chat({ icon }: { icon: string }) {
   // Only a live accepted timeline page can authorize a separately fetched receipt.
   const timelineAuthority = useRef<{ epoch: string | null; generation: number }>({epoch: null, generation: 0});
   const [liveTimeline, setLiveTimeline] = useState(timelineAuthority.current);
-  const needsNewest = useRef(false);
+  const needsNewest = useRef<false | "anchor" | "reset">(false);
   const [syncedProof, setSyncedProof] = useState<{ request: string; page: VerifiedReplyPage; generation: number } | null>(null);
   const [syncedSelection, setSyncedSelection] = useState<{ guid: string; key: string } | null>(null);
   const [syncedDrafts, setSyncedDrafts] = useState<Record<string, string>>({});
@@ -460,12 +460,39 @@ export default function Chat({ icon }: { icon: string }) {
     }
     return {rows, depth};
   }, [syncedTarget, syncedProjection.childrenByParent]);
-  const openSyncedReply = (guid: string) => {
+  const quoteOwner = useMemo(() => {
+    const parents = new Map<string, string>();
+    for (const [parent, children] of syncedProjection.childrenByParent)
+      for (const child of children) parents.set(child.guid, parent);
+    return (guid: string) => {
+      if (!parents.has(guid)) return undefined;
+      let root = guid;
+      const seen = new Set<string>();
+      while (parents.has(root)) {
+        if (seen.has(root)) return undefined;
+        seen.add(root);
+        root = parents.get(root)!;
+      }
+      return syncedProjection.replyTargets.has(root) ? root : undefined;
+    };
+  }, [syncedProjection.childrenByParent, syncedProjection.replyTargets]);
+  const [threadJump, setThreadJump] = useState<{key: string; guid: string} | null>(null);
+  const openSyncedReply = (guid: string, jumpTo?: string) => {
     if (!scopeKey || liveTimeline !== timelineAuthority.current || !syncedProjection.replyTargets.has(guid)) return;
-    setSyncedSelection({guid, key: JSON.stringify([scopeKey, guid])});
+    const key = JSON.stringify([scopeKey, guid]);
+    setSyncedSelection({guid, key});
+    setThreadJump(jumpTo ? {key, guid: jumpTo} : null);
     const dialog = syncedDialog.current;
     if (dialog && !dialog.open) dialog.showModal();
   };
+  useEffect(() => {
+    if (!threadJump) return;
+    setThreadJump(null);
+    if (threadJump.key !== syncedSelection?.key || !syncedTarget || liveTimeline !== timelineAuthority.current) return;
+    const target = syncedDialog.current?.querySelector<HTMLElement>('[data-guid="' + CSS.escape(threadJump.guid) + '"]');
+    target?.scrollIntoView({block: "center"});
+    target?.focus({preventScroll: true});
+  }, [threadJump, syncedSelection, syncedTarget, liveTimeline]);
   const visibleTurns = threadMode ? uncoveredTurns(laneTurns, thread) : laneTurns;
   const lastReply = laneTurns.at(-1)?.reply;
   const lastThreadGuid = threadItems.at(-1)?.guid;
@@ -585,12 +612,15 @@ export default function Chat({ icon }: { icon: string }) {
     const page = parseThreadPage(raw);
     const state = threadRef.current;
     if (page.stale || page.reset || (mode !== "newest" && state.epoch !== null && state.epoch !== page.epoch)) {
-      needsNewest.current = true;
+      // A same-epoch stale read is incomplete, not a rejected cursor. Anchor
+      // to regain authority, then drain the original forward cursor to avoid gaps.
+      needsNewest.current = needsNewest.current === "reset" || page.reset || state.epoch !== page.epoch
+        ? "reset" : "anchor";
       invalidateTimeline();
       return false;
     }
-    // Keep visible last-known rows, but discard stale cursor positions before a clean newest read.
-    const next = mergeThread(needsNewest.current && mode === "newest"
+    // Discard cursors only for a true reset or replacement epoch.
+    const next = mergeThread(needsNewest.current === "reset" && mode === "newest"
       ? {...state, after: null, before: null, hasEarlier: false} : state, page, mode);
     if (mode === "newest") needsNewest.current = false;
     threadRef.current = next;
@@ -1557,6 +1587,8 @@ export default function Chat({ icon }: { icon: string }) {
                   items={[...syncedProjection.topLevel]}
                   canReply={guid => syncedProjection.replyTargets.has(guid)}
                   onReply={openSyncedReply}
+                  canRevealQuote={guid => quoteOwner(guid) !== undefined}
+                  onRevealQuote={guid => { const root = quoteOwner(guid); if (root) openSyncedReply(root, guid); }}
                   retractedGUIDs={thread.retractedGUIDs}
                   lane={THREAD_LANE}
                   laneName={lane?.name ?? "Instinct"}

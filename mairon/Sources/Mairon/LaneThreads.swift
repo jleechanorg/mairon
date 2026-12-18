@@ -207,6 +207,7 @@ struct LaneThreads: View {
     @State private var replyLinkSession = AppReplyLinkSession()
     @State private var syncedReplySession = SyncedReplySession()
     @State private var syncedReplySelection: SyncedReplySelection?
+    @State private var syncedReplyJump: String?
     @State private var syncedReplyDrafts: [SyncedReplySelection: String] = [:]
     @State private var threadLoadedOrigin = ""
     @State private var threadSyncFailing = false
@@ -676,8 +677,11 @@ struct LaneThreads: View {
         return syncedReplySession.projection(rows: rows, withdrawn: Set(rows.filter { threadStore.isRetracted(guid: $0.guid) }.map(\.guid)),
                                              currentScope: context?.scope, currentPairing: context?.pairing)
     }
-    private func beginSyncedReply(_ guid: String) {
-        guard let context = syncedContext, syncedProjection(visibleRelayRows).canOpenDraft(for: guid) else { return }
+    private func beginSyncedReply(_ guid: String, jumpTo target: String? = nil) {
+        guard let context = syncedContext else { return }
+        let projection = syncedProjection(visibleRelayRows)
+        guard projection.canOpenDraft(for: guid), target.map({ projection.quoteOwner(for: $0) == guid }) ?? true else { return }
+        syncedReplyJump = target
         syncedReplySelection = SyncedReplySelection(context: context, guid: guid)
     }
 
@@ -686,36 +690,46 @@ struct LaneThreads: View {
         let projection = syncedProjection(rows)
         let valid = syncedContext == selection.context && projection.canOpenDraft(for: selection.guid)
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if valid, let parent = rows.first(where: { $0.guid == selection.guid }) {
-                        Text("Original message").font(.headline)
-                        ThreadItemRow(item: parent)
-                            .accessibilityIdentifier("verified-thread-original-\(parent.guid)")
-                        Text("Replies").font(.headline)
-                        ForEach(projection.descendants(of: selection.guid), id: \.row.guid) { entry in
-                            ThreadItemRow(item: entry.row)
-                                .padding(.horizontal, CGFloat(min(entry.depth - 1, 4) * 12))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if valid, let parent = rows.first(where: { $0.guid == selection.guid }) {
+                            Text("Original message").font(.headline)
+                            ThreadItemRow(item: parent)
+                                .accessibilityIdentifier("verified-thread-original-\(parent.guid)")
+                            Text("Replies").font(.headline)
+                            ForEach(projection.descendants(of: selection.guid), id: \.row.guid) { entry in
+                                ThreadItemRow(item: entry.row)
+                                    .padding(.horizontal, CGFloat(min(entry.depth - 1, 4) * 12))
+                                    .id(entry.row.guid)
+                            }
+                        } else {
+                            Label("The reply target is no longer verified.", systemImage: "exclamationmark.shield")
+                                .font(.callout)
+                                .accessibilityIdentifier("verified-thread-target-unavailable")
                         }
-                    } else {
-                        Label("The reply target is no longer verified.", systemImage: "exclamationmark.shield")
-                            .font(.callout)
-                            .accessibilityIdentifier("verified-thread-target-unavailable")
+                        Text("Thread draft").font(.headline)
+                        TextEditor(text: Binding(get: { syncedReplyDrafts[selection] ?? "" }, set: { value in
+                            guard syncedContext == selection.context,
+                                  syncedProjection(visibleRelayRows).canOpenDraft(for: selection.guid) else { return }
+                            syncedReplyDrafts[selection] = value
+                        }))
+                        .frame(minHeight: 100)
+                        .disabled(!valid)
+                        .accessibilityLabel("Thread draft")
+                        .accessibilityIdentifier("verified-thread-draft")
+                        Text("This draft stays here. Sending from a synced thread is not yet available.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Thread draft").font(.headline)
-                    TextEditor(text: Binding(get: { syncedReplyDrafts[selection] ?? "" }, set: { value in
-                        guard syncedContext == selection.context,
-                              syncedProjection(visibleRelayRows).canOpenDraft(for: selection.guid) else { return }
-                        syncedReplyDrafts[selection] = value
-                    }))
-                    .frame(minHeight: 100)
-                    .disabled(!valid)
-                    .accessibilityLabel("Thread draft")
-                    .accessibilityIdentifier("verified-thread-draft")
-                    Text("This draft stays here. Sending from a synced thread is not yet available.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    .padding()
                 }
-                .padding()
+                .task(id: syncedReplyJump) {
+                    guard let target = syncedReplyJump, valid,
+                          projection.quoteOwner(for: target) == selection.guid else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, syncedReplySelection == selection else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                }
             }
             .navigationTitle("Thread reply")
             .toolbar {
@@ -864,9 +878,14 @@ struct LaneThreads: View {
             ThreadItemRow(
                 item: item,
                 answered: item.turn?.id.flatMap(UUID.init(uuidString:)).map(threadStore.answered(turn:)) ?? false,
-                quoteLoaded: item.replyTo.map { threadStore.contains(guid: $0.guid) } ?? false,
+                quoteLoaded: item.replyTo.map { quote in
+                    projection.topLevel.contains { $0.guid == quote.guid } || projection.quoteOwner(for: quote.guid) != nil
+                } ?? false,
                 showQuote: !(item.replyTo.map { threadStore.isRetracted(guid: $0.guid) } ?? false),
-                onQuote: { guid in withAnimation { proxy.scrollTo(guid, anchor: .center) } },
+                onQuote: { guid in
+                    if let root = projection.quoteOwner(for: guid) { beginSyncedReply(root, jumpTo: guid) }
+                    else { withAnimation { proxy.scrollTo(guid, anchor: .center) } }
+                },
                 onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil
             )
             .environment(\.openURL, linkOpener)
@@ -981,10 +1000,14 @@ struct LaneThreads: View {
                 // Preserve displayed rows and require a clean newest read for a scoped cursor fault.
                 if dispatchContext != nil, page.stale || page.reset || (request.kind != .newest && threadStore.epoch != page.epoch) {
                     if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
-                    var next = threadStore
-                    next.invalidateCursors()
-                    threadStore = next
-                    UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                    // Same-epoch stale is incomplete, not a rejected cursor.
+                    // The clean newest read re-anchors proof; the earlier cursor still fills the gap.
+                    if page.reset || threadStore.epoch != page.epoch {
+                        var next = threadStore
+                        next.invalidateCursors()
+                        threadStore = next
+                        UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                    }
                     backoff.failed()
                     if backoff.delay > 0 { try? await Task.sleep(for: .seconds(backoff.delay)) }
                     continue

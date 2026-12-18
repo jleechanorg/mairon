@@ -383,6 +383,56 @@ final class ConversationUITests: XCTestCase {
         snap("synced-timeline-old-\(fault)-ignored")
     }
 
+    @MainActor func testSyncedTimelineRecoversStaleBurstAndQuoteJump() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MAIRON_SCOPED_LOOPBACK_HOLD"] == "burst",
+              let origin = env["MAIRON_SCOPED_LOOPBACK_ORIGIN"], let url = URL(string: origin),
+              url.scheme == "https", url.host == "127.0.0.1", url.port != nil,
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil, url.fragment == nil,
+              let token = env["MAIRON_SCOPED_LOOPBACK_SYNTHETIC_BEARER"], token.count >= 32 else {
+            throw XCTSkip("Requires the isolated stale-burst loopback fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        openTab(app, "Chat")
+        let reply = app.buttons["verified-thread-reply-fixture-answer-b"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 12))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        func control(_ op: String) async throws -> [String: Any] {
+            var request = URLRequest(url: url.appendingPathComponent("fixture/timeline"))
+            request.timeoutInterval = 5
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["op": op])
+            let (data, response) = try await session.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        _ = try await control("arm")
+        var recovered: [String: Any] = [:]
+        for _ in 0..<50 {
+            recovered = try await control("status")
+            if recovered["first_after_preserved"] as? Bool == false || recovered["rows_served"] as? Int == 130 { break }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        XCTAssertEqual(recovered["newest"] as? Bool, true)
+        XCTAssertEqual(recovered["first_after_preserved"] as? Bool, true)
+        XCTAssertEqual(recovered["rows_served"] as? Int, 130)
+        XCTAssertEqual(recovered["send_attempts"] as? Int, 0)
+        let quote = app.buttons["thread-quote-fixture-flat-quote"].firstMatch
+        XCTAssertTrue(quote.waitForExistence(timeout: 8))
+        quote.tap()
+        XCTAssertTrue(app.staticTexts["Original message"].waitForExistence(timeout: 8))
+        let child = app.descendants(matching: .any)["thread-item-fixture-child"].firstMatch
+        XCTAssertTrue(child.waitForExistence(timeout: 5))
+        XCTAssertTrue(child.isHittable)
+        snap("stale-burst-quote-jump")
+    }
+
     func testSyncedChatLinkOpensOnlyWhenTapped() {
         let app = fixtureApp("populated", lanes: true, chatLinks: true, thread: true)
         openTab(app, "Chat")

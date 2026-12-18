@@ -46,6 +46,23 @@ public struct SyncedReplyProjection: Sendable, Equatable {
 
     public func canOpenDraft(for guid: String) -> Bool { verifiedGUIDs.contains(guid) }
 
+    /// Route a flat quote to the root whose verified projection owns the target.
+    /// A top-level, withdrawn, or otherwise unprojected target needs no sheet.
+    public func quoteOwner(for guid: String) -> String? {
+        var parents: [String: String] = [:]
+        for (parent, rows) in children {
+            for row in rows { parents[row.guid] = parent }
+        }
+        guard parents[guid] != nil else { return nil }
+        var root = guid
+        var seen = Set<String>()
+        while let parent = parents[root] {
+            guard seen.insert(root).inserted else { return nil }
+            root = parent
+        }
+        return canOpenDraft(for: root) ? root : nil
+    }
+
     public func descendants(of guid: String) -> [(row: ThreadItem, depth: Int)] {
         var pending = (children[guid] ?? []).reversed().map { (row: $0, depth: 1) }
         var seen: Set<String> = [guid]

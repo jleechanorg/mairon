@@ -81,11 +81,17 @@ final class SyncedRepliesTests: XCTestCase {
         XCTAssertFalse(result.canOpenDraft(for: "fixture-generic-incoming"))
         XCTAssertTrue(result.descendants(of: "fixture-answer-a").isEmpty)
         XCTAssertEqual(result.descendants(of: "fixture-answer-b").map(\.row.guid), ["fixture-child"])
+        XCTAssertEqual(result.quoteOwner(for: "fixture-child"), "fixture-answer-b")
+        XCTAssertNil(result.quoteOwner(for: "fixture-generic-incoming"))
+        XCTAssertNil(state.projection(rows: legacy.items, withdrawn: ["fixture-child"],
+                                      currentScope: lane.verifiedReplyScope, currentPairing: "fixture-pairing")
+            .quoteOwner(for: "fixture-child"))
         let noProof = try XCTUnwrap(state.requestNewest())
         state.accept(try receipt(data("legacy"), noProof), requested: noProof)
         let denied = state.projection(rows: legacy.items, currentScope: lane.verifiedReplyScope, currentPairing: "fixture-pairing")
         XCTAssertFalse(denied.canOpenDraft(for: "fixture-answer-b"))
         XCTAssertEqual(denied.topLevel, legacy.items)
+        XCTAssertNil(denied.quoteOwner(for: "fixture-child"))
     }
 
     func testAfterPageCannotRearmDeniedOrRotatedTimeline() throws {

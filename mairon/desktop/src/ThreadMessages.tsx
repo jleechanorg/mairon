@@ -140,6 +140,8 @@ export function ThreadMessages({
   renderTurn,
   canReply,
   onReply,
+  canRevealQuote,
+  onRevealQuote,
   depthByGUID,
 }: {
   items: ThreadItem[];
@@ -147,6 +149,8 @@ export function ThreadMessages({
   renderTurn: (turn: ChatTurn) => ReactNode;
   canReply?: (guid: string) => boolean;
   onReply?: (guid: string) => void;
+  canRevealQuote?: (guid: string) => boolean;
+  onRevealQuote?: (guid: string) => void;
   depthByGUID?: ReadonlyMap<string, number>;
   retractedGUIDs?: readonly string[];
   lane: string;
@@ -193,6 +197,7 @@ export function ThreadMessages({
             className={"chat-message chat-message--" + (item.from_me ? "outgoing" : "incoming")}
             data-testid="thread-item"
             data-guid={item.guid}
+            tabIndex={depth !== undefined ? -1 : undefined}
             data-origin={item.origin}
             onContextMenu={canOpen ? event => {
               event.preventDefault();
@@ -216,8 +221,12 @@ export function ThreadMessages({
                 type="button"
                 className="chat-message__quoted chat-message__quoted--link"
                 data-testid="thread-quote"
-                disabled={!loaded.has(item.reply_to.guid)}
-                onClick={() => jump(item.reply_to!.guid)}
+                disabled={!loaded.has(item.reply_to.guid) && !canRevealQuote?.(item.reply_to.guid)}
+                onClick={() => {
+                  const guid = item.reply_to!.guid;
+                  if (loaded.has(guid)) jump(guid);
+                  else onRevealQuote?.(guid);
+                }}
               >
                 <span>
                   <Reply size={11} /> Replying to

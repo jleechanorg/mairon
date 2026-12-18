@@ -125,6 +125,11 @@ class QuietStatic(SimpleHTTPRequestHandler):
 
 async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     legacy, verified, lanes = fixture_pages
+    if mode == "quote-jump":
+        quote_row = {**legacy["items"][-1], "guid": "fixture-flat-quote", "text": "Flat quote fixture",
+                     "ts": legacy["items"][-1]["ts"] + 500, "origin": "external", "turn": None,
+                     "reply_to": {"guid": "fixture-grandchild", "excerpt": "Synthetic grandchild"}}
+        legacy, verified = ({**view, "items": [*view["items"], quote_row]} for view in (legacy, verified))
     requests = []
     browser_sends = []
     external = []
@@ -135,6 +140,8 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     refresh_started = asyncio.Event()
     release_refresh = asyncio.Event()
     burst_released = False
+    stale_burst_issued = False
+    burst_recovery = []
     burst = [{**legacy["items"][-1], "guid": f"fixture-burst-{i:03}",
               "text": f"Synthetic burst row {i}", "ts": legacy["items"][-1]["ts"] + i,
               "turn": None, "origin": "external"} for i in range(1, 131)]
@@ -153,7 +160,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     recovery_modes = []
 
     async def route(request):
-        nonlocal lane_reads
+        nonlocal lane_reads, stale_burst_issued
         url = request.request.url
         if not url.startswith(base):
             external.append(url)
@@ -189,7 +196,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         elif op == "thread":
             requests.append(body.get("transcript_contract"))
             allowed = not withdrawn and (
-                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset", "incoming")
+                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming")
                                                and body.get("transcript_contract") == CONTRACT)
             )
             served_verified.append(allowed)
@@ -220,8 +227,17 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             if withdrawn and mode == "stale":
                 await request.fulfill(status=503, json={"error": "chat unavailable"})
                 return
-            if mode == "burst" and burst_released:
+            if mode in ("burst", "stale-burst") and burst_released:
+                if body.get("transcript_contract") == CONTRACT:
+                    await request.fulfill(json=verified)
+                    return
                 cursor = body.get("after")
+                if mode == "stale-burst" and not stale_burst_issued and cursor == legacy["next_after"]:
+                    stale_burst_issued = True
+                    await request.fulfill(json={**legacy, "stale": True, "items": []})
+                    return
+                if stale_burst_issued:
+                    burst_recovery.append("newest" if cursor is None else cursor)
                 # Real newest is bounded at 100; only a chain of after reads can
                 # fetch the entire previously unseen interior range.
                 if cursor == legacy["next_after"]:
@@ -321,7 +337,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                                     "child_in_panel": expected, "generic_action": 0} for result in results)
             print(json.dumps({"case": mode, "pass": passed, "first_and_reopen": results, "browser_send_calls": len(browser_sends)}), flush=True)
             return passed
-        if mode == "burst":
+        if mode in ("burst", "stale-burst"):
             await page.get_by_role("button", name="Chat", exact=True).click()
             await page.locator('[data-guid="fixture-parent-b"]').wait_for()
             burst_released = True
@@ -330,9 +346,32 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             ids = await page.locator('[data-guid^="fixture-burst-"]').evaluate_all(
                 "rows => rows.map(row => row.dataset.guid)"
             )
-            passed = len(ids) == len(set(ids)) == len(burst)
+            passed = set(ids) == {row["guid"] for row in burst} and len(ids) == len(burst)
+            resumed = burst_recovery[:2] == ["newest", legacy["next_after"]]
+            if mode == "stale-burst":
+                passed &= stale_burst_issued and resumed
+            assert not browser_sends and not external and not errors, (browser_sends, external, errors)
             print(json.dumps({"case": mode, "pass": passed, "seen": len(ids), "expected": len(burst),
-                              "seen_first": "fixture-burst-001" in ids, "browser_send_calls": len(browser_sends)}), flush=True)
+                              "seen_first": "fixture-burst-001" in ids, "original_cursor_resumed":
+                              resumed if mode == "stale-burst" else None,
+                              "browser_send_calls": len(browser_sends)}), flush=True)
+            return passed
+        if mode == "quote-jump":
+            await page.get_by_role("button", name="Chat", exact=True).click()
+            await page.locator('[data-guid="fixture-parent-b"]').get_by_role("button", name=re.compile(r"^Reply\b", re.I)).wait_for()
+            quote = page.locator('[data-guid="fixture-flat-quote"]').get_by_test_id("thread-quote")
+            assert not await page.locator('[data-guid="fixture-grandchild"]').count()
+            enabled = await quote.is_enabled()
+            if enabled:
+                await quote.click()
+            dialog = page.get_by_role("dialog")
+            target = dialog.locator('[data-guid="fixture-grandchild"]')
+            passed = enabled and await target.count() == 1 and await target.get_attribute("tabindex") == "-1"
+            if passed:
+                await expect(target).to_be_focused()
+            assert not browser_sends and not external and not errors
+            print(json.dumps({"case": mode, "pass": passed, "quote_enabled": enabled,
+                              "target_in_dialog": await target.count(), "browser_send_calls": len(browser_sends)}), flush=True)
             return passed
         results.append(await render())
         if mode == "nested":
@@ -456,7 +495,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
 
 async def run(args):
     fixture_pages = loopback_fixture(args.repo)
-    nested_pages = loopback_fixture(args.repo, nested=True) if not args.case or "nested" in args.case else None
+    nested_pages = loopback_fixture(args.repo, nested=True) if not args.case or any(mode in args.case for mode in ("nested", "quote-jump")) else None
     rotated_capture = {} if args.incoming_fixture_out else None
     incoming_pages = loopback_fixture(args.repo, incoming=True, rotated_capture=rotated_capture) if (
         not args.case or any(m.startswith("incoming") for m in args.case)) else None
@@ -477,9 +516,9 @@ async def run(args):
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
                     for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
-                                               "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback")):
+                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback")):
                         results.append(await browser_case(browser, url, mode,
-                                                          nested_pages if mode == "nested" else (incoming_pages if mode.startswith("incoming") else fixture_pages),
+                                                          nested_pages if mode in ("nested", "quote-jump") else (incoming_pages if mode.startswith("incoming") else fixture_pages),
                                                           args.screenshot_dir))
                 finally:
                     await browser.close()

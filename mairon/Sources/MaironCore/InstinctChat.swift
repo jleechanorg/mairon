@@ -12,6 +12,13 @@ public struct ChatLane: Codable, Identifiable, Sendable, Equatable, Hashable {
     public let attachmentKinds: [String]?
     public let threadedReplies: Bool?
     public let appHistory: Bool?
+    let transcriptScope: SyncedReplyScope?
+
+    public var verifiedReplyScope: SyncedReplyScope? {
+        guard id == "instinct", online, threadedReplies == true,
+              let transcriptScope, transcriptScope.isValid, transcriptScope.revision == revision else { return nil }
+        return transcriptScope
+    }
     /// Display name and email from the relay's machine-local destinations.json; absent when unset.
     public let accountName: String?
     public let accountEmail: String?
@@ -23,6 +30,7 @@ public struct ChatLane: Codable, Identifiable, Sendable, Equatable, Hashable {
         case attachmentKinds = "attachment_kinds"
         case threadedReplies = "threaded_replies"
         case appHistory = "app_history"
+        case transcriptScope = "transcript_scope"
         case accountName = "account_name"
         case accountEmail = "account_email"
     }
@@ -70,6 +78,43 @@ public struct ChatLane: Codable, Identifiable, Sendable, Equatable, Hashable {
         self.appHistory = appHistory
         self.accountName = accountName
         self.accountEmail = accountEmail
+        self.transcriptScope = nil
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        kind = try values.decode(String.self, forKey: .kind)
+        online = try values.decode(Bool.self, forKey: .online)
+        attachments = try values.decodeIfPresent(Bool.self, forKey: .attachments)
+        multipleAttachments = try values.decodeIfPresent(Bool.self, forKey: .multipleAttachments)
+        maxAttachments = try values.decodeIfPresent(Int.self, forKey: .maxAttachments)
+        revision = try values.decodeIfPresent(String.self, forKey: .revision)
+        attachmentKinds = try values.decodeIfPresent([String].self, forKey: .attachmentKinds)
+        threadedReplies = try values.decodeIfPresent(Bool.self, forKey: .threadedReplies)
+        appHistory = try values.decodeIfPresent(Bool.self, forKey: .appHistory)
+        accountName = try values.decodeIfPresent(String.self, forKey: .accountName)
+        accountEmail = try values.decodeIfPresent(String.self, forKey: .accountEmail)
+        transcriptScope = try? values.decodeIfPresent(SyncedReplyScope.self, forKey: .transcriptScope)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(name, forKey: .name)
+        try values.encode(kind, forKey: .kind)
+        try values.encode(online, forKey: .online)
+        try values.encodeIfPresent(attachments, forKey: .attachments)
+        try values.encodeIfPresent(multipleAttachments, forKey: .multipleAttachments)
+        try values.encodeIfPresent(maxAttachments, forKey: .maxAttachments)
+        try values.encodeIfPresent(revision, forKey: .revision)
+        try values.encodeIfPresent(attachmentKinds, forKey: .attachmentKinds)
+        try values.encodeIfPresent(threadedReplies, forKey: .threadedReplies)
+        try values.encodeIfPresent(appHistory, forKey: .appHistory)
+        try values.encodeIfPresent(accountName, forKey: .accountName)
+        try values.encodeIfPresent(accountEmail, forKey: .accountEmail)
+        // Capability expires with the paired live response; it is never encoded to the lane cache.
     }
 }
 
@@ -274,6 +319,26 @@ public struct InstinctChatClient: Sendable {
         let (data, response) = try await fetchResponse(request)
         try Self.validateThreadStatus(response.statusCode, data: data)
         return try Self.decodeThread(data)
+    }
+
+    /// A separate newest read: never advances the ordinary Messages cursor.
+    public func verifiedNewestReplies(_ intent: SyncedReplyRequest) async throws -> VerifiedSyncedReplyPage? {
+        guard currentReplyPairing == intent.pairing else { throw InstinctClientError.missingCredential }
+        let (data, response) = try await fetchResponse(try verifiedNewestRequest(intent))
+        try Self.validateThreadStatus(response.statusCode, data: data)
+        guard currentReplyPairing == intent.pairing, data.count <= 4 * 1024 * 1024 else { return nil }
+        let page = try Self.decodeThread(data)
+        return VerifiedSyncedReplyPage.decodeAuthenticated(data, page: page, requested: intent)
+    }
+
+    func verifiedNewestRequest(_ intent: SyncedReplyRequest) throws -> URLRequest {
+        guard intent.scope.isValid else { throw InstinctClientError.invalidResponse }
+        var request = try Self.jsonRequest(url: endpoint.appending(path: "v1/chat"), body: [
+            "op": "thread", "lane": "instinct", "limit": 100, "transcript_contract": SyncedReplyScope.wireContract,
+        ])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        return request
     }
 
     public func savedHistory(revision: String, pairing: String, cursor: String? = nil) async throws -> SavedHistoryPage {

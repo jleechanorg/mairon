@@ -1,0 +1,141 @@
+import Foundation
+import XCTest
+@testable import MaironCore
+
+final class SyncedRepliesTests: XCTestCase {
+    let a = "00000000-0000-4000-8000-000000000001"
+    let b = "00000000-0000-4000-8000-000000000002"
+    let c = "00000000-0000-4000-8000-000000000003"
+    let d = "00000000-0000-4000-8000-000000000004"
+    let epoch = String(repeating: "e", count: 64)
+    let revision = String(repeating: "a", count: 64)
+    let binding = String(repeating: "b", count: 64)
+    func seal(_ value: String) -> String { String(repeating: value, count: 64) }
+
+    func lane(pair: String? = nil, extra: [String: Any] = [:], scopePatch: [String: Any] = [:]) throws -> ChatLane {
+        let descriptor: [String: Any] = ["contract": "scope-receipts-v1", "lane": "instinct", "account": seal("c"),
+                                          "conversation": seal("d"), "pairingGeneration": pair ?? seal("f"),
+                                          "epoch": epoch, "revision": revision, "provenanceBinding": binding]
+        let wire: [String: Any] = ["id": "instinct", "name": "Messages", "kind": "imessage", "online": true,
+                                    "threaded_replies": true, "revision": revision,
+                                    "transcript_scope": descriptor.merging(scopePatch) { _, latest in latest }]
+        return try JSONDecoder().decode(ChatLane.self, from: JSONSerialization.data(withJSONObject: wire.merging(extra) { _, latest in latest }))
+    }
+
+    var rows: [ThreadItem] {
+        [(a, "fixture-a", "same parent"), (b, "fixture-b", "same parent"), (c, "fixture-c", "child"), (d, "fixture-d", "deeper")]
+            .enumerated().map { index, entry in
+                ThreadItem(guid: entry.1, ts: 1000 + index, fromMe: true, text: entry.2, origin: "mairon", turn: .init(id: entry.0, state: "pending"))
+            }
+    }
+
+    func wire(duplicate: Bool = false, cycle: Bool = false, overrides: [String: Any] = [:]) throws -> Data {
+        var claims = [(a, "fixture-a", "0"), (b, "fixture-b", "1"), (c, "fixture-c", "2"), (d, "fixture-d", "3")]
+            .map { ["logical_id": $0.0, "canonical_guid": $0.1, "direction": "out", "receipt": seal($0.2)] }
+        if duplicate { claims.append(["logical_id": a, "canonical_guid": "fixture-b", "direction": "out", "receipt": seal("4")]) }
+        var edges = [["child_id": c, "parent_id": b, "parent_kind": "message_id"],
+                     ["child_id": d, "parent_id": c, "parent_kind": "message_id"]]
+        if cycle { edges.append(["child_id": b, "parent_id": d, "parent_kind": "message_id"]) }
+        let wire: [String: Any] = ["stale": false, "reset": false, "epoch": epoch,
+                                    "items": try JSONSerialization.jsonObject(with: JSONEncoder().encode(rows)),
+                                    "app_reply_links": ["revision": revision, "edges": edges],
+                                    "transcript_proof": ["contract": "scope-receipts-v1", "scope": ["binding": binding,
+                                         "destination": "instinct", "epoch": epoch], "same_row_receipts": claims]]
+        return try JSONSerialization.data(withJSONObject: wire.merging(overrides) { _, latest in latest })
+    }
+
+    private func receipt(_ data: Data, _ request: SyncedReplyRequest) throws -> VerifiedSyncedReplyPage? {
+        try VerifiedSyncedReplyPage.decodeAuthenticated(data, page: InstinctChatClient.decodeThread(data), requested: request)
+    }
+
+    private func session(_ lane: ChatLane) -> SyncedReplySession {
+        var session = SyncedReplySession()
+        session.bind(scope: lane.verifiedReplyScope, pairing: "fixture-pairing")
+        session.acceptTimeline(ThreadPage(items: rows, epoch: epoch), kind: .newest)
+        return session
+    }
+
+    func testScopeAdvertisedOnlyOnValidLiveLaneAndNeverCached() throws {
+        let live = try lane()
+        XCTAssertNotNil(live.verifiedReplyScope)
+        XCTAssertNil(try lane(extra: ["online": false]).verifiedReplyScope)
+        XCTAssertNil(try lane(extra: ["id": "other"]).verifiedReplyScope)
+        XCTAssertNil(try lane(extra: ["revision": seal("1")]).verifiedReplyScope)
+        XCTAssertNil(try lane(scopePatch: ["account": "invalid"]).verifiedReplyScope)
+        XCTAssertNil(try lane(extra: ["transcript_scope": "invalid"]).verifiedReplyScope)
+        let cached = try JSONEncoder().encode(live)
+        XCTAssertNil(try JSONDecoder().decode(ChatLane.self, from: cached).verifiedReplyScope)
+        let req = try XCTUnwrap(session(live).requestNewestCopy())
+        let client = InstinctChatClient(endpoint: try XCTUnwrap(URL(string: "https://localhost")))
+        let request = try client.verifiedNewestRequest(req)
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(Set(body.keys), ["op", "lane", "limit", "transcript_contract"])
+        XCTAssertEqual(body["transcript_contract"] as? String, "scope-receipts-v1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Cache-Control"), "no-store")
+    }
+
+    func testDuplicateTextExactIdentityAndNestedDescendantsOnFreshRead() throws {
+        var state = session(try lane())
+        let request = try XCTUnwrap(state.requestNewest())
+        state.accept(try receipt(wire(), request), requested: request)
+        let projection = state.projection(rows: rows)
+        XCTAssertEqual(projection.topLevel.map(\.guid), ["fixture-a", "fixture-b"])
+        XCTAssertTrue(projection.canOpenDraft(for: "fixture-b"))
+        XCTAssertTrue(projection.descendants(of: "fixture-a").isEmpty)
+        XCTAssertEqual(projection.descendants(of: "fixture-b").map(\.row.guid), ["fixture-c", "fixture-d"])
+        XCTAssertEqual(projection.descendants(of: "fixture-b").map(\.depth), [1, 2])
+        XCTAssertFalse(state.projection(rows: rows, withdrawn: ["fixture-b"]).canOpenDraft(for: "fixture-b"))
+    }
+
+    func testNoProofAmbiguousProofCycleAndWrongBindingFailClosed() throws {
+        var state = session(try lane())
+        var pending = try XCTUnwrap(state.requestNewest())
+        state.accept(try receipt(wire(duplicate: true), pending), requested: pending)
+        XCTAssertFalse(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+        XCTAssertTrue(state.projection(rows: rows).descendants(of: "fixture-b").isEmpty)
+        pending = try XCTUnwrap(state.requestNewest())
+        state.accept(try receipt(wire(cycle: true), pending), requested: pending)
+        XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+        for patch: [String: Any] in [["transcript_proof": NSNull()], ["stale": NSNull()], ["reset": true],
+                                    ["transcript_proof": ["contract": "scope-receipts-v1", "scope": ["binding": seal("9"), "destination": "instinct", "epoch": epoch], "same_row_receipts": []]]] {
+            pending = try XCTUnwrap(state.requestNewest())
+            let proof = try receipt(wire(overrides: patch), pending)
+            XCTAssertNil(proof)
+            state.accept(proof, requested: pending)
+            XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+        }
+    }
+
+    func testSameScopeRefreshPreservesProofButFaultOrRotationRejectsDelayedProof() throws {
+        let live = try lane()
+        var state = session(live)
+        let first = try XCTUnwrap(state.requestNewest())
+        state.accept(try receipt(wire(), first), requested: first)
+        state.bind(scope: try lane().verifiedReplyScope, pairing: "fixture-pairing")
+        XCTAssertTrue(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+        for (stale, reset) in [(true, false), (false, true)] {
+            let old = try XCTUnwrap(state.requestNewest())
+            state.acceptTimeline(ThreadPage(items: [], stale: stale, reset: reset, epoch: epoch), kind: .after)
+            XCTAssertNil(state.requestNewest())
+            state.accept(try receipt(wire(), old), requested: old)
+            XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+            state.acceptTimeline(ThreadPage(items: rows, epoch: epoch), kind: .newest)
+            XCTAssertFalse(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+            let next = try XCTUnwrap(state.requestNewest())
+            state.accept(try receipt(wire(), old), requested: next)
+            XCTAssertFalse(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+            let fresh = try XCTUnwrap(state.requestNewest())
+            state.accept(try receipt(wire(), fresh), requested: fresh)
+            XCTAssertTrue(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+        }
+        let ending = try XCTUnwrap(state.requestNewest())
+        state.bind(scope: try lane(pair: seal("0")).verifiedReplyScope, pairing: "fixture-pairing")
+        state.accept(try receipt(wire(), ending), requested: ending)
+        XCTAssertNil(state.requestNewest())
+        XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+    }
+}
+
+private extension SyncedReplySession {
+    func requestNewestCopy() -> SyncedReplyRequest? { var copy = self; return copy.requestNewest() }
+}

@@ -138,10 +138,14 @@ export function ThreadMessages({
   laneName,
   visibleTurns,
   renderTurn,
+  canReply,
+  onReply,
 }: {
   items: ThreadItem[];
   visibleTurns: ChatTurn[];
   renderTurn: (turn: ChatTurn) => ReactNode;
+  canReply?: (guid: string) => boolean;
+  onReply?: (guid: string) => void;
   retractedGUIDs?: readonly string[];
   lane: string;
   laneName: string;
@@ -159,6 +163,7 @@ export function ThreadMessages({
       {orderVisibleThreadRows(items, visibleTurns).map(row => {
         if (row.kind === "local") return renderTurn(row.turn);
         const { item } = row;
+        const canOpen = onReply && canReply?.(item.guid) && !item.retracted;
         return (
         <div key={item.turn && !item.turn.answers ? "t:" + item.turn.id : "g:" + item.guid} className="chat-exchange">
           <div
@@ -166,6 +171,10 @@ export function ThreadMessages({
             data-testid="thread-item"
             data-guid={item.guid}
             data-origin={item.origin}
+            onContextMenu={canOpen ? event => {
+              event.preventDefault();
+              onReply(item.guid);
+            } : undefined}
           >
             {!item.from_me && (
               <div className="chat-message__sender">
@@ -218,6 +227,11 @@ export function ThreadMessages({
             )}
             <div className="chat-message__meta chat-message__meta--thread">
               <span className="chat-message__stamp">{formatStamp(item.ts)}</span>
+              {canOpen && (
+                <button type="button" className="chat-thread__link" onClick={() => onReply(item.guid)}>
+                  Reply to synced message
+                </button>
+              )}
               {item.edited && !item.retracted && <span>Edited</span>}
               {trackLabel(item) && (
                 <span className="chat-track" data-testid="thread-track">

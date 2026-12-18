@@ -956,3 +956,12 @@
   overscroll-behavior: contain;
 }
 .chat-attachment-gallery .chat-photo img { width: 100%; aspect-ratio: 1; object-fit: cover; }
+
+.chat-synced-thread { width: min(42rem, calc(100vw - 2rem)); max-height: 82vh; overflow: auto; border: 1px solid #bfcac7; border-radius: 12px; padding: 1rem; }
+.chat-synced-thread__header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.chat-synced-thread label { display: grid; gap: .35rem; }
+.chat-synced-thread textarea { min-height: 5rem; }
+.chat-synced-thread h2 { margin: .25rem 0; }
+.chat-synced-thread h3 { margin: .65rem 0 .25rem; font-size: .85rem; }
+.chat-synced-thread__replies { border-block-start: 1px solid #d7e1de; margin: .6rem 0; }
+.chat-synced-thread__note { margin-bottom: 0; font-size: .8rem; }

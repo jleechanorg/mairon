@@ -21,10 +21,12 @@ import {
   useState,
 } from "react";
 import type { ChangeEvent } from "react";
-import { chat, media } from "./api";
+import { chat, chatText, media } from "./api";
 import { BrowserShortcuts } from "./BrowserShortcuts";
 import { ChatLinkText } from "./ChatLinkText";
 import { ImagePreview, ThreadMessages } from "./ThreadMessages";
+import { projectReadback, readVerifiedReplyPage } from "./syncedReplyReadback";
+import type { NegotiatedReadback, VerifiedReplyPage } from "./syncedReplyReadback";
 import {
   ChatReplyTarget,
   ChatMedia,
@@ -66,6 +68,7 @@ type Lane = {
   app_history?: boolean;
   account_name?: string;
   account_email?: string;
+  transcript_scope?: NegotiatedReadback["scope"] & { contract: string };
 };
 type TurnResponse = {
   id: string;
@@ -374,6 +377,10 @@ export default function Chat({ icon }: { icon: string }) {
   const [threadStale, setThreadStale] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const threadRef = useRef(thread);
+  const [syncedProof, setSyncedProof] = useState<{ request: string; page: VerifiedReplyPage } | null>(null);
+  const [syncedSelection, setSyncedSelection] = useState<{ guid: string; key: string } | null>(null);
+  const [syncedDrafts, setSyncedDrafts] = useState<Record<string, string>>({});
+  const syncedDialog = useRef<HTMLDialogElement>(null);
 
   // Every writer goes through commitTurns, so the ref is always the newest turns even
   // before React renders; a handler in the same task never builds on a stale copy.
@@ -402,6 +409,27 @@ export default function Chat({ icon }: { icon: string }) {
     () => (threadMode ? threadList(thread) : []),
     [thread, threadMode],
   );
+  const advertised = lane?.transcript_scope;
+  const currentScope = useMemo(() => {
+    if (!relayReachable || !threadMode || savedOpen || lane?.online !== true ||
+        lane.threaded_replies !== true || advertised?.contract !== "scope-receipts-v1" ||
+        advertised.lane !== THREAD_LANE || advertised.revision !== lane.revision) return null;
+    return advertised;
+  }, [relayReachable, threadMode, savedOpen, lane?.online, lane?.threaded_replies, lane?.revision, advertised]);
+  const syncedProjection = useMemo(() => projectReadback({
+    rows: threadItems, withdrawnGUIDs: thread.retractedGUIDs ?? [],
+    threadedReplies: !threadStale && thread.epoch === currentScope?.epoch,
+    currentScope, newestRequest: syncedProof?.request ?? "", verifiedPage: syncedProof?.page ?? null,
+  }), [currentScope, syncedProof, thread.epoch, thread.retractedGUIDs, threadItems, threadStale]);
+  const scopeKey = currentScope ? JSON.stringify([currentScope.provenanceBinding, currentScope.epoch, currentScope.revision]) : null;
+  const syncedTarget = syncedSelection && scopeKey && syncedSelection.key === JSON.stringify([scopeKey, syncedSelection.guid]) &&
+    syncedProjection.replyTargets.has(syncedSelection.guid) ? threadItems.find(item => item.guid === syncedSelection.guid) : undefined;
+  const openSyncedReply = (guid: string) => {
+    if (!scopeKey || !syncedProjection.replyTargets.has(guid)) return;
+    setSyncedSelection({guid, key: JSON.stringify([scopeKey, guid])});
+    const dialog = syncedDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  };
   const visibleTurns = threadMode ? uncoveredTurns(laneTurns, thread) : laneTurns;
   const lastReply = laneTurns.at(-1)?.reply;
   const lastThreadGuid = threadItems.at(-1)?.guid;
@@ -517,7 +545,8 @@ export default function Chat({ icon }: { icon: string }) {
   }, []);
 
   useEffect(() => {
-    if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen) return;
+    if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen || loadingLanes) return;
+    setSyncedProof(null);
     const controller = new AbortController();
     const { signal } = controller;
     const run = async () => {
@@ -531,25 +560,42 @@ export default function Chat({ icon }: { icon: string }) {
           continue;
         }
         const cursor = threadRef.current.after;
-        const mode: ThreadMode = catchUp || !cursor ? "newest" : "after";
+        const mode: ThreadMode = currentScope || catchUp || !cursor ? "newest" : "after";
         try {
-          const page = await chat<unknown>(
-            {
-              op: "thread",
-              lane: THREAD_LANE,
-              limit: catchUp ? 200 : 100,
-              ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
-            },
-            signal,
-          );
-          if (signal.aborted) break;
-          applyThread(page, mode);
+          const body = {
+            op: "thread", lane: THREAD_LANE, limit: catchUp ? 200 : 100,
+            ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
+          };
+          if (currentScope) {
+            // Scope comes from a distinct authenticated lanes read. Only this owned
+            // current HTTP transaction may provide its negotiated newest page.
+            const request = crypto.randomUUID();
+            const expected: NegotiatedReadback = {
+              scope: currentScope, request, mode: "newest", transcriptContract: currentScope.contract,
+            };
+            let pageText: string | undefined;
+            const page = await readVerifiedReplyPage(expected, async receipt => {
+              pageText = await chatText({ ...body, transcript_contract: receipt.transcriptContract }, signal);
+              return signal.aborted ? null : { body: pageText, receipt };
+            });
+            if (signal.aborted) break;
+            if (pageText === undefined) throw new Error("Negotiated transcript unavailable");
+            applyThread(JSON.parse(pageText), "newest");
+            setSyncedProof(page ? {request, page} : null);
+          } else {
+            const page = await chat<unknown>(body, signal);
+            if (signal.aborted) break;
+            applyThread(page, mode);
+          }
           catchUp = false;
           lastSync = Date.now();
           delay = POLL_ERROR_MIN;
           setThreadStale(false);
+          // A newest read is not a long poll. Legacy routes keep their cursor cadence.
+          if (currentScope) await pause(2500, signal);
         } catch (error) {
           if (signal.aborted) break;
+          setSyncedProof(null);
           const failure = error as { status?: number; body?: { error?: string } };
           if (failure.status === 400 && failure.body?.error === "invalid operation") {
             setThreadSupported(false);
@@ -563,7 +609,7 @@ export default function Chat({ icon }: { icon: string }) {
     };
     void run();
     return () => controller.abort();
-  }, [selectedLane, threadSupported, savedOpen, applyThread]);
+  }, [selectedLane, threadSupported, savedOpen, loadingLanes, applyThread, currentScope]);
 
   const loadEarlier = async () => {
     const cursor = threadRef.current.before;
@@ -1433,7 +1479,9 @@ export default function Chat({ icon }: { icon: string }) {
               )}
               {threadMode ? (
                 <ThreadMessages
-                  items={threadItems}
+                  items={[...syncedProjection.topLevel]}
+                  canReply={guid => syncedProjection.replyTargets.has(guid)}
+                  onReply={openSyncedReply}
                   retractedGUIDs={thread.retractedGUIDs}
                   lane={THREAD_LANE}
                   laneName={lane?.name ?? "Instinct"}
@@ -1445,6 +1493,38 @@ export default function Chat({ icon }: { icon: string }) {
           )}
         </ScrollView>
       </View>
+      <dialog ref={syncedDialog} className="chat-synced-thread" aria-labelledby="synced-thread-title">
+        <div className="chat-synced-thread__header">
+          <h2 id="synced-thread-title">Thread reply</h2>
+          <form method="dialog"><button type="submit">Close</button></form>
+        </div>
+        {syncedTarget ? (
+          <>
+            <section aria-label="Original message" className="chat-synced-thread__original">
+              <h3>Original message</h3>
+              <ThreadMessages items={[syncedTarget]} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
+                visibleTurns={[]} renderTurn={() => null} />
+            </section>
+            <section aria-label="Thread replies" className="chat-synced-thread__replies">
+              <h3>Replies</h3>
+              <ThreadMessages items={[...(syncedProjection.childrenByParent.get(syncedTarget.guid) ?? [])]}
+                retractedGUIDs={thread.retractedGUIDs} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
+                visibleTurns={[]} renderTurn={() => null} />
+            </section>
+          </>
+        ) : <p role="status">The reply target is no longer verified. Your draft stays here.</p>}
+        {syncedSelection && (
+          <label>Thread draft
+            <textarea maxLength={12000} readOnly={!syncedTarget} value={syncedDrafts[syncedSelection.key] ?? ""}
+              onChange={event => {
+                const value = event.currentTarget.value;
+                const key = syncedSelection.key;
+                if (syncedTarget) setSyncedDrafts(all => ({ ...all, [key]: value }));
+              }} />
+          </label>
+        )}
+        <p className="chat-synced-thread__note">This draft stays on this screen. Sending from a synced thread is not yet available.</p>
+      </dialog>
       <div
         className={"chat-composer" + (dropping ? " chat-composer--dropping" : "")}
         onDragEnter={(event) => {

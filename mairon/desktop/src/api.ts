@@ -112,6 +112,9 @@ async function post(
 export async function chat<T>(body: object, signal?: AbortSignal): Promise<T> {
   return (await post("/v1/chat", body, signal)).json();
 }
+export async function chatText(body: object, signal: AbortSignal): Promise<string> {
+  return (await post("/v1/chat", body, signal)).text();
+}
 export async function work<T>(body: object): Promise<T> {
   return (await post("/v1/work", body)).json();
 }

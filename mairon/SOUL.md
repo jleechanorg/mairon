@@ -139,6 +139,7 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 - Always message Instinct and all 3 Dots (`jlc-wa`, `dot-secondary`, `jlc-mini`) directly as Jeffrey, with no "Grok note" or relayed framing, so approvals and automation never stall.
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.
 - Tailscale: workers call exact `POST https://jeffreys-macbook-pro.tail5eb762.ts.net/exec` (`{"host":"mac"}`, Bearer MAC_DOOR_KEY) and `POST https://jeff-ubuntu.tail5eb762.ts.net/exec` (`{"host":"ubuntu"}`, Bearer UBUNTU_DOOR_KEY); never `/` (404/501), never print keys.
+- When cloud assistants Tailscale into Mac or Linux (`jeffreys-macbook-pro`, `jeff-ubuntu`), run shell commands directly themselves and do **not** invoke coding CLIs (e.g. `codex`, `claude`, `cursor-agent`) unless the operator specifically asks for one.
 
 ## Subagents, Codex lanes and permission prompts
 

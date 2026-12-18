@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 try:
     from .mairon_poll import PollSchedule
     from .mairon_routing import SYSTEM_HEADER
+    from .mairon_relay_supervision import RelayAlreadyOwned, messages_readiness, own_relay, read_relay_private
     from .mairon_thread import (
         ChatUnavailable,
         ThreadInvalid,
@@ -54,6 +55,7 @@ try:
 except ImportError:
     from mairon_poll import PollSchedule
     from mairon_routing import SYSTEM_HEADER
+    from mairon_relay_supervision import RelayAlreadyOwned, messages_readiness, own_relay, read_relay_private
     from mairon_thread import (
         ChatUnavailable,
         ThreadInvalid,
@@ -191,22 +193,22 @@ class HTTPSLane:
             raise BridgeError("destination media is unavailable") from exc
 
 
+def dot_lane_args(state, lane):
+    return ["--account", lane["account"], "--lane", lane["id"],
+            "--state", str(state / ("dot-" + lane["id"])),
+            "--dot", str(Path.home() / ".claude/skills/dot/scripts/dot.sh")]
+
+
 class DotLane:
     """Resolve credentials in the named browser profile on this host."""
 
     def __init__(self, state, lane):
-        self.command = [
-            sys.executable,
-            str(Path(__file__).with_name("mairon_dot.py")),
-            "--account",
-            lane["account"],
-            "--lane",
-            lane["id"],
-            "--state",
-            str(state / ("dot-" + lane["id"])),
-            "--dot",
-            str(Path.home() / ".claude/skills/dot/scripts/dot.sh"),
-        ]
+        if getattr(sys, "frozen", False):
+            # The signed bundle has no mutable sibling Python script or interpreter.
+            self.command = [sys.executable, "--dot-lane", lane["id"]]
+        else:
+            self.command = [sys.executable, str(Path(__file__).with_name("mairon_dot.py")),
+                            *dot_lane_args(state, lane)]
 
     def request(self, body):
         try:
@@ -332,8 +334,9 @@ class Destinations:
 
 
 class Store:
-    def __init__(self, state: Path):
+    def __init__(self, state: Path, *, migrate_on_read=True):
         self.state = state
+        self.migrate_on_read = migrate_on_read
         self.path = state / "chat-ledger.json"
         self.lock = threading.RLock()
         self.locks = weakref.WeakValueDictionary()
@@ -399,7 +402,7 @@ class Store:
             del ledger[key]
             ledger[destination] = item
             migrated = True
-        if migrated:
+        if migrated and self.migrate_on_read:
             self.write(ledger)
         return ledger
 
@@ -881,7 +884,7 @@ def reconcile_replies(store, imsg, *, indexed_only=False, full=False, database=N
     if not pending:
         return 0
     matches = (
-        imsg.indexed_replies(Path.home() / "Library/Messages/chat.db", pending)
+        imsg.indexed_replies(database or Path.home() / "Library/Messages/chat.db", pending)
         if indexed_only and imsg.run is subprocess.run
         else imsg.replies(pending, full=True)
         if full
@@ -990,6 +993,8 @@ def create_handler(
     thread_clock=time.monotonic,
     schedule=None,
     thread_provenance_source=None,
+    supervised=False,
+    readiness_probe=None,
 ):
     # Stock imsg does not attest exact associations. This slice supplies a
     # separate contract exercised only with an explicitly isolated transport.
@@ -1002,7 +1007,7 @@ def create_handler(
         except ImportError:
             from mairon_thread_provenance import TranscriptProof
         proof = TranscriptProof(state, bearer, thread_provenance_source)
-    store = Store(state)
+    store = Store(state, migrate_on_read=not supervised)
     schedule = schedule or PollSchedule()
     imsg = Imessage(peer, executable=executable, run=runner, attachment_root=attachment_root)
     destinations = Destinations(state)
@@ -1081,10 +1086,22 @@ def create_handler(
         except (ChatUnavailable, sqlite3.Error):
             return 503, {"error": "chat unavailable"}
 
+    def probe_readiness():
+        if readiness_probe is not None:
+            return readiness_probe()
+        return messages_readiness(database, peer) if database else "messages_unavailable"
+
     def watch_replies():
         while schedule.wait():
             try:
-                matched = poll_tick(store, imsg)
+                if supervised:
+                    if probe_readiness() != "ready":
+                        continue  # Access denial is not evidence that any send failed.
+                    # Do not broaden to imsg's fallback transcript on a login restart.
+                    matched = reconcile_replies(store, imsg, indexed_only=True, database=database)
+                    reconcile_failures(store, imsg, database=database)
+                else:
+                    matched = poll_tick(store, imsg)
                 if matched:
                     schedule.kick()
                 print(
@@ -1092,8 +1109,8 @@ def create_handler(
                     file=sys.stderr,
                 )
             except Exception as exc:
-                # One loop owns all polling: any failure is logged and retried next tick.
-                print("mairon_poll: tick failed:", repr(exc), file=sys.stderr)
+                # Exception text may contain a command line. Log only the class.
+                print("mairon_poll: tick failed:", type(exc).__name__, file=sys.stderr)
 
     def external_lane(lane_id):
         lane = destinations.lane(lane_id)
@@ -1316,11 +1333,23 @@ def create_handler(
             self.end_headers()
             self.wfile.write(value)
 
+        def authorized(self):
+            auth = self.headers.get("Authorization", "")
+            return auth.isascii() and hmac.compare_digest(auth, "Bearer " + bearer)
+
+        def do_GET(self):
+            if self.path != "/v1/readiness":
+                return self.respond(404, {"error": "not found"})
+            if not self.authorized():
+                return self.respond(401, {"error": "unauthorized"})
+            messages = probe_readiness()
+            return self.respond(200 if messages == "ready" else 503,
+                                {"listener": "ready", "messages": messages})
+
         def do_POST(self):
             if self.path != "/v1/chat":
                 return self.respond(404, {"error": "not found"})
-            auth = self.headers.get("Authorization", "")
-            if not auth.isascii() or not hmac.compare_digest(auth, "Bearer " + bearer):
+            if not self.authorized():
                 return self.respond(401, {"error": "unauthorized"})
             send_may_be_accepted = False
             body = None
@@ -1901,6 +1930,29 @@ def create_handler(
     return Handler
 
 
+def serve(state, port, executable, *, supervised=False):
+    with own_relay(state):
+        read_setting = read_relay_private if supervised else lambda path: path.read_text().strip()
+        bearer = read_setting(state / "bearer")
+        try:
+            peer = read_setting(state / "peer")
+        except FileNotFoundError:
+            peer = ""
+        if len(bearer) < 32:
+            raise BridgeError("credential is invalid")
+        Handler = create_handler(state, bearer, peer, executable=executable,
+                                 background=True, supervised=supervised)
+        # No watcher is started when a legacy process already owns the port.
+        with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+            watcher = threading.Thread(target=Handler.watch_replies, daemon=True)
+            watcher.start()
+            try:
+                server.serve_forever()
+            finally:
+                Handler.stop_watcher()
+                watcher.join()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", required=True, type=Path)
@@ -1910,23 +1962,9 @@ def main():
     if not (1 <= args.port <= 65535):
         parser.error("port must be between 1 and 65535")
     try:
-        bearer = (args.state / "bearer").read_text().strip()
-        try:
-            peer = (args.state / "peer").read_text().strip()
-        except FileNotFoundError:
-            peer = ""
-        if len(bearer) < 32:
-            raise BridgeError("credential is invalid")
-        Handler = create_handler(
-            args.state, bearer, peer, executable=args.imsg, background=True
-        )
-        # Keep chat secrets and peer identity bound to this Mac.
-        with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-            threading.Thread(target=Handler.watch_replies, daemon=True).start()
-            try:
-                server.serve_forever()
-            finally:
-                Handler.stop_watcher()
+        serve(args.state, args.port, args.imsg)
+    except RelayAlreadyOwned:
+        parser.exit(1, "mairon_chat: relay is already running\n")
     except (OSError, BridgeError) as exc:
         parser.exit(1, f"mairon_chat: {exc}\n")
 

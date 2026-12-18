@@ -49,6 +49,13 @@ jobs:
           xcodebuild -version
           swift test --package-path mairon
           bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Compile native Mac registration menu and validate agent plist (no install)
+        run: |
+          plutil -lint mairon/relay/mac/local.mairon.prototype.instinct-relay.plist
+          bash -n mairon/relay/mac/package.sh
+          xcodebuild build -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/mairon-relay-mac" \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
       - name: Build and run offline launch and reply smoke tests
         shell: bash
         run: |

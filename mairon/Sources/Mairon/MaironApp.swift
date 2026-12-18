@@ -1,6 +1,9 @@
 import Foundation
 import MaironCore
 import SwiftUI
+#if os(macOS)
+import ServiceManagement
+#endif
 
 @main
 struct MaironApp: App {
@@ -14,8 +17,51 @@ struct MaironApp: App {
                 ReviewWorkspace(reviews: reviews)
             }
         }
+        #if os(macOS)
+        .commands { InstinctRelayCommands() }
+        #endif
     }
 }
+
+#if os(macOS)
+private struct InstinctRelayCommands: Commands {
+    private let plist = "local.mairon.prototype.instinct-relay.plist"
+    @State private var result = ""
+
+    private var packaged: Bool {
+        let directory = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchAgents")
+        return FileManager.default.fileExists(atPath: directory.appendingPathComponent(plist).path)
+    }
+
+    var body: some Commands {
+        CommandMenu("Instinct Relay") {
+            if packaged {
+                Button("Enable at Login…") { enableRelay() }
+                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+                if !result.isEmpty { Text(result) }
+            } else {
+                Text("Relay not included in this build")
+            }
+        }
+    }
+
+    private func enableRelay() {
+        let agent = SMAppService.agent(plistName: plist)
+        do {
+            if agent.status == .notRegistered { try agent.register() }
+            switch agent.status {
+            case .enabled: result = "Enabled at login. Messages access is separate."
+            case .requiresApproval: result = "Allow Mairon in Login Items Settings."
+            default: result = "Relay registration unavailable."
+            }
+        } catch {
+            result = agent.status == .requiresApproval
+                ? "Allow Mairon in Login Items Settings."
+                : "Relay registration failed."
+        }
+    }
+}
+#endif
 
 private final class FixtureReviews: ObservableObject {
     private static let demo = ReviewCard(

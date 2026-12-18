@@ -391,8 +391,9 @@ public struct ThreadStore: Codable, Sendable, Equatable {
     public var canLoadEarlier: Bool { hasEarlier && before != nil }
     var needsAnchor: Bool { hasEarlier && before == nil }
 
-    public func nextRequest(limit: Int = ThreadStore.defaultLimit, longPollMs: Int = ThreadStore.longPollMs) -> ThreadRequest {
-        guard let after else {
+    public func nextRequest(limit: Int = ThreadStore.defaultLimit, longPollMs: Int = ThreadStore.longPollMs,
+                            forceNewest: Bool = false) -> ThreadRequest {
+        guard !forceNewest, let after else {
             return ThreadRequest(kind: .newest, after: nil, before: nil, limit: limit, waitMs: 0)
         }
         if moreWaiting {

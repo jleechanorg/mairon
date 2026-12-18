@@ -21,10 +21,12 @@ import {
   useState,
 } from "react";
 import type { ChangeEvent } from "react";
-import { chat, media } from "./api";
+import { chat, chatText, media } from "./api";
 import { BrowserShortcuts } from "./BrowserShortcuts";
 import { ChatLinkText } from "./ChatLinkText";
 import { ImagePreview, ThreadMessages } from "./ThreadMessages";
+import { projectReadback, readVerifiedReplyPage } from "./syncedReplyReadback";
+import type { NegotiatedReadback, VerifiedReplyPage } from "./syncedReplyReadback";
 import {
   ChatReplyTarget,
   ChatMedia,
@@ -32,6 +34,7 @@ import {
   LaneDraft,
   ReplyQuote,
   ThreadMode,
+  ThreadItem,
   ThreadState,
   clearThread,
   emptyThread,
@@ -66,6 +69,7 @@ type Lane = {
   app_history?: boolean;
   account_name?: string;
   account_email?: string;
+  transcript_scope?: NegotiatedReadback["scope"] & { contract: string };
 };
 type TurnResponse = {
   id: string;
@@ -374,6 +378,14 @@ export default function Chat({ icon }: { icon: string }) {
   const [threadStale, setThreadStale] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const threadRef = useRef(thread);
+  // Only a live accepted timeline page can authorize a separately fetched receipt.
+  const timelineAuthority = useRef<{ epoch: string | null; generation: number }>({epoch: null, generation: 0});
+  const [liveTimeline, setLiveTimeline] = useState(timelineAuthority.current);
+  const needsNewest = useRef<false | "anchor" | "reset">(false);
+  const [syncedProof, setSyncedProof] = useState<{ request: string; page: VerifiedReplyPage; generation: number } | null>(null);
+  const [syncedSelection, setSyncedSelection] = useState<{ guid: string; key: string } | null>(null);
+  const [syncedDrafts, setSyncedDrafts] = useState<Record<string, string>>({});
+  const syncedDialog = useRef<HTMLDialogElement>(null);
 
   // Every writer goes through commitTurns, so the ref is always the newest turns even
   // before React renders; a handler in the same task never builds on a stale copy.
@@ -402,6 +414,85 @@ export default function Chat({ icon }: { icon: string }) {
     () => (threadMode ? threadList(thread) : []),
     [thread, threadMode],
   );
+  const advertised = lane?.transcript_scope;
+  const account = advertised?.account;
+  const conversation = advertised?.conversation;
+  const epoch = advertised?.epoch;
+  const pairingGeneration = advertised?.pairingGeneration;
+  const provenanceBinding = advertised?.provenanceBinding;
+  const receiptRevision = advertised?.revision;
+  const receiptContract = advertised?.contract;
+  const receiptLane = advertised?.lane;
+  // Depend on the validated scope fields, not the decoded metadata object's identity.
+  const currentScope = useMemo<NegotiatedReadback["scope"] | null>(() => {
+    if (!relayReachable || !threadMode || savedOpen || lane?.online !== true ||
+        lane.threaded_replies !== true || receiptContract !== "scope-receipts-v1" ||
+        receiptLane !== THREAD_LANE || receiptRevision !== lane.revision ||
+        !account || !conversation || !epoch || !pairingGeneration || !provenanceBinding || !receiptRevision) return null;
+    return {lane: THREAD_LANE, account, conversation, epoch, pairingGeneration,
+            provenanceBinding, revision: receiptRevision};
+  }, [relayReachable, threadMode, savedOpen, lane?.online, lane?.threaded_replies, lane?.revision,
+      account, conversation, epoch, pairingGeneration, provenanceBinding, receiptRevision, receiptContract, receiptLane]);
+  const activeProof = syncedProof?.generation === liveTimeline.generation ? syncedProof : null;
+  const syncedProjection = useMemo(() => projectReadback({
+    rows: threadItems, withdrawnGUIDs: thread.retractedGUIDs ?? [],
+    threadedReplies: Boolean(currentScope && liveTimeline.epoch === currentScope.epoch && thread.epoch === currentScope.epoch),
+    currentScope, newestRequest: activeProof?.request ?? "", verifiedPage: activeProof?.page ?? null,
+  }), [currentScope, activeProof, thread.epoch, thread.retractedGUIDs, threadItems, liveTimeline]);
+  const scopeKey = currentScope ? JSON.stringify(currentScope) : null;
+  const syncedTarget = syncedSelection && scopeKey && syncedSelection.key === JSON.stringify([scopeKey, syncedSelection.guid]) &&
+    syncedProjection.replyTargets.has(syncedSelection.guid) ? threadItems.find(item => item.guid === syncedSelection.guid) : undefined;
+  const syncedDescendants = useMemo(() => {
+    const rows: ThreadItem[] = [];
+    const depth = new Map<string, number>();
+    if (!syncedTarget) return {rows, depth};
+    const seen = new Set([syncedTarget.guid]);
+    const queue = [...(syncedProjection.childrenByParent.get(syncedTarget.guid) ?? [])].reverse()
+      .map(item => ({item, level: 1}));
+    while (queue.length) {
+      const next = queue.pop()!;
+      if (seen.has(next.item.guid)) continue;
+      seen.add(next.item.guid);
+      rows.push(next.item);
+      depth.set(next.item.guid, next.level);
+      for (const child of [...(syncedProjection.childrenByParent.get(next.item.guid) ?? [])].reverse())
+        queue.push({item: child, level: next.level + 1});
+    }
+    return {rows, depth};
+  }, [syncedTarget, syncedProjection.childrenByParent]);
+  const quoteOwner = useMemo(() => {
+    const parents = new Map<string, string>();
+    for (const [parent, children] of syncedProjection.childrenByParent)
+      for (const child of children) parents.set(child.guid, parent);
+    return (guid: string) => {
+      if (!parents.has(guid)) return undefined;
+      let root = guid;
+      const seen = new Set<string>();
+      while (parents.has(root)) {
+        if (seen.has(root)) return undefined;
+        seen.add(root);
+        root = parents.get(root)!;
+      }
+      return syncedProjection.replyTargets.has(root) ? root : undefined;
+    };
+  }, [syncedProjection.childrenByParent, syncedProjection.replyTargets]);
+  const [threadJump, setThreadJump] = useState<{key: string; guid: string} | null>(null);
+  const openSyncedReply = (guid: string, jumpTo?: string) => {
+    if (!scopeKey || liveTimeline !== timelineAuthority.current || !syncedProjection.replyTargets.has(guid)) return;
+    const key = JSON.stringify([scopeKey, guid]);
+    setSyncedSelection({guid, key});
+    setThreadJump(jumpTo ? {key, guid: jumpTo} : null);
+    const dialog = syncedDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  };
+  useEffect(() => {
+    if (!threadJump) return;
+    setThreadJump(null);
+    if (threadJump.key !== syncedSelection?.key || !syncedTarget || liveTimeline !== timelineAuthority.current) return;
+    const target = syncedDialog.current?.querySelector<HTMLElement>('[data-guid="' + CSS.escape(threadJump.guid) + '"]');
+    target?.scrollIntoView({block: "center"});
+    target?.focus({preventScroll: true});
+  }, [threadJump, syncedSelection, syncedTarget, liveTimeline]);
   const visibleTurns = threadMode ? uncoveredTurns(laneTurns, thread) : laneTurns;
   const lastReply = laneTurns.at(-1)?.reply;
   const lastThreadGuid = threadItems.at(-1)?.guid;
@@ -509,12 +600,43 @@ export default function Chat({ icon }: { icon: string }) {
     setComposerSaveFailed(!saveComposer({ drafts, quotes }));
   }, [drafts, quotes]);
 
-  const applyThread = useCallback((page: unknown, mode: ThreadMode) => {
-    const next = mergeThread(threadRef.current, parseThreadPage(page), mode);
+  const invalidateTimeline = useCallback(() => {
+    const denied = {epoch: null, generation: timelineAuthority.current.generation + 1};
+    timelineAuthority.current = denied;
+    setLiveTimeline(denied);
+    setSyncedProof(null);
+    setThreadStale(true);
+  }, []);
+
+  const applyThread = useCallback((raw: unknown, mode: ThreadMode) => {
+    const page = parseThreadPage(raw);
+    const state = threadRef.current;
+    if (page.stale || page.reset || (mode !== "newest" && state.epoch !== null && state.epoch !== page.epoch)) {
+      // A same-epoch stale read is incomplete, not a rejected cursor. Anchor
+      // to regain authority, then drain the original forward cursor to avoid gaps.
+      needsNewest.current = needsNewest.current === "reset" || page.reset || state.epoch !== page.epoch
+        ? "reset" : "anchor";
+      invalidateTimeline();
+      return false;
+    }
+    // Discard cursors only for a true reset or replacement epoch.
+    const next = mergeThread(needsNewest.current === "reset" && mode === "newest"
+      ? {...state, after: null, before: null, hasEarlier: false} : state, page, mode);
+    if (mode === "newest") needsNewest.current = false;
     threadRef.current = next;
     setThread(next);
     saveThread(next);
-  }, []);
+    if (mode !== "before") {
+      const authority = timelineAuthority.current;
+      if (authority.epoch !== page.epoch) {
+        const live = {epoch: page.epoch, generation: authority.generation + 1};
+        timelineAuthority.current = live;
+        setLiveTimeline(live);
+        setSyncedProof(null);
+      }
+    }
+    return true;
+  }, [invalidateTimeline]);
 
   useEffect(() => {
     if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen) return;
@@ -531,31 +653,29 @@ export default function Chat({ icon }: { icon: string }) {
           continue;
         }
         const cursor = threadRef.current.after;
-        const mode: ThreadMode = catchUp || !cursor ? "newest" : "after";
+        const mode: ThreadMode = catchUp || needsNewest.current || !cursor ? "newest" : "after";
         try {
-          const page = await chat<unknown>(
-            {
-              op: "thread",
-              lane: THREAD_LANE,
-              limit: catchUp ? 200 : 100,
-              ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
-            },
-            signal,
-          );
+          const page = await chat<unknown>({
+            op: "thread", lane: THREAD_LANE, limit: catchUp ? 200 : 100,
+            ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
+          }, signal);
           if (signal.aborted) break;
-          applyThread(page, mode);
+          if (!applyThread(page, mode)) {
+            await pause(POLL_ERROR_MIN, signal);
+            continue;
+          }
           catchUp = false;
           lastSync = Date.now();
           delay = POLL_ERROR_MIN;
           setThreadStale(false);
         } catch (error) {
           if (signal.aborted) break;
+          invalidateTimeline();
           const failure = error as { status?: number; body?: { error?: string } };
           if (failure.status === 400 && failure.body?.error === "invalid operation") {
             setThreadSupported(false);
             break;
           }
-          setThreadStale(true);
           await pause(delay, signal);
           delay = Math.min(POLL_MAX, delay * 2);
         }
@@ -563,19 +683,49 @@ export default function Chat({ icon }: { icon: string }) {
     };
     void run();
     return () => controller.abort();
-  }, [selectedLane, threadSupported, savedOpen, applyThread]);
+  }, [selectedLane, threadSupported, savedOpen, applyThread, invalidateTimeline]);
+
+  useEffect(() => {
+    setSyncedProof(null);
+    if (!currentScope || liveTimeline.epoch !== currentScope.epoch || timelineAuthority.current !== liveTimeline) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Proof is a bounded latest-window capability read, never a timeline/cursor writer.
+    const refreshProof = async () => {
+      while (!signal.aborted) {
+        if (document.hidden) {
+          await foreground(signal);
+          if (signal.aborted) return;
+        }
+        if (timelineAuthority.current !== liveTimeline) return;
+        const request = crypto.randomUUID();
+        const expected: NegotiatedReadback = {
+          scope: currentScope, request, mode: "newest", transcriptContract: "scope-receipts-v1",
+        };
+        const page = await readVerifiedReplyPage(expected, async receipt => {
+          const body = await chatText({op: "thread", lane: THREAD_LANE, limit: 100,
+            transcript_contract: receipt.transcriptContract}, AbortSignal.any([signal, AbortSignal.timeout(8500)]));
+          return signal.aborted ? null : {body, receipt};
+        });
+        if (signal.aborted || timelineAuthority.current !== liveTimeline) return;
+        setSyncedProof(page ? {request, page, generation: liveTimeline.generation} : null);
+        await pause(2500, signal);
+      }
+    };
+    void refreshProof();
+    return () => controller.abort();
+  }, [currentScope, liveTimeline]);
 
   const loadEarlier = async () => {
     const cursor = threadRef.current.before;
-    if (!cursor || loadingEarlier) return;
+    if (!cursor || loadingEarlier || needsNewest.current) return;
+    const authority = timelineAuthority.current;
     setLoadingEarlier(true);
     try {
-      applyThread(
-        await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100 }),
-        "before",
-      );
+      const raw = await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100 });
+      if (authority === timelineAuthority.current) applyThread(raw, "before");
     } catch {
-      setThreadStale(true);
+      if (authority === timelineAuthority.current) invalidateTimeline();
     } finally {
       setLoadingEarlier(false);
     }
@@ -587,11 +737,12 @@ export default function Chat({ icon }: { icon: string }) {
     if (selectedLane !== THREAD_LANE || !revision) return;
     if (revisionRef.current && revisionRef.current !== revision) {
       clearThread();
+      invalidateTimeline();
       threadRef.current = emptyThread();
       setThread(threadRef.current);
     }
     revisionRef.current = revision;
-  }, [selectedLane, revision]);
+  }, [selectedLane, revision, invalidateTimeline]);
 
   const refreshLanes = useCallback(async () => {
     const read = ++laneRead.current;
@@ -1433,7 +1584,11 @@ export default function Chat({ icon }: { icon: string }) {
               )}
               {threadMode ? (
                 <ThreadMessages
-                  items={threadItems}
+                  items={[...syncedProjection.topLevel]}
+                  canReply={guid => syncedProjection.replyTargets.has(guid)}
+                  onReply={openSyncedReply}
+                  canRevealQuote={guid => quoteOwner(guid) !== undefined}
+                  onRevealQuote={guid => { const root = quoteOwner(guid); if (root) openSyncedReply(root, guid); }}
                   retractedGUIDs={thread.retractedGUIDs}
                   lane={THREAD_LANE}
                   laneName={lane?.name ?? "Instinct"}
@@ -1445,6 +1600,38 @@ export default function Chat({ icon }: { icon: string }) {
           )}
         </ScrollView>
       </View>
+      <dialog ref={syncedDialog} className="chat-synced-thread" aria-labelledby="synced-thread-title">
+        <div className="chat-synced-thread__header">
+          <h2 id="synced-thread-title">Thread reply</h2>
+          <form method="dialog"><button type="submit">Close</button></form>
+        </div>
+        {syncedTarget ? (
+          <>
+            <section aria-label="Original message" className="chat-synced-thread__original">
+              <h3>Original message</h3>
+              <ThreadMessages items={[syncedTarget]} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
+                visibleTurns={[]} renderTurn={() => null} />
+            </section>
+            <section aria-label="Thread replies" className="chat-synced-thread__replies">
+              <h3>Replies</h3>
+              <ThreadMessages items={syncedDescendants.rows} depthByGUID={syncedDescendants.depth}
+                retractedGUIDs={thread.retractedGUIDs} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
+                visibleTurns={[]} renderTurn={() => null} />
+            </section>
+          </>
+        ) : <p role="status">The reply target is no longer verified. Your draft stays here.</p>}
+        {syncedSelection && (
+          <label>Thread draft
+            <textarea maxLength={12000} readOnly={!syncedTarget} value={syncedDrafts[syncedSelection.key] ?? ""}
+              onChange={event => {
+                const value = event.currentTarget.value;
+                const key = syncedSelection.key;
+                if (syncedTarget) setSyncedDrafts(all => ({ ...all, [key]: value }));
+              }} />
+          </label>
+        )}
+        <p className="chat-synced-thread__note">This draft stays on this screen. Sending from a synced thread is not yet available.</p>
+      </dialog>
       <div
         className={"chat-composer" + (dropping ? " chat-composer--dropping" : "")}
         onDragEnter={(event) => {

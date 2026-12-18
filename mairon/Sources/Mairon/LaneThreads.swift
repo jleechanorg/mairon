@@ -205,6 +205,10 @@ struct LaneThreads: View {
     @State private var threadStore = ThreadStore()
     @AppStorage("instinctChatPairingNonce") private var observedPairingNonce = ""
     @State private var replyLinkSession = AppReplyLinkSession()
+    @State private var syncedReplySession = SyncedReplySession()
+    @State private var syncedReplySelection: SyncedReplySelection?
+    @State private var syncedReplyJump: String?
+    @State private var syncedReplyDrafts: [SyncedReplySelection: String] = [:]
     @State private var threadLoadedOrigin = ""
     @State private var threadSyncFailing = false
     @State private var threadLoadingEarlier = false
@@ -597,6 +601,10 @@ struct LaneThreads: View {
             .onChange(of: draft) { _, _ in runEditorFixtureIfReady() }
             #endif
             .task(id: threadSyncKey) { await syncThread() }
+            .task(id: syncedContext) { await syncVerifiedReplies() }
+            .sheet(item: $syncedReplySelection) { selection in
+                syncedReplySheet(selection)
+            }
             .onChange(of: observedPairingNonce) { _, _ in replyLinkSession.bind(client?.currentReplyPairing) }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
@@ -648,6 +656,102 @@ struct LaneThreads: View {
     }
 
     private var threadKey: String { "mairon.thread.v1.\(origin)" }
+
+    private struct SyncedContext: Hashable {
+        let scope: SyncedReplyScope
+        let pairing: String
+        let origin: String
+    }
+    private struct SyncedReplySelection: Identifiable, Hashable {
+        let context: SyncedContext
+        let guid: String
+        var id: Self { self }
+    }
+    private var syncedContext: SyncedContext? {
+        guard showsThread, scenePhase == .active, let client, client.origin == origin,
+              let pairing = client.currentReplyPairing, let scope = selectedLane?.verifiedReplyScope else { return nil }
+        return SyncedContext(scope: scope, pairing: pairing, origin: origin)
+    }
+    private func syncedProjection(_ rows: [ThreadItem]) -> SyncedReplyProjection {
+        let context = syncedContext
+        return syncedReplySession.projection(rows: rows, withdrawn: Set(rows.filter { threadStore.isRetracted(guid: $0.guid) }.map(\.guid)),
+                                             currentScope: context?.scope, currentPairing: context?.pairing)
+    }
+    private func beginSyncedReply(_ guid: String, jumpTo target: String? = nil) {
+        guard let context = syncedContext else { return }
+        let projection = syncedProjection(visibleRelayRows)
+        guard projection.canOpenDraft(for: guid), target.map({ projection.quoteOwner(for: $0) == guid }) ?? true else { return }
+        syncedReplyJump = target
+        syncedReplySelection = SyncedReplySelection(context: context, guid: guid)
+    }
+
+    @ViewBuilder private func syncedReplySheet(_ selection: SyncedReplySelection) -> some View {
+        let rows = visibleRelayRows
+        let projection = syncedProjection(rows)
+        let valid = syncedContext == selection.context && projection.canOpenDraft(for: selection.guid)
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if valid, let parent = rows.first(where: { $0.guid == selection.guid }) {
+                            Text("Original message").font(.headline)
+                            ThreadItemRow(item: parent)
+                                .accessibilityIdentifier("verified-thread-original-\(parent.guid)")
+                            Text("Replies").font(.headline)
+                            ForEach(projection.descendants(of: selection.guid), id: \.row.guid) { entry in
+                                ThreadItemRow(item: entry.row)
+                                    .padding(.horizontal, CGFloat(min(entry.depth - 1, 4) * 12))
+                                    .id(entry.row.guid)
+                            }
+                        } else {
+                            Label("The reply target is no longer verified.", systemImage: "exclamationmark.shield")
+                                .font(.callout)
+                                .accessibilityIdentifier("verified-thread-target-unavailable")
+                        }
+                        Text("Thread draft").font(.headline)
+                        TextEditor(text: Binding(get: { syncedReplyDrafts[selection] ?? "" }, set: { value in
+                            guard syncedContext == selection.context,
+                                  syncedProjection(visibleRelayRows).canOpenDraft(for: selection.guid) else { return }
+                            syncedReplyDrafts[selection] = value
+                        }))
+                        .frame(minHeight: 100)
+                        .disabled(!valid)
+                        .accessibilityLabel("Thread draft")
+                        .accessibilityIdentifier("verified-thread-draft")
+                        Text("This draft stays here. Sending from a synced thread is not yet available.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding()
+                }
+                .task(id: syncedReplyJump) {
+                    guard let target = syncedReplyJump, valid,
+                          projection.quoteOwner(for: target) == selection.guid else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, syncedReplySelection == selection else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
+            .navigationTitle("Thread reply")
+            .toolbar {
+                ToolbarItem(placement: .automatic) { Button("Close") { syncedReplySelection = nil } }
+            }
+        }
+        .environment(\.openURL, linkOpener)
+    }
+
+    private func syncVerifiedReplies() async {
+        let context = syncedContext
+        syncedReplySession.bind(scope: context?.scope, pairing: context?.pairing)
+        guard let context, let client else { return }
+        while !Task.isCancelled, syncedContext == context {
+            if let request = syncedReplySession.requestNewest() {
+                let receipt = try? await client.verifiedNewestReplies(request)
+                guard !Task.isCancelled, syncedContext == context else { return }
+                syncedReplySession.accept(receipt, requested: request)
+            }
+            try? await Task.sleep(for: .seconds(2.5))
+        }
+    }
 
     // Layout only: this does not change the legacy admission or echo rules.
     private enum VisibleThreadRow: Identifiable {
@@ -716,17 +820,17 @@ struct LaneThreads: View {
                 .frame(maxWidth: .infinity)
                 .accessibilityIdentifier("thread-stale-banner")
         }
-        ForEach(orderedThreadRows) { row in
-            orderedThreadRow(row, proxy)
+        let projection = syncedProjection(visibleRelayRows)
+        ForEach(orderedThreadRows(relayRows: projection.topLevel)) { row in
+            orderedThreadRow(row, proxy, projection: projection)
         }
     }
 
-    private var orderedThreadRows: [VisibleThreadRow] {
+    private var visibleRelayRows: [ThreadItem] {
         let visibleLocalTurns = localTurns
-        let outgoing = visibleLocalTurns.filter { Self.threadVisibility($0, by: threadStore).outgoing }
-        let outgoingIDs = Set(outgoing.map(\.id))
+        let outgoingIDs = Set(visibleLocalTurns.filter { Self.threadVisibility($0, by: threadStore).outgoing }.map(\.id))
         let answerIDs = Set(visibleLocalTurns.filter { Self.threadVisibility($0, by: threadStore).answer }.map(\.id))
-        let relayRows = threadStore.items.filter { item in
+        return threadStore.items.filter { item in
             // Keep the inbound and outbound fallbacks independent.
             guard !item.retracted else { return true }
             if item.fromMe, item.origin == "mairon", let id = item.turn?.id.flatMap(UUID.init(uuidString:)) {
@@ -737,6 +841,11 @@ struct LaneThreads: View {
             }
             return true
         }
+    }
+
+    private func orderedThreadRows(relayRows: [ThreadItem]) -> [VisibleThreadRow] {
+        let visibleLocalTurns = localTurns
+        let outgoing = visibleLocalTurns.filter { Self.threadVisibility($0, by: threadStore).outgoing }
         let outgoingAnchors = Self.anchorOutgoingFallbacks(outgoing, beforeAnswersIn: relayRows)
         let anchoredIDs = Set(outgoingAnchors.values.map(\.id))
         var rows: [VisibleThreadRow] = relayRows.flatMap { item -> [VisibleThreadRow] in
@@ -762,15 +871,22 @@ struct LaneThreads: View {
         }.map(\.element)
     }
 
-    @ViewBuilder private func orderedThreadRow(_ row: VisibleThreadRow, _ proxy: ScrollViewProxy) -> some View {
+    @ViewBuilder private func orderedThreadRow(_ row: VisibleThreadRow, _ proxy: ScrollViewProxy,
+                                                projection: SyncedReplyProjection) -> some View {
         switch row {
         case .relay(let item):
             ThreadItemRow(
                 item: item,
                 answered: item.turn?.id.flatMap(UUID.init(uuidString:)).map(threadStore.answered(turn:)) ?? false,
-                quoteLoaded: item.replyTo.map { threadStore.contains(guid: $0.guid) } ?? false,
+                quoteLoaded: item.replyTo.map { quote in
+                    projection.topLevel.contains { $0.guid == quote.guid } || projection.quoteOwner(for: quote.guid) != nil
+                } ?? false,
                 showQuote: !(item.replyTo.map { threadStore.isRetracted(guid: $0.guid) } ?? false),
-                onQuote: { guid in withAnimation { proxy.scrollTo(guid, anchor: .center) } }
+                onQuote: { guid in
+                    if let root = projection.quoteOwner(for: guid) { beginSyncedReply(root, jumpTo: guid) }
+                    else { withAnimation { proxy.scrollTo(guid, anchor: .center) } }
+                },
+                onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil
             )
             .environment(\.openURL, linkOpener)
             .id(item.guid)
@@ -850,6 +966,11 @@ struct LaneThreads: View {
         }
     }
 
+    private func isTimelineResultCurrent(_ read: SyncedTimelineRead?, context: SyncedContext?) -> Bool {
+        syncedContext == context && syncedReplySession.permitsTimelineSideEffects(
+            read, currentScope: context?.scope, currentPairing: context?.pairing)
+    }
+
     /// Foreground only: one request in flight, long-polling for rows after the stored cursor.
     private func syncThread() async {
         guard showsThread, selectedLane != nil, scenePhase == .active, !origin.isEmpty,
@@ -860,23 +981,53 @@ struct LaneThreads: View {
         var backoff = ThreadBackoff()
         while !Task.isCancelled, origin == expectedOrigin, scenePhase == .active,
               client?.currentReplyPairing == expectedPairing {
-            let request = threadStore.nextRequest()
+            let dispatchContext = syncedContext
+            syncedReplySession.bind(scope: dispatchContext?.scope, pairing: dispatchContext?.pairing)
+            let request = threadStore.nextRequest(forceNewest: syncedReplySession.requiresNewestTimeline)
+            let proofTimelineRead = syncedReplySession.captureTimeline(request.kind)
             replyLinkSession.bind(client?.currentReplyPairing)
             let linkGeneration = replyLinkSession.generation
             do {
                 let page = try await fetch(request)
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing else { return }
+                // A same-origin/revision lanes refresh can still rotate the exact binding.
+                // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
+                guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 if request.kind != .before {
                     replyLinkSession.accept(page, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
                 }
-                applyThread(page, kind: request.kind)
+                // Preserve displayed rows and require a clean newest read for a scoped cursor fault.
+                if dispatchContext != nil, page.stale || page.reset || (request.kind != .newest && threadStore.epoch != page.epoch) {
+                    if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
+                    // Same-epoch stale is incomplete, not a rejected cursor.
+                    // The clean newest read re-anchors proof; the earlier cursor still fills the gap.
+                    if page.reset || threadStore.epoch != page.epoch {
+                        var next = threadStore
+                        next.invalidateCursors()
+                        threadStore = next
+                        UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                    }
+                    backoff.failed()
+                    if backoff.delay > 0 { try? await Task.sleep(for: .seconds(backoff.delay)) }
+                    continue
+                }
+                // A proof-only renewal is not a replacement cursor. On the same epoch keep
+                // catching up from the durable after cursor; a reset already cleared it above.
+                let timelineKind: ThreadPageKind = request.kind == .newest && threadStore.after != nil && threadStore.epoch == page.epoch
+                    ? .anchor : request.kind
+                applyThread(page, kind: timelineKind)
+                if let proofTimelineRead { syncedReplySession.acceptTimeline(page, requested: proofTimelineRead) }
                 threadSyncFailing = false
                 backoff.succeeded(empty: page.items.isEmpty && !page.hasMore)
             } catch InstinctClientError.threadInvalid {
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing else { return }
+                // A same-origin/revision lanes refresh can still rotate the exact binding.
+                // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
+                guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 replyLinkSession.accept(nil, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
+                if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 var next = threadStore
                 next.invalidateCursors()
                 threadStore = next
@@ -885,7 +1036,11 @@ struct LaneThreads: View {
             } catch {
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing else { return }
+                // A same-origin/revision lanes refresh can still rotate the exact binding.
+                // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
+                guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 replyLinkSession.accept(nil, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
+                if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadSyncFailing = true
                 backoff.failed()
             }
@@ -898,14 +1053,25 @@ struct LaneThreads: View {
         threadLoadingEarlier = true
         threadNotice = nil
         let expectedOrigin = origin
+        let expectedPairing = client?.currentReplyPairing
+        let expectedContext = syncedContext
+        syncedReplySession.bind(scope: expectedContext?.scope, pairing: expectedContext?.pairing)
+        let proofTimelineRead = syncedReplySession.captureTimeline(request.kind)
         Task {
             defer { threadLoadingEarlier = false }
             do {
                 let page = try await fetch(request)
-                guard origin == expectedOrigin else { return }
+                guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
+                      isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
+                if let proofTimelineRead {
+                    syncedReplySession.acceptTimeline(page, requested: proofTimelineRead)
+                    guard !page.stale, !page.reset, threadStore.epoch == page.epoch else { return }
+                }
                 applyThread(page, kind: .before)
             } catch {
-                guard origin == expectedOrigin else { return }
+                guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
+                      isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
+                if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadNotice = "Couldn’t load earlier messages. Try again."
             }
         }

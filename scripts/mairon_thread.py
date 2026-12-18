@@ -343,6 +343,12 @@ class ThreadReader:
             "SELECT COALESCE(MAX(message_id), 0) FROM chat_message_join WHERE chat_id = ?", (chat,)
         ).fetchone()[0]
 
+    def proof_epoch(self):
+        """Read the same epoch used to bind proof in the newest page."""
+        with closing(self.connect()) as db:
+            chat, chat_guid = self.chat(db)
+            return self.epoch(chat, chat_guid)
+
     def probe(self):
         with closing(self.connect()) as db:
             chat, _ = self.chat(db)

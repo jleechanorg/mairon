@@ -133,6 +133,31 @@ class TranscriptProof:
         seal = hmac.digest(key, _encode(["scope", CONTRACT, self.pairing, account, "instinct", peer]), "sha256").hex()
         return ProofScope(seal, epoch)
 
+    def negotiation(self, peer, epoch, revision):
+        """Scope advertised only by an authenticated relay with a receipt adapter."""
+        try:
+            key = self._key()
+            scope = self.scope(key, peer, epoch)
+            account = self.source.verified_account
+            if scope is None or self.scope(key, peer, epoch) != scope or not _HEX.fullmatch(revision):
+                return None
+        except (AttributeError, OSError, TypeError, ValueError):
+            return None
+
+        def tag(label, value):
+            return hmac.digest(key, _encode(["negotiation", CONTRACT, label, value]), "sha256").hex()
+
+        return {
+            "contract": CONTRACT,
+            "lane": "instinct",
+            "account": tag("account", account),
+            "conversation": tag("conversation", peer),
+            "pairingGeneration": tag("pairing", self.pairing),
+            "provenanceBinding": scope.binding,
+            "epoch": scope.epoch,
+            "revision": revision,
+        }
+
     @staticmethod
     def _seal(key, scope, values):
         return hmac.digest(key, _encode(["receipt", CONTRACT, scope.binding, scope.epoch, *values]), "sha256").hex()

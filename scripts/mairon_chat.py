@@ -1146,13 +1146,21 @@ def create_handler(
             online = True
         except BridgeError:
             online = False
+        revision = lane_revision(lane)
+        transcript_scope = None
+        if proof is not None and online and lane_id == "instinct":
+            try:
+                transcript_scope = proof.negotiation(peer, reader.proof_epoch(), revision)
+            except (ChatUnavailable, sqlite3.Error):
+                pass
         return {
             "id": lane_id,
             "name": lane["name"],
             "kind": lane["kind"],
             "online": online,
             "busy": busy,
-            "revision": lane_revision(lane),
+            "revision": revision,
+            **({"transcript_scope": transcript_scope} if transcript_scope else {}),
             "attachments": attachments,
             "multiple_attachments": max_attachments > 1,
             "max_attachments": max_attachments,

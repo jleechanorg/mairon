@@ -222,6 +222,8 @@ export type ThreadPage = {
   prev_before: string | null;
   has_earlier: boolean;
   has_more: boolean;
+  stale?: boolean;
+  reset?: boolean;
   epoch: string;
   server_time: number;
 };
@@ -346,12 +348,16 @@ export function parseThreadPage(raw: unknown): ThreadPage {
   const items = value.items.map(parseItem);
   if (new Set(items.map((entry) => entry.guid)).size !== items.length) fail();
   if (typeof value.has_earlier !== "boolean" || typeof value.has_more !== "boolean") fail();
+  if ((value.stale !== undefined && typeof value.stale !== "boolean") ||
+      (value.reset !== undefined && typeof value.reset !== "boolean")) fail();
   return {
     items,
     next_after: token(value.next_after, CURSOR_LIMIT),
     prev_before: value.prev_before === null ? null : token(value.prev_before, CURSOR_LIMIT),
     has_earlier: value.has_earlier,
     has_more: value.has_more,
+    ...(value.stale === true ? {stale: true} : {}),
+    ...(value.reset === true ? {reset: true} : {}),
     epoch: token(value.epoch, CURSOR_LIMIT),
     server_time: typeof value.server_time === "number" ? value.server_time : 0,
   };

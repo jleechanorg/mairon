@@ -343,3 +343,11 @@ test("visible relay and unresolved local rows are chronologically interleaved wi
   assert.equal(rows[1].kind === "local" && rows[1].turn, local[0]);
   assert.equal(rows[4].kind === "relay" && rows[4].item, relay[2]);
 });
+
+
+test("timeline parser preserves true cursor fault flags and rejects ambiguous types", () => {
+  assert.equal(parseThreadPage({ ...golden, stale: true }).stale, true);
+  assert.equal(parseThreadPage({ ...golden, reset: true }).reset, true);
+  assert.throws(() => parseThreadPage({ ...golden, stale: "false" }), /Invalid thread page/);
+  assert.throws(() => parseThreadPage({ ...golden, reset: null }), /Invalid thread page/);
+});

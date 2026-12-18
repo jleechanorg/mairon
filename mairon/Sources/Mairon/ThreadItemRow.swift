@@ -9,6 +9,7 @@ struct ThreadItemRow: View {
     var quoteLoaded = false
     var showQuote = true
     var onQuote: (String) -> Void = { _ in }
+    var onVerifiedReply: (() -> Void)?
 
     var body: some View {
         VStack(alignment: item.fromMe ? .trailing : .leading, spacing: 4) {
@@ -44,6 +45,19 @@ struct ThreadItemRow: View {
                 reactionChips
             }
             footer
+            if let onVerifiedReply {
+                Button(action: onVerifiedReply) {
+                    Label("Reply", systemImage: "arrowshape.turn.up.left").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("verified-thread-reply-\(item.guid)")
+            }
+        }
+        .contextMenu {
+            if let onVerifiedReply {
+                Button(action: onVerifiedReply) { Label("Reply", systemImage: "arrowshape.turn.up.left") }
+                    .accessibilityIdentifier("verified-thread-context-reply-\(item.guid)")
+            }
         }
         .frame(maxWidth: .infinity, alignment: item.fromMe ? .trailing : .leading)
         .accessibilityElement(children: .contain)

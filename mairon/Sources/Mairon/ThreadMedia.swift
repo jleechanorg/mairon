@@ -17,13 +17,49 @@ struct ThreadMedia: View {
     /// A whole-conversation message GUID; when set, bytes come from the thread media request.
     var itemGUID: String? = nil
     let attachments: [ChatMedia]
+    var access: Access = .unavailable
+
+    @MainActor struct Access {
+        enum Identity: Hashable { case unavailable, legacy, verified(AttachmentScope) }
+        let identity: Identity
+        let client: @MainActor () -> InstinctChatClient?
+        static let unavailable = Self(identity: .unavailable, client: { nil })
+        static let legacy = Self(identity: .legacy, client: { InstinctChatClient.paired() })
+        var pairing: String? {
+            if case .verified(let scope) = identity { return scope.pairing }
+            return nil
+        }
+        @MainActor func isCurrent() -> Bool {
+            switch identity {
+            case .unavailable: return false
+            case .legacy: return true
+            case .verified(let scope):
+                guard let pairing = scope.pairing, let live = client() else { return false }
+                return live.origin == scope.origin && live.currentReplyPairing == pairing
+            }
+        }
+    }
 
     @State private var states: [String: LoadState] = [:]
     @State private var players: [String: AVPlayer] = [:]
     @State private var retryTasks: [String: Task<Void, Never>] = [:]
 
-    private var requestIdentity: String {
-        "\(lane):\(itemGUID ?? turnID?.uuidString ?? ""):" + attachments.map(\.id).joined(separator: ",")
+    @State private var generation = UUID()
+    @State private var renderedIdentity: RequestIdentity?
+
+    private struct RequestIdentity: Hashable {
+        let access: Access.Identity
+        let lane: String
+        let item: String
+        let attachments: [String]
+    }
+    private var requestIdentity: RequestIdentity {
+        .init(access: access.identity, lane: lane, item: itemGUID ?? turnID?.uuidString ?? "",
+              attachments: attachments.map(\.id))
+    }
+
+    @MainActor private func owns(_ identity: RequestIdentity, _ run: UUID) -> Bool {
+        !Task.isCancelled && generation == run && renderedIdentity == identity && access.isCurrent()
     }
 
     private var comparison: (before: ChatMedia, after: ChatMedia)? {
@@ -53,7 +89,11 @@ struct ThreadMedia: View {
             }
         }
         .task(id: requestIdentity) { await loadAttachments() }
-        .onDisappear { removeTemporaryMedia() }
+        .onDisappear {
+            generation = UUID()
+            renderedIdentity = nil
+            removeTemporaryMedia()
+        }
     }
 
     @ViewBuilder
@@ -62,7 +102,12 @@ struct ThreadMedia: View {
             Text(attachment.label?.capitalized ?? attachment.kind.capitalized)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            switch states[attachment.id] {
+            if access.identity == .unavailable || !access.isCurrent() {
+                Label("Attachment available after reconnecting", systemImage: "paperclip")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("thread-media-placeholder-\(attachment.id)")
+            } else {
+              switch renderedIdentity == requestIdentity ? states[attachment.id] : nil {
             case .loading, nil:
                 ProgressView()
                     .frame(maxWidth: .infinity, minHeight: 100)
@@ -106,6 +151,7 @@ struct ThreadMedia: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 100)
                 }
+              }
             }
         }
     }
@@ -113,38 +159,36 @@ struct ThreadMedia: View {
     @MainActor
     private func loadAttachments() async {
         removeTemporaryMedia()
-        guard !attachments.isEmpty else { return }
-        states = [:]
-        for attachment in attachments { states[attachment.id] = .loading }
-        guard let client = InstinctChatClient.paired() else {
-            markFailed(attachments)
+        generation = UUID()
+        renderedIdentity = requestIdentity
+        let expected = requestIdentity, run = generation
+        guard !attachments.isEmpty, owns(expected, run) else { return }
+        guard let client = access.client() else {
+            for item in attachments { states[item.id] = .failed }
             return
         }
-        let expectedIdentity = requestIdentity
         for attachment in attachments {
-            guard !Task.isCancelled, expectedIdentity == requestIdentity else { return }
-            await load(attachment, client: client, expectedIdentity: expectedIdentity)
+            guard owns(expected, run) else { return }
+            states[attachment.id] = .loading
+            await load(attachment, client: client, expected: expected, run: run)
         }
     }
 
     @MainActor
     private func retry(_ attachment: ChatMedia) {
+        let expected = requestIdentity, run = generation
+        guard owns(expected, run), let client = access.client() else { return }
         removeTemporaryMedia(for: attachment.id)
         states[attachment.id] = .loading
-        guard let client = InstinctChatClient.paired() else {
-            states[attachment.id] = .failed
-            return
-        }
-        let expectedIdentity = requestIdentity
-        retryTasks[attachment.id]?.cancel()
         retryTasks[attachment.id] = Task {
-            await load(attachment, client: client, expectedIdentity: expectedIdentity)
-            retryTasks[attachment.id] = nil
+            await load(attachment, client: client, expected: expected, run: run)
+            if owns(expected, run) { retryTasks[attachment.id] = nil }
         }
     }
 
     @MainActor
-    private func load(_ attachment: ChatMedia, client: InstinctChatClient, expectedIdentity: String) async {
+    private func load(_ attachment: ChatMedia, client: InstinctChatClient, expected: RequestIdentity, run: UUID) async {
+        guard owns(expected, run) else { return }
         var temporaryDirectory: URL?
         do {
             guard ["image", "video", "file"].contains(attachment.kind) else {
@@ -154,14 +198,15 @@ struct ThreadMedia: View {
             if let itemGUID {
                 data = try await client.threadMedia(
                     guid: itemGUID,
-                    attachment: ThreadItemAttachment(id: attachment.id, kind: attachment.kind)
+                    attachment: ThreadItemAttachment(id: attachment.id, kind: attachment.kind),
+                    expectedPairing: access.pairing
                 )
             } else if let turnID {
-                data = try await client.media(lane: lane, id: turnID, attachment: attachment)
+                data = try await client.media(lane: lane, id: turnID, attachment: attachment, expectedPairing: access.pairing)
             } else {
                 throw MediaError.unsupportedType
             }
-            guard !Task.isCancelled, expectedIdentity == requestIdentity else { return }
+            guard owns(expected, run) else { return }
             guard !data.isEmpty else { throw MediaError.empty }
 
             if attachment.kind == "file" {
@@ -173,14 +218,17 @@ struct ThreadMedia: View {
             let directory = FileManager.default.temporaryDirectory
                 .appending(path: "mairon-thread-\(UUID().uuidString)", directoryHint: .isDirectory)
             temporaryDirectory = directory
-            try FileManager.default.createDirectory(
-                at: directory,
-                withIntermediateDirectories: false,
-                attributes: [.posixPermissions: 0o700]
-            )
             let url = directory.appending(path: attachment.kind == "video" ? "attachment.mp4" : "attachment.img")
-            try data.write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            func stage() throws {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+                )
+                try data.write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+            guard owns(expected, run) else { return }
+            if let pairing = access.pairing { try client.whilePairingIsCurrent(pairing, stage) }
+            else { try stage() }
 
             if attachment.kind == "image" {
                 guard image(at: url) != nil else {
@@ -192,7 +240,7 @@ struct ThreadMedia: View {
                 guard try await asset.load(.isPlayable) else {
                     throw MediaError.invalidVideo
                 }
-                guard !Task.isCancelled, expectedIdentity == requestIdentity else {
+                guard owns(expected, run) else {
                     try? FileManager.default.removeItem(at: directory)
                     temporaryDirectory = nil
                     return
@@ -203,7 +251,7 @@ struct ThreadMedia: View {
                 temporaryDirectory = nil
                 throw MediaError.unsupportedType
             }
-            guard !Task.isCancelled, expectedIdentity == requestIdentity else {
+            guard owns(expected, run) else {
                 players[attachment.id]?.pause()
                 players[attachment.id] = nil
                 try? FileManager.default.removeItem(at: directory)
@@ -216,14 +264,9 @@ struct ThreadMedia: View {
             if let temporaryDirectory {
                 try? FileManager.default.removeItem(at: temporaryDirectory)
             }
-            guard !Task.isCancelled, expectedIdentity == requestIdentity else { return }
+            guard owns(expected, run) else { return }
             states[attachment.id] = .failed
         }
-    }
-
-    @MainActor
-    private func markFailed(_ items: [ChatMedia]) {
-        for item in items { states[item.id] = .failed }
     }
 
     @MainActor

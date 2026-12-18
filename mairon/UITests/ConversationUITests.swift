@@ -793,6 +793,80 @@ final class ConversationUITests: XCTestCase {
         snap("cold-start-changed-revision-isolated")
     }
 
+    func testCachedMediaWaitsForDiscoveryAndRejectsOldPairingCompletion() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        guard let dir = env["MAIRON_COLD_CACHE_RELAY_DIR"], let container = env["MAIRON_COLD_CACHE_APP_CONTAINER"] else {
+            throw XCTSkip("Requires the isolated TLS relay and its disposable app container")
+        }
+        let root = URL(fileURLWithPath: dir, isDirectory: true)
+        let appData = URL(fileURLWithPath: container, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        defer { app.terminate() }
+        func marker(_ name: String) -> URL { root.appendingPathComponent(name) }
+        func write(_ name: String, _ text: String = "") throws {
+            try Data(text.utf8).write(to: marker(name), options: .atomic)
+        }
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: marker(name).path) }
+        func wait(_ name: String) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while !exists(name), ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            XCTAssertTrue(exists(name), "Missing expected receipt: \(name)")
+        }
+        func stagedTemporaryMedia() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: appData.appendingPathComponent("tmp").path)
+                .filter { $0.hasPrefix("mairon-thread-") })
+        }
+        func coldOpen(_ phase: String) throws {
+            try write("phase", phase)
+            app.launch()
+            openTab(app, "Chat")
+            wait("lanes-held-\(phase)")
+        }
+        let row = app.staticTexts["Cached attachment fixture row"]
+        let placeholder = app.descendants(matching: .any)["thread-media-placeholder-fixture-media-id"].firstMatch
+        let image = app.images["thread-image-fixture-media-id"]
+
+        try coldOpen("media-seed")
+        try write("release-media-seed")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        wait("media-request-media-seed-old")
+        XCTAssertFalse(image.exists)
+        app.terminate()
+        let before = try stagedTemporaryMedia()
+
+        try coldOpen("media-held")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(placeholder.exists)
+        XCTAssertFalse(image.exists)
+        XCTAssertFalse(exists("media-before-discovery-media-held"))
+        XCTAssertFalse(exists("media-request-media-held-old"))
+        XCTAssertEqual(try stagedTemporaryMedia(), before)
+        snap("cold-media-inert-until-verified")
+        try write("release-media-held")
+        wait("media-request-media-held-old")
+        XCTAssertFalse(image.exists)
+
+        try write("phase", "media-repaired")
+        try Data(contentsOf: marker("replacement-pairing.json")).write(
+            to: appData.appendingPathComponent("Library/Caches/mairon-chat.json"), options: .atomic)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        wait("lanes-held-media-repaired")
+        try write("release-media-repaired")
+        wait("media-request-media-repaired-new")
+        try write("release-bytes-media-held-old")
+        wait("media-response-attempted-media-held-old")
+        XCTAssertFalse(image.waitForExistence(timeout: 2), "late old-pair media must not render in identical row identity")
+        XCTAssertEqual(try stagedTemporaryMedia(), before, "late old-pair media must not stage bytes")
+        XCTAssertFalse(exists("media-before-discovery-media-repaired"))
+        snap("cold-media-stale-completion-discarded")
+        try write("release-bytes-media-repaired-new")
+        XCTAssertTrue(image.waitForExistence(timeout: 8), "valid new-pair completion should render")
+        XCTAssertNotEqual(try stagedTemporaryMedia(), before, "positive control exercises actual temp writes")
+    }
+
     func testColdFailurePreservesOutboxAndSameOriginRepairCannotReplayIt() throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment

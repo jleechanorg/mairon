@@ -2,6 +2,7 @@
 """Loopback-only HTTPS relay for the Mairon cold-launch XCUITest."""
 
 import argparse
+import base64
 import json
 import secrets
 import ssl
@@ -10,7 +11,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired")
+PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired", "media-seed", "media-held", "media-repaired")
 ROWS = {
     "seed": ("cold-a", "Cold launch seed row", 1_800_000_000_000, 1),
     "same": ("cold-b", "Same revision appended row", 1_800_000_001_000, 2),
@@ -23,6 +24,10 @@ def cursor(sequence):
 
 
 def row(name):
+    if name.startswith("media-"):
+        return {"guid": "fixture-media-same-row", "text": "Cached attachment fixture row",
+                "ts": ROWS["seed"][2], "attachments": [{"id": "fixture-media-id", "kind": "image",
+                    "mime": "image/png", "name": "synthetic-green.png", "size": 79}]}
     guid, text, ts, _seq = ROWS["seed" if name.startswith("mutable-") else name]
     return {"guid": guid, "text": text, "ts": ts}
 
@@ -104,7 +109,7 @@ def make_handler(root, bearer, replacement):
                     self.send_json(409, {"error": "thread requested before validation"})
                     return
                 (root / f"thread-requested-{phase}").touch()
-                latest = cursor(ROWS["seed" if phase.startswith("mutable-") else phase][3])
+                latest = cursor(ROWS["seed" if phase.startswith(("mutable-", "media-")) else phase][3])
                 after = req.get("after")
                 if phase == "same" and after == cursor(1):
                     (root / "same-cursor-verified").touch()
@@ -118,6 +123,34 @@ def make_handler(root, bearer, replacement):
                     time.sleep(0.15)
                 self.send_json(200, {"items": items, "next_after": latest,
                                      "epoch": "cold-b" if phase == "changed" else "cold-a"})
+            elif op == "media" and phase.startswith("media-"):
+                if req.get("guid") != "fixture-media-same-row" or req.get("attachment") != "fixture-media-id":
+                    (root / "unexpected-operation").touch()
+                    self.send_json(404, {"error": "unexpected image"})
+                    return
+                if not (root / f"release-{phase}").exists():
+                    (root / f"media-before-discovery-{phase}").touch()
+                    self.send_json(409, {"error": "attachment dispatched before discovery"})
+                    return
+                side = "new" if repaired else "old"
+                (root / f"media-request-{phase}-{side}").touch()
+                deadline = time.monotonic() + 15
+                while not (root / f"release-bytes-{phase}-{side}").exists():
+                    if time.monotonic() >= deadline:
+                        self.send_json(503, {"error": "test attachment gate timed out"})
+                        return
+                    time.sleep(0.04)
+                image = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAF0lEQVR4nGPUO5XJQAgwEVQxqmgAFAEAd+kBedDEe8sAAAAASUVORK5CYII=")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(image)))
+                self.end_headers()
+                try:
+                    self.wfile.write(image)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                finally:
+                    (root / f"media-response-attempted-{phase}-{side}").touch()
             elif op == "status" and original and phase in ("mutable-seed", "mutable-recovery"):
                 # Keep the seeded uncertain record unchanged while the test audits its storage.
                 (root / f"mutable-original-status-{phase}").touch()

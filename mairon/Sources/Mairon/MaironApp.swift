@@ -738,7 +738,7 @@ private struct ConversationWorkspace: View {
                     Text(item).font(.callout).textSelection(.enabled)
                 }
                 ForEach(Array((card.media ?? []).enumerated()), id: \.offset) { _, group in
-                    ThreadMedia(lane: group.lane, turnID: group.turnID, attachments: group.attachments)
+                    ThreadMedia(lane: group.lane, turnID: group.turnID, attachments: group.attachments, access: .legacy)
                 }
             }
             Section {

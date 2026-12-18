@@ -502,6 +502,22 @@ struct LaneThreads: View {
         return scope
     }
 
+    private func mediaAccess(for laneID: String, inTranscript: Bool = false) -> ThreadMedia.Access {
+        if !Self.usesScopedStartupCache { return .legacy }
+        guard let scope = mutableScope(for: laneID), let pairing = scope.pairing else { return .unavailable }
+        func retainsTranscript() -> Bool {
+            guard inTranscript else { return true }
+            return !startupReadOnly && startupScope == ConversationStartupCache.Scope(
+                origin: scope.origin, pairing: pairing, revision: scope.revision
+            ) && startupScope != nil
+        }
+        guard retainsTranscript() else { return .unavailable }
+        return .init(identity: .verified(scope), client: {
+            guard retainsOwnership(scope), retainsTranscript() else { return nil }
+            return client
+        })
+    }
+
     private var selectedScope: AttachmentScope {
         mutableScope(for: selectedLaneID) ?? AttachmentScope(origin: "", laneID: selectedLaneID)
     }
@@ -806,11 +822,11 @@ struct LaneThreads: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if valid, let parent = rows.first(where: { $0.guid == selection.guid }) {
                             Text("Original message").font(.headline)
-                            ThreadItemRow(item: parent)
+                            ThreadItemRow(item: parent, mediaAccess: mediaAccess(for: "instinct", inTranscript: true))
                                 .accessibilityIdentifier("verified-thread-original-\(parent.guid)")
                             Text("Replies").font(.headline)
                             ForEach(projection.descendants(of: selection.guid), id: \.row.guid) { entry in
-                                ThreadItemRow(item: entry.row)
+                                ThreadItemRow(item: entry.row, mediaAccess: mediaAccess(for: "instinct", inTranscript: true))
                                     .padding(.horizontal, CGFloat(min(entry.depth - 1, 4) * 12))
                                     .id(entry.row.guid)
                             }
@@ -997,7 +1013,8 @@ struct LaneThreads: View {
                     if let root = projection.quoteOwner(for: guid) { beginSyncedReply(root, jumpTo: guid) }
                     else { withAnimation { proxy.scrollTo(guid, anchor: .center) } }
                 },
-                onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil
+                onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil,
+                mediaAccess: mediaAccess(for: "instinct", inTranscript: true)
             )
             .environment(\.openURL, linkOpener)
             .id(item.guid)
@@ -1501,7 +1518,8 @@ struct LaneThreads: View {
                     ChatLinkedMessage(message: reply)
                         .environment(\.openURL, linkOpener).font(.body)
                 }
-                ThreadMedia(lane: message.laneID, turnID: message.id, attachments: message.replyMedia)
+                ThreadMedia(lane: message.laneID, turnID: message.id, attachments: message.replyMedia,
+                            access: mediaAccess(for: message.laneID))
                 replyButton(message, incoming: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

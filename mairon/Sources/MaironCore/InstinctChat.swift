@@ -409,14 +409,22 @@ public struct InstinctChatClient: Sendable {
         return (data, http)
     }
 
-    public func threadMedia(guid: String, attachment: ThreadItemAttachment) async throws -> Data {
+    public func threadMedia(guid: String, attachment: ThreadItemAttachment, expectedPairing: String? = nil) async throws -> Data {
         let request = try threadMediaRequest(guid: guid, attachment: attachment)
-        return try await fetchMedia(request, kind: attachment.kind)
+        return try await fetchMedia(request, kind: attachment.kind, expectedPairing: expectedPairing)
     }
 
-    public func media(lane: String, id: UUID, attachment: ChatMedia) async throws -> Data {
+    public func media(lane: String, id: UUID, attachment: ChatMedia, expectedPairing: String? = nil) async throws -> Data {
         let request = try mediaRequest(lane: lane, id: id, attachment: attachment)
-        return try await fetchMedia(request, kind: attachment.kind)
+        return try await fetchMedia(request, kind: attachment.kind, expectedPairing: expectedPairing)
+    }
+
+    /// Pairing consumption cannot interleave with scoped local persistence.
+    public func whilePairingIsCurrent<T>(_ pairing: String, _ action: () throws -> T) throws -> T {
+        Self.pairingTransaction.lock()
+        defer { Self.pairingTransaction.unlock() }
+        guard replyPairingDuringTransaction == pairing else { throw InstinctClientError.missingCredential }
+        return try action()
     }
 
     func request(id: UUID, text: String?, lane: String = "instinct", attachment: ChatUpload? = nil, revision: String? = nil, replyTo: ChatReplyTarget? = nil) throws -> URLRequest {
@@ -758,8 +766,8 @@ public struct InstinctChatClient: Sendable {
         return (data, http)
     }
 
-    private func fetchMedia(_ input: URLRequest, kind: String) async throws -> Data {
-        let (data, http) = try await fetchResponse(input)
+    private func fetchMedia(_ input: URLRequest, kind: String, expectedPairing: String?) async throws -> Data {
+        let (data, http) = try await fetchResponse(input, expectedPairing: expectedPairing)
         try Self.validateStatus(http.statusCode)
         return try Self.validateMediaResponse(
             data,

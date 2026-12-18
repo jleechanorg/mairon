@@ -324,6 +324,65 @@ final class ConversationUITests: XCTestCase {
         }
     }
 
+    @MainActor func testVerifiedSyncedReplyIgnoresHeldOldTimelineOnLoopback() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let fault = env["MAIRON_SCOPED_LOOPBACK_HOLD"], ["clean", "stale", "reset"].contains(fault),
+              let origin = env["MAIRON_SCOPED_LOOPBACK_ORIGIN"], let url = URL(string: origin),
+              url.scheme == "https", url.host == "127.0.0.1", url.port != nil,
+              url.user == nil, url.password == nil, url.path.isEmpty, url.query == nil, url.fragment == nil,
+              let token = env["MAIRON_SCOPED_LOOPBACK_SYNTHETIC_BEARER"], token.count >= 32 else {
+            throw XCTSkip("Requires a disposable simulator and a synthetic loopback hold fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        openTab(app, "Chat")
+        let reply = app.buttons["verified-thread-reply-fixture-answer-b"].firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 12))
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        func control(_ op: String) async throws -> [String: Any] {
+            var request = URLRequest(url: url.appendingPathComponent("fixture/timeline"))
+            request.timeoutInterval = 5
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["op": op])
+            let (bytes, response) = try await session.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        }
+        func waitForState(_ required: (Dictionary<String, Any>) -> Bool) async throws -> [String: Any] {
+            for _ in 0..<50 {
+                let state = try await control("status")
+                if required(state) { return state }
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            XCTFail("The loopback fixture did not reach the required state")
+            return [:]
+        }
+        _ = try await control("arm")
+        _ = try await waitForState { $0["held"] as? Bool == true }
+        _ = try await control("rotate")
+        app.buttons["lane-recipient-header"].tap()
+        let refresh = app.buttons["Refresh destinations"]
+        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
+        refresh.tap()
+        // The title is a fixture-only marker that the app, not just the server, has installed the new binding.
+        let newTitle = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", "lane-recipient", "Messages (fixture rotated)"))
+        XCTAssertTrue(newTitle.firstMatch.waitForExistence(timeout: 7))
+        XCTAssertFalse(reply.exists)
+        _ = try await control("release")
+        let recovered = try await waitForState {
+            ($0["newest"] as? Int ?? 0) > 0 && ($0["verified"] as? Int ?? 0) > 0 && $0["first_after_preserved"] as? Bool != nil
+        }
+        XCTAssertEqual(recovered["first_after_preserved"] as? Bool, true)
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.descendants(matching: .any)["thread-item-fixture-late-old-binding"].exists)
+        snap("synced-timeline-old-\(fault)-ignored")
+    }
+
     func testSyncedChatLinkOpensOnlyWhenTapped() {
         let app = fixtureApp("populated", lanes: true, chatLinks: true, thread: true)
         openTab(app, "Chat")

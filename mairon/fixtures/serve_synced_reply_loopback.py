@@ -6,6 +6,7 @@ Messages or access a paired device, the user's accounts, or the network.
 """
 import argparse
 from collections import Counter
+from copy import deepcopy
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -25,7 +26,11 @@ def main():
     parser.add_argument("--token-file", type=Path, required=True, help="Fresh local synthetic token, not a real pairing")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--mode", choices=("verified", "legacy"), required=True)
+    parser.add_argument("--hold-old", choices=("clean", "stale", "reset"),
+                        help="Allow a synthetic test to hold one after result while the binding rotates")
     args = parser.parse_args()
+    if args.hold_old and args.mode != "verified":
+        parser.error("--hold-old requires verified mode")
     token = args.token_file.read_text().strip()
     if len(token) < 32 or not token.isascii() or any(not 33 <= ord(char) <= 126 for char in token):
         parser.error("Use a fresh synthetic token of at least 32 printable ASCII characters")
@@ -36,6 +41,19 @@ def main():
     ]}
     counts = Counter()
     lock = threading.Lock()
+    # A replacement newest offers a deliberately different cursor. A healthy
+    # after stream may use its original cursor; a late old reset must not erase it.
+    original_cursor = fixture["legacy"]["next_after"]
+    replacement_cursor = "v3:1337:eeeeeeeeeeeeeeee"
+    poison_cursor = "v3:2666:aaaaaaaaaaaaaaaa"
+    rotated_lanes = deepcopy(fixture["rotated"]["lanes"]) if args.hold_old else None
+    if rotated_lanes:
+        # A display-only marker lets XCUITest wait until the new binding is visible in the app.
+        rotated_lanes["lanes"][0]["name"] = "Messages (fixture rotated)"
+    rotated_page = fixture["rotated"]["verified"] if args.hold_old else None
+    race = {"armed": False, "held": False, "rotated": False, "released": False,
+            "newest": 0, "verified": 0, "first_after_preserved": None}
+    release = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -51,7 +69,7 @@ def main():
             self.wfile.write(data)
 
         def do_POST(self):
-            if self.path != "/v1/chat":
+            if self.path not in ("/v1/chat", "/fixture/timeline"):
                 return self.respond(404, {"error": "not a fixture route"})
             supplied = self.headers.get("Authorization", "").encode("utf-8")
             if not compare_digest(supplied, ("Bearer " + token).encode("ascii")):
@@ -66,10 +84,26 @@ def main():
             except (ValueError, UnicodeError):
                 return self.respond(400, {"error": "invalid fixture request"})
             op = body.get("op")
+            if self.path == "/fixture/timeline":
+                if not args.hold_old:
+                    return self.respond(404, {"error": "race fixture disabled"})
+                with lock:
+                    if op == "arm" and not race["armed"]:
+                        race["armed"] = True
+                    elif op == "rotate" and race["held"]:
+                        race["rotated"] = True
+                    elif op == "release" and race["rotated"]:
+                        race["released"] = True
+                        release.set()
+                    elif op != "status":
+                        return self.respond(409, {"error": "invalid race fixture transition"})
+                    return self.respond(200, dict(race))
             if op == "ping":
                 return self.respond(200, {"ok": True})
             if op == "lanes":
-                return self.respond(200, lanes)
+                with lock:
+                    advertised = rotated_lanes if race["rotated"] else lanes
+                return self.respond(200, advertised)
             if op == "thread" and body.get("lane") == "instinct":
                 contract = body.get("transcript_contract")
                 cursor = body.get("after")
@@ -78,13 +112,35 @@ def main():
                     with lock:
                         counts[label] += 1
                         print(json.dumps({"event": label, "count": counts[label]}), flush=True)
-                    return self.respond(200, fixture["verified" if args.mode == "verified" else "legacy"])
+                        if race["rotated"]:
+                            race["verified"] += int(race["released"] and race["newest"] > 0)
+                            view = rotated_page
+                        else:
+                            view = fixture["verified" if args.mode == "verified" else "legacy"]
+                    return self.respond(200, view)
                 if contract is None and "before" not in body:
-                    if cursor is None:
-                        return self.respond(200, fixture["legacy"])
-                    if cursor == fixture["legacy"]["next_after"]:
+                    with lock:
+                        if cursor is None:
+                            if race["rotated"]:
+                                race["newest"] += 1
+                                return self.respond(200, {**fixture["legacy"], "next_after": replacement_cursor})
+                            return self.respond(200, fixture["legacy"])
+                        held = race["armed"] and not race["held"] and cursor == original_cursor
+                        if held:
+                            race["held"] = True
+                        elif race["rotated"] and race["newest"] and race["first_after_preserved"] is None:
+                            race["first_after_preserved"] = cursor == original_cursor
+                    if held:
+                        if not release.wait(timeout=25):
+                            return self.respond(503, {"error": "race fixture release timed out"})
+                        bad = {**fixture["legacy"]["items"][-1], "guid": "fixture-late-old-binding",
+                               "text": "Old binding row must stay out"}
+                        return self.respond(200, {**fixture["legacy"], "items": [bad], "next_after": poison_cursor,
+                                                  "stale": args.hold_old == "stale", "reset": args.hold_old == "reset"})
+                    if cursor in (original_cursor, replacement_cursor, poison_cursor):
                         time.sleep(0.2)
-                        return self.respond(200, {**fixture["legacy"], "items": [], "stale": False, "reset": False})
+                        return self.respond(200, {**fixture["legacy"], "items": [], "next_after": cursor,
+                                                  "stale": False, "reset": False})
                 return self.respond(400, {"error": "invalid fixture thread", "code": "thread_invalid"})
             if op == "send":
                 with lock:

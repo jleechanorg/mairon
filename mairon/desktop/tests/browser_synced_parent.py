@@ -23,7 +23,7 @@ CHILD_TEXT = "Synthetic linked child after refresh"
 GRANDCHILD_TEXT = "Synthetic nested descendant"
 
 
-def loopback_fixture(repo, nested=False, incoming=False):
+def loopback_fixture(repo, nested=False, incoming=False, rotated_capture=None):
     sys.path.insert(0, str(repo / "tests"))
     from test_mairon_thread import Fixture
     from test_mairon_thread_provenance import ProviderFixture
@@ -94,6 +94,24 @@ def loopback_fixture(repo, nested=False, incoming=False):
         status, forbidden = fixture.post({"op": "thread", "transcript_contract": CONTRACT}, token="unpaired")
         assert status == 401 and "transcript_proof" not in forbidden
         _, lanes = fixture.post({"op": "lanes"})
+        if rotated_capture is not None:
+            assert incoming
+            from dataclasses import replace
+            provider.verified_account = "synthetic-rotated-account"
+            _, rotated_lanes = fixture.post({"op": "lanes"})
+            old = lanes["lanes"][0]["transcript_scope"]
+            new = rotated_lanes["lanes"][0]["transcript_scope"]
+            assert old["revision"] == new["revision"] and old["epoch"] == new["epoch"]
+            assert old["provenanceBinding"] != new["provenanceBinding"]
+            new_scope = ProofScope(new["provenanceBinding"], new["epoch"])
+            provider.events = [replace(event, scope=new_scope) for event in provider.events]
+            rotated_page = fixture.thread(transcript_contract=CONTRACT)
+            rotated_proof = rotated_page["transcript_proof"]
+            assert rotated_proof["scope"]["binding"] == new["provenanceBinding"]
+            assert {(r["logical_id"], r["canonical_guid"], r["direction"]) for r in rotated_proof["same_row_receipts"]} == {
+                (r["logical_id"], r["canonical_guid"], r["direction"]) for r in receipts}
+            assert {r["receipt"] for r in receipts}.isdisjoint(r["receipt"] for r in rotated_proof["same_row_receipts"])
+            rotated_capture.update({"lanes": rotated_lanes, "verified": rotated_page})
         return legacy, verified, lanes
     finally:
         fixture.doCleanups()
@@ -439,11 +457,14 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
 async def run(args):
     fixture_pages = loopback_fixture(args.repo)
     nested_pages = loopback_fixture(args.repo, nested=True) if not args.case or "nested" in args.case else None
-    incoming_pages = loopback_fixture(args.repo, incoming=True) if not args.case or any(m.startswith("incoming") for m in args.case) else None
+    rotated_capture = {} if args.incoming_fixture_out else None
+    incoming_pages = loopback_fixture(args.repo, incoming=True, rotated_capture=rotated_capture) if (
+        not args.case or any(m.startswith("incoming") for m in args.case)) else None
     if args.incoming_fixture_out:
-        assert incoming_pages is not None
+        assert incoming_pages is not None and rotated_capture
         legacy, verified, lanes = incoming_pages
-        args.incoming_fixture_out.write_text(json.dumps({"legacy": legacy, "verified": verified, "lanes": lanes}, indent=2) + "\n")
+        args.incoming_fixture_out.write_text(json.dumps({"legacy": legacy, "verified": verified,
+                                                        "lanes": lanes, "rotated": rotated_capture}, indent=2) + "\n")
     root = args.repo / "mairon/desktop/dist"
     assert (root / "index.html").is_file(), "Build desktop before running"
     with ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietStatic, directory=str(root))) as http:

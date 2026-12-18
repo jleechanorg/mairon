@@ -210,6 +210,10 @@ struct LaneThreads: View {
     @State private var syncedReplyJump: String?
     @State private var syncedReplyDrafts: [SyncedReplySelection: String] = [:]
     @State private var threadLoadedOrigin = ""
+    @State private var startupScope: ConversationStartupCache.Scope?
+    @State private var startupPairing: String?
+    @State private var startupReadOnly = false
+    @State private var laneDiscoveryGeneration: UInt64 = 0
     @State private var threadSyncFailing = false
     @State private var threadLoadingEarlier = false
     @State private var threadNotice: String?
@@ -218,6 +222,9 @@ struct LaneThreads: View {
     @FocusState private var composerFocused: Bool
     @AppStorage("instinctChatPairingNonce") private var composerPairingNonce = ""
     @State private var foregroundSubmission: ForegroundSubmission?
+    #if os(iOS)
+    @State private var transcriptViewport = ConversationViewportPolicy()
+    #endif
 
     private struct ForegroundSubmission {
         let id: UUID
@@ -334,6 +341,17 @@ struct LaneThreads: View {
             ThreadItem(guid: "editor-proof-reference", ts: 1_800_000_011_000, text: "Viewport reference row")
         ], epoch: "editor-refresh-proof"), kind: .newest)
         editorFixtureStage = 1
+    }
+
+    private func deliverPassiveEditorFixture() {
+        guard Self.editorFixture, Self.uiFixtureLanes != nil, client == nil,
+              editorFixtureStage == 1, selectedLaneID == "instinct", !composerFocused else { return }
+        let rows = (0..<4).map { index in
+            ThreadItem(guid: "editor-proof-new-\(index)", ts: 1_800_000_012_000 + index * 1000,
+                       text: "New synthetic tail update \(index + 1). This was inserted while editing.")
+        }
+        applyThread(ThreadPage(items: rows, epoch: "editor-refresh-proof"), kind: .after)
+        editorFixtureStage = 3
     }
 
     private func runEditorFixtureIfReady() {
@@ -459,6 +477,14 @@ struct LaneThreads: View {
         }
     }
 
+    private static var usesScopedStartupCache: Bool {
+        #if os(iOS)
+        uiFixtureLanes == nil
+        #else
+        false
+        #endif
+    }
+
     private var selectedLane: ChatLane? { lanes.first { $0.id == selectedLaneID } }
     private var messages: [LaneMessage] { messagesByLane[selectedLaneID] ?? [] }
     private var selectedScope: AttachmentScope { AttachmentScope(origin: origin, laneID: selectedLaneID) }
@@ -509,7 +535,7 @@ struct LaneThreads: View {
                 if let lane = selectedLane, !lane.online {
                     HStack(spacing: 8) {
                         Image(systemName: "wifi.slash")
-                        Text("\(lane.name) is offline. Messages stay queued here.")
+                        Text(startupReadOnly ? "Showing cached messages while reconnecting." : "\(lane.name) is offline. Messages stay queued here.")
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Retry") { Task { await refreshLanes() } }
                     }
@@ -553,13 +579,19 @@ struct LaneThreads: View {
                     if editorFixtureStage == 0 {
                         Button("Prepare synthetic conversation") { prepareEditorFixture() }
                             .accessibilityIdentifier("editor-proof-prepare")
+                    } else if ProcessInfo.processInfo.environment["MAIRON_UI_PASSIVE_ARRIVAL_PROOF"] == "1" {
+                        Button(editorFixtureStage == 3 ? "Refresh applied" : "Deliver passive fixture update") {
+                            deliverPassiveEditorFixture()
+                        }
+                        .disabled(editorFixtureStage == 3)
+                        .accessibilityIdentifier("editor-proof-passive-arrival")
                     } else {
                         Text(editorFixtureStage == 3 ? "Refresh applied" : "Synthetic conversation ready")
                             .font(.caption)
                     }
                 }
                 #endif
-                if !savedHistoryVisible { composer }
+                if !savedHistoryVisible { composer.disabled(startupReadOnly) }
             }
             .navigationTitle("Chat")
             .navigationBarTitleDisplayModeIfAvailable()
@@ -605,7 +637,17 @@ struct LaneThreads: View {
             .sheet(item: $syncedReplySelection) { selection in
                 syncedReplySheet(selection)
             }
-            .onChange(of: observedPairingNonce) { _, _ in replyLinkSession.bind(client?.currentReplyPairing) }
+            .onChange(of: observedPairingNonce) { _, pairing in
+                replyLinkSession.bind(client?.currentReplyPairing)
+                if Self.usesScopedStartupCache, startupPairing != nil, startupPairing != pairing {
+                    client = nil
+                    startupScope = nil
+                    startupReadOnly = false
+                    threadStore = ThreadStore()
+                    lanes = []
+                    Task { await refreshLanes(replacingObsoleteRequest: true) }
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 recheckPendingMessages()
@@ -651,11 +693,42 @@ struct LaneThreads: View {
         "\(selectedLaneID)|\(showsThread ? threadStore.items.last?.guid ?? "" : "")|\(localTurns.count)"
     }
 
+    #if os(iOS)
+    private struct ViewportSnapshot: Equatable {
+        let visit: String
+        let tail: ConversationViewportPolicy.Tail?
+    }
+
+    private var viewportSnapshot: ViewportSnapshot {
+        let visit = "\(origin)|\(observedPairingNonce)|\(selectedLaneID)|\(selectedLane?.revision ?? "")"
+        let fallback = (showsThread ? localTurns : messages).last.map {
+            ConversationViewportPolicy.Tail(id: "local:" + $0.id.uuidString,
+                                            time: $0.createdAt.timeIntervalSince1970 * 1_000)
+        }
+        let relay = showsThread ? threadStore.items.last(where: { !$0.retracted }).map {
+            ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
+        } : nil
+        let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
+        return .init(visit: visit, tail: latest)
+    }
+    #endif
+
     private var threadSyncKey: String {
         "\(origin)|\(selectedLaneID)|\(savedHistoryVisible)|\(scenePhase == .active)|\(client?.origin ?? (Self.uiFixtureThread == nil ? "" : "fixture"))|\(selectedLane?.id ?? "")|\(observedPairingNonce)|\(client?.currentReplyPairing ?? "")|\(selectedLane?.revision ?? "")"
     }
 
     private var threadKey: String { "mairon.thread.v1.\(origin)" }
+
+    private func persistThread(_ store: ThreadStore) {
+        if Self.usesScopedStartupCache {
+            guard !startupReadOnly, let scope = startupScope,
+                  client?.origin == scope.origin,
+                  client?.currentReplyPairing.flatMap(UUID.init(uuidString:)) == scope.pairing else { return }
+            ConversationStartupCache.write(store, scope: scope)
+        } else {
+            UserDefaults.standard.set(try? JSONEncoder().encode(store.persisted()), forKey: threadKey)
+        }
+    }
 
     private struct SyncedContext: Hashable {
         let scope: SyncedReplyScope
@@ -927,7 +1000,7 @@ struct LaneThreads: View {
     }
 
     private func restoreThread() {
-        guard threadLoadedOrigin != origin else { return }
+        guard !Self.usesScopedStartupCache, threadLoadedOrigin != origin else { return }
         threadLoadedOrigin = origin
         threadStore = UserDefaults.standard.data(forKey: threadKey)
             .flatMap { try? JSONDecoder().decode(ThreadStore.self, from: $0) } ?? ThreadStore()
@@ -939,7 +1012,7 @@ struct LaneThreads: View {
         threadLastSync = Date()
         guard next != threadStore else { return }
         threadStore = next
-        UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+        persistThread(next)
         if let original = messagesByLane["instinct"] {
             var changed = false
             let retained = original.compactMap { message -> LaneMessage? in
@@ -977,10 +1050,11 @@ struct LaneThreads: View {
               let fetch = threadFetcher() else { return }
         let expectedOrigin = origin
         let expectedPairing = client?.currentReplyPairing
+        let expectedStartupScope = startupScope
         restoreThread()
         var backoff = ThreadBackoff()
         while !Task.isCancelled, origin == expectedOrigin, scenePhase == .active,
-              client?.currentReplyPairing == expectedPairing {
+              client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope {
             let dispatchContext = syncedContext
             syncedReplySession.bind(scope: dispatchContext?.scope, pairing: dispatchContext?.pairing)
             let request = threadStore.nextRequest(forceNewest: syncedReplySession.requiresNewestTimeline)
@@ -990,7 +1064,7 @@ struct LaneThreads: View {
             do {
                 let page = try await fetch(request)
                 guard !Task.isCancelled, origin == expectedOrigin,
-                      client?.currentReplyPairing == expectedPairing else { return }
+                      client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
@@ -1006,7 +1080,7 @@ struct LaneThreads: View {
                         var next = threadStore
                         next.invalidateCursors()
                         threadStore = next
-                        UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                        persistThread(next)
                     }
                     backoff.failed()
                     if backoff.delay > 0 { try? await Task.sleep(for: .seconds(backoff.delay)) }
@@ -1022,7 +1096,7 @@ struct LaneThreads: View {
                 backoff.succeeded(empty: page.items.isEmpty && !page.hasMore)
             } catch InstinctClientError.threadInvalid {
                 guard !Task.isCancelled, origin == expectedOrigin,
-                      client?.currentReplyPairing == expectedPairing else { return }
+                      client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
@@ -1031,11 +1105,11 @@ struct LaneThreads: View {
                 var next = threadStore
                 next.invalidateCursors()
                 threadStore = next
-                UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                persistThread(next)
                 backoff.failed()
             } catch {
                 guard !Task.isCancelled, origin == expectedOrigin,
-                      client?.currentReplyPairing == expectedPairing else { return }
+                      client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
@@ -1054,6 +1128,7 @@ struct LaneThreads: View {
         threadNotice = nil
         let expectedOrigin = origin
         let expectedPairing = client?.currentReplyPairing
+        let expectedStartupScope = startupScope
         let expectedContext = syncedContext
         syncedReplySession.bind(scope: expectedContext?.scope, pairing: expectedContext?.pairing)
         let proofTimelineRead = syncedReplySession.captureTimeline(request.kind)
@@ -1062,6 +1137,7 @@ struct LaneThreads: View {
             do {
                 let page = try await fetch(request)
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
+                      startupScope == expectedStartupScope,
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead {
                     syncedReplySession.acceptTimeline(page, requested: proofTimelineRead)
@@ -1070,6 +1146,7 @@ struct LaneThreads: View {
                 applyThread(page, kind: .before)
             } catch {
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
+                      startupScope == expectedStartupScope,
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadNotice = "Couldn’t load earlier messages. Try again."
@@ -1140,21 +1217,68 @@ struct LaneThreads: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 18)
             }
+            #if os(iOS)
+            .onChange(of: viewportSnapshot, initial: true) { _, snapshot in
+                guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail) else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard !composerFocused, scenePhase == .active,
+                          viewportSnapshot.visit == snapshot.visit,
+                          transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
+                    transcriptViewport.completeInitialPlacement()
+                    proxy.scrollTo("lane-bottom", anchor: .bottom)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                // Focusing the composer can keep the tail in view only for a reader who has not moved away.
+                guard composerFocused, scenePhase == .active, transcriptViewport.canRealignForKeyboard else { return }
+                proxy.scrollTo("lane-bottom", anchor: .bottom)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if transcriptViewport.hasNewContent {
+                    Button {
+                        transcriptViewport.acknowledgeLatest()
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("lane-bottom", anchor: .bottom)
+                        }
+                    } label: {
+                        Label("New content", systemImage: "arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(12)
+                    .accessibilityIdentifier("lane-new-content")
+                    .accessibilityHint("Go to the latest messages")
+                }
+            }
+            #else
             .defaultScrollAnchor(ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) ? .bottom : nil)
+            #endif
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.always)
-            .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { gesture in
+            .simultaneousGesture(DragGesture(minimumDistance: 12)
+                .onChanged { _ in
+                    #if os(iOS)
+                    if transcriptViewport.shouldRecordDrag { transcriptViewport.readerDidNavigate() }
+                    #endif
+                }
+                .onEnded { gesture in
                 let delta = gesture.translation
                 if composerFocused && delta.height > 64 && delta.height > abs(delta.width) {
                     composerFocused = false
                 }
             })
+            #if !os(iOS)
             .onChange(of: transcriptTail) { _, _ in
                 guard ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("lane-bottom", anchor: .bottom)
                 }
             }
+            #endif
         }
     }
 
@@ -1469,10 +1593,12 @@ struct LaneThreads: View {
         #endif
     }
 
-    private func refreshLanes() async {
-        guard !refreshing else { return }
+    private func refreshLanes(replacingObsoleteRequest: Bool = false) async {
+        guard !refreshing || replacingObsoleteRequest else { return }
+        laneDiscoveryGeneration &+= 1
+        let generation = laneDiscoveryGeneration
         refreshing = true
-        defer { refreshing = false }
+        defer { if laneDiscoveryGeneration == generation { refreshing = false } }
         if let fixture = Self.uiFixtureLanes {
             if origin.isEmpty {
                 let fixtureSession = ProcessInfo.processInfo.environment["MAIRON_UI_FIXTURE_SESSION"]
@@ -1520,6 +1646,13 @@ struct LaneThreads: View {
         }
         guard let next = InstinctChatClient.paired() else {
             client = nil
+            if Self.usesScopedStartupCache {
+                startupScope = nil
+                startupPairing = nil
+                startupReadOnly = false
+                threadStore = ThreadStore()
+                messagesByLane = [:]
+            }
             replyLinkSession.bind(nil)
             lanes = []
             connectionStatus = "Pair this device to see available assistants."
@@ -1528,7 +1661,21 @@ struct LaneThreads: View {
         let nextOrigin = next.origin
         let requestedPairing = next.currentReplyPairing
         replyLinkSession.bind(next.currentReplyPairing)
-        if origin != nextOrigin {
+        if Self.usesScopedStartupCache, origin != nextOrigin || startupPairing != requestedPairing {
+            origin = nextOrigin
+            startupPairing = requestedPairing
+            client = nil
+            messagesByLane = [:]
+            draft = ""
+            replyDraft = nil
+            liveDraftScope = nil
+            let cache = ConversationStartupCache.read(origin: nextOrigin, pairing: requestedPairing)
+            startupScope = cache?.scope
+            threadStore = cache?.thread ?? ThreadStore()
+            startupReadOnly = cache != nil
+            lanes = cache.map { [ChatLane(id: "instinct", name: "Instinct", kind: "assistant",
+                                           online: false, attachments: false, revision: $0.scope.revision)] } ?? []
+        } else if origin != nextOrigin {
             origin = nextOrigin
             messagesByLane = [:]
             threadStore = ThreadStore()
@@ -1546,7 +1693,18 @@ struct LaneThreads: View {
         }
         do {
             let available = try await next.lanes()
-            guard InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
+            guard laneDiscoveryGeneration == generation, !Task.isCancelled,
+                  InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
+            if Self.usesScopedStartupCache {
+                let verified = ConversationStartupCache.Scope(origin: nextOrigin, pairing: requestedPairing,
+                    revision: available.first(where: { $0.id == "instinct" })?.revision)
+                if startupScope != verified {
+                    ConversationStartupCache.clear()
+                    threadStore = ThreadStore()
+                }
+                startupScope = verified
+                startupReadOnly = false
+            }
             client = next
             lanes = available
             UserDefaults.standard.set(try? JSONEncoder().encode(available), forKey: "mairon.destinations." + origin)
@@ -1560,8 +1718,9 @@ struct LaneThreads: View {
             recheckPendingMessages()
             flushQueuedMessages()
         } catch {
-            guard InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
-            client = next
+            guard laneDiscoveryGeneration == generation, !Task.isCancelled,
+                  InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
+            if !Self.usesScopedStartupCache { client = next }
             lanes = lanes.map {
                 ChatLane(id: $0.id, name: $0.name, kind: $0.kind, online: false,
                          attachments: $0.attachments, multipleAttachments: $0.multipleAttachments, maxAttachments: $0.maxAttachments, revision: $0.revision, attachmentKinds: $0.attachmentKinds, threadedReplies: $0.threadedReplies, appHistory: $0.appHistory,
@@ -1576,7 +1735,8 @@ struct LaneThreads: View {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
-            guard messagesByLane.values.contains(where: { $0.contains(where: { $0.delivery == .queued }) }) else {
+            guard (startupReadOnly && scenePhase == .active)
+                || messagesByLane.values.contains(where: { $0.contains(where: { $0.delivery == .queued }) }) else {
                 continue
             }
             await refreshLanes()

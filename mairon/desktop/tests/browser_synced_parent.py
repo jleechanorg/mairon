@@ -23,7 +23,7 @@ CHILD_TEXT = "Synthetic linked child after refresh"
 GRANDCHILD_TEXT = "Synthetic nested descendant"
 
 
-def loopback_fixture(repo, nested=False):
+def loopback_fixture(repo, nested=False, incoming=False):
     sys.path.insert(0, str(repo / "tests"))
     from test_mairon_thread import Fixture
     from test_mairon_thread_provenance import ProviderFixture
@@ -43,29 +43,51 @@ def loopback_fixture(repo, nested=False):
                     (child, CHILD_TEXT, "fixture-child")]
         if nested:
             messages.append((grandchild, GRANDCHILD_TEXT, "fixture-grandchild"))
-        chain = {child: parent_b, **({grandchild: child} if nested else {})}
+        chain = {child: (parent_b, "reply_id" if incoming else "message_id"),
+                 **({grandchild: (child, "message_id")} if nested else {})}
+        answers = []
         for logical, text, guid in messages:
             body = {"op": "send", "id": logical, "text": text}
             if target := chain.get(logical):
-                body["reply_to"] = {"lane": "instinct", "kind": "message_id", "id": target}
+                parent, kind = target
+                body["reply_to"] = {"lane": "instinct", "kind": kind,
+                                    "id": parent + ":reply" if kind == "reply_id" else parent}
             status, accepted = fixture.post(body)
             assert (status, accepted["message_id"]) == (200, logical)
             fixture.header_row(logical, text, guid=guid)
+            if incoming and logical in (parent_a, parent_b):
+                incoming_guid = "fixture-answer-" + guid[-1]
+                answer_text = "Synthetic duplicated answer"
+                fixture.chat.msg(f"MAIRON {logical} | {answer_text}", guid=incoming_guid)
+                cache = fixture.state / "chat-ledger.json"
+                served_ledger = json.loads(cache.read_text())
+                served_ledger["instinct:" + logical].update(state="replied", reply=answer_text)
+                cache.write_text(json.dumps(served_ledger))
+                answers.append((logical, incoming_guid))
+        if incoming:
+            fixture.chat.msg("Synthetic duplicated answer", guid="fixture-generic-incoming")
         legacy = fixture.thread()
         raw_scope = fixture.thread(transcript_contract=CONTRACT)["transcript_proof"]["scope"]
         scope = ProofScope(raw_scope["binding"], raw_scope["epoch"])
         ledger = json.loads((fixture.state / "chat-ledger.json").read_text())
         provider.events = [ProviderAssociation(scope, "out", logical, guid, "event-" + guid,
                                                 ledger_digest(ledger["instinct:" + logical]))
-                           for logical, _, guid in messages]
+                           for logical, _, guid in messages] + [
+            ProviderAssociation(scope, "in", logical, guid, "event-" + guid) for logical, guid in answers
+        ]
         verified = fixture.thread(transcript_contract=CONTRACT)
         assert { (e["child_id"], e["parent_id"], e["parent_kind"])
                  for e in verified["app_reply_links"]["edges"] } == {
-            (child_id, parent_id, "message_id") for child_id, parent_id in chain.items()
+            (child_id, parent_id, kind) for child_id, (parent_id, kind) in chain.items()
         }
         receipts = verified["transcript_proof"]["same_row_receipts"]
-        assert {(r["logical_id"], r["canonical_guid"]) for r in receipts} == {
-            (logical, guid) for logical, _, guid in messages}
+        assert {(r["logical_id"], r["canonical_guid"], r["direction"]) for r in receipts} == ({
+            (logical, guid, "out") for logical, _, guid in messages} | {
+            (logical, guid, "in") for logical, guid in answers})
+        for logical, guid in answers:
+            row = next(r for r in verified["items"] if r["guid"] == guid)
+            assert row["origin"] == "external" and not row["from_me"]
+            assert row["turn"] == {"id": None, "answers": logical, "state": "replied"}
         assert "transcript_proof" not in legacy and legacy["app_reply_links"] == verified["app_reply_links"]
         assert all(row["reply_to"] is None for row in legacy["items"])
         assert fixture.runner.calls.count("send") == len(messages)
@@ -149,7 +171,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         elif op == "thread":
             requests.append(body.get("transcript_contract"))
             allowed = not withdrawn and (
-                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset")
+                mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset", "incoming")
                                                and body.get("transcript_contract") == CONTRACT)
             )
             served_verified.append(allowed)
@@ -254,6 +276,33 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                     "reply_action": await reply_b.count()}
 
         await page.goto(base)
+        if mode in ("incoming", "incoming-fallback"):
+            results = []
+            for turn in range(2):
+                if turn:
+                    await page.reload()
+                await page.get_by_role("button", name="Chat", exact=True).click()
+                b = page.locator('[data-guid="fixture-answer-b"]')
+                await b.wait_for()
+                if mode == "incoming":
+                    # The verified outgoing action distinguishes failed proof from incoming-row rejection.
+                    await page.locator('[data-guid="fixture-parent-b"]').get_by_role("button", name=re.compile(r"^Reply\b", re.I)).wait_for()
+                generic = page.locator('[data-guid="fixture-generic-incoming"]')
+                action = b.get_by_role("button", name=re.compile(r"^Reply\b", re.I))
+                action_count = await action.count()
+                if action_count:
+                    await action.click()
+                dialog = page.get_by_role("dialog")
+                results.append({"b_action": action_count, "b_selected": await dialog.locator('[data-guid="fixture-answer-b"]').count(),
+                                "a_selected": await dialog.locator('[data-guid="fixture-answer-a"]').count(),
+                                "child_in_panel": await dialog.locator('[data-guid="fixture-child"]').count(),
+                                "generic_action": await generic.get_by_role("button", name=re.compile(r"^Reply\b", re.I)).count()})
+            assert not browser_sends and not external and not errors
+            expected = 1 if mode == "incoming" else 0
+            passed = all(result == {"b_action": expected, "b_selected": expected, "a_selected": 0,
+                                    "child_in_panel": expected, "generic_action": 0} for result in results)
+            print(json.dumps({"case": mode, "pass": passed, "first_and_reopen": results, "browser_send_calls": len(browser_sends)}), flush=True)
+            return passed
         if mode == "burst":
             await page.get_by_role("button", name="Chat", exact=True).click()
             await page.locator('[data-guid="fixture-parent-b"]').wait_for()
@@ -390,6 +439,11 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
 async def run(args):
     fixture_pages = loopback_fixture(args.repo)
     nested_pages = loopback_fixture(args.repo, nested=True) if not args.case or "nested" in args.case else None
+    incoming_pages = loopback_fixture(args.repo, incoming=True) if not args.case or any(m.startswith("incoming") for m in args.case) else None
+    if args.incoming_fixture_out:
+        assert incoming_pages is not None
+        legacy, verified, lanes = incoming_pages
+        args.incoming_fixture_out.write_text(json.dumps({"legacy": legacy, "verified": verified, "lanes": lanes}, indent=2) + "\n")
     root = args.repo / "mairon/desktop/dist"
     assert (root / "index.html").is_file(), "Build desktop before running"
     with ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(QuietStatic, directory=str(root))) as http:
@@ -402,9 +456,9 @@ async def run(args):
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
                     for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
-                                               "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset")):
+                                               "stale", "nested", "same-scope-refresh", "scope-rotation", "burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback")):
                         results.append(await browser_case(browser, url, mode,
-                                                          nested_pages if mode == "nested" else fixture_pages,
+                                                          nested_pages if mode == "nested" else (incoming_pages if mode.startswith("incoming") else fixture_pages),
                                                           args.screenshot_dir))
                 finally:
                     await browser.close()
@@ -419,4 +473,5 @@ if __name__ == "__main__":
     p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--screenshot-dir", type=Path)
     p.add_argument("--case", action="append")
+    p.add_argument("--incoming-fixture-out", type=Path)
     raise SystemExit(asyncio.run(run(p.parse_args())))

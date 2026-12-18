@@ -10,7 +10,7 @@ const scope = { lane: "instinct", account: "fixture-account", conversation: "fix
   epoch: "epoch-a", revision: "f".repeat(64), pairingGeneration: "pair-a", provenanceBinding: "a".repeat(64) } as const;
 const receipt = { scope, request, mode: "newest", transcriptContract: "scope-receipts-v1" } as const;
 const items = [
-  { guid: "parent", ts: 1, from_me: false, text: "parent", origin: "mairon", turn: { id: null, answers: parent, state: "replied" } },
+  { guid: "parent", ts: 1, from_me: false, text: "parent", origin: "external", turn: { id: null, answers: parent, state: "replied" } },
   { guid: "child", ts: 2, from_me: true, text: "child", origin: "mairon", turn: { id: child, answers: null, state: "replied" } },
 ];
 const claims = [

@@ -70,10 +70,11 @@ public struct VerifiedSyncedReplyPage: Sendable {
         let seal: String
 
         func matches(_ row: ThreadItem?) -> Bool {
-            guard let row, row.origin == "mairon", !row.retracted, let turn = row.turn, turn.state != "uncertain" else { return false }
+            guard let row, !row.retracted, let turn = row.turn, turn.state != "uncertain" else { return false }
             switch identity.kind {
-            case .message: return row.fromMe && turn.id == identity.logical && turn.answers == nil
-            case .reply: return !row.fromMe && turn.state == "replied" && turn.id == nil && turn.answers == identity.logical
+            case .message: return row.origin == "mairon" && row.fromMe && turn.id == identity.logical && turn.answers == nil
+            // The authenticated relay emits answer overlays on canonical external rows.
+            case .reply: return row.origin == "external" && !row.fromMe && turn.state == "replied" && turn.id == nil && turn.answers == identity.logical
             }
         }
     }
@@ -158,6 +159,13 @@ public struct VerifiedSyncedReplyPage: Sendable {
     }
 }
 
+public struct SyncedTimelineRead: Sendable, Equatable {
+    fileprivate let scope: SyncedReplyScope
+    fileprivate let pairing: String
+    fileprivate let generation: UUID
+    fileprivate let kind: ThreadPageKind
+}
+
 /// UI-owned, volatile fence across independent timeline and receipt reads.
 public struct SyncedReplySession: Sendable {
     private var scope: SyncedReplyScope?
@@ -182,9 +190,26 @@ public struct SyncedReplySession: Sendable {
         accepted = nil
     }
 
-    public mutating func acceptTimeline(_ page: ThreadPage, kind: ThreadPageKind) {
-        guard !page.stale, !page.reset, scope?.epoch == page.epoch else { invalidateTimeline(); return }
-        if kind != .before { liveEpoch = page.epoch }
+    public var requiresNewestTimeline: Bool { scope != nil && pairing != nil && liveEpoch == nil }
+
+    public func captureTimeline(_ kind: ThreadPageKind) -> SyncedTimelineRead? {
+        guard let scope, scope.isValid, let pairing else { return nil }
+        return SyncedTimelineRead(scope: scope, pairing: pairing, generation: generation, kind: kind)
+    }
+
+    public func isCurrent(_ read: SyncedTimelineRead) -> Bool {
+        read.scope == scope && read.pairing == pairing && read.generation == generation
+    }
+
+    public mutating func acceptTimeline(_ page: ThreadPage, requested read: SyncedTimelineRead) {
+        guard isCurrent(read) else { return }
+        guard !page.stale, !page.reset, read.scope.epoch == page.epoch else { invalidateTimeline(); return }
+        // After, before, and anchor requests can never re-arm a denied generation.
+        if read.kind == .newest { liveEpoch = page.epoch }
+    }
+
+    public mutating func rejectTimeline(requested read: SyncedTimelineRead) {
+        if isCurrent(read) { invalidateTimeline() }
     }
 
     public mutating func requestNewest() -> SyncedReplyRequest? {
@@ -200,8 +225,9 @@ public struct SyncedReplySession: Sendable {
         newest = nil
     }
 
-    public func projection(rows: [ThreadItem], withdrawn: Set<String> = []) -> SyncedReplyProjection {
-        guard let accepted, accepted.request.generation == generation,
+    public func projection(rows: [ThreadItem], withdrawn: Set<String> = [],
+                           currentScope: SyncedReplyScope?, currentPairing: String?) -> SyncedReplyProjection {
+        guard currentScope == scope, currentPairing == pairing, let accepted, accepted.request.generation == generation,
               accepted.request.scope == scope, accepted.request.pairing == pairing,
               accepted.request.scope.epoch == liveEpoch else { return SyncedReplyProjection(topLevel: rows) }
         return accepted.project(rows, withdrawn: withdrawn)

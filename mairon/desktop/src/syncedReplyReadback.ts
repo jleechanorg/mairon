@@ -97,10 +97,12 @@ function snapshot(raw: unknown, scope: Scope) {
 
 function rowMatches(row: ThreadItem | undefined, b: Binding): boolean {
   const turn = row?.turn;
-  if (!row || row.origin !== "mairon" || row.retracted || !turn || turn.state === "uncertain") return false;
+  if (!row || row.retracted || !turn || turn.state === "uncertain") return false;
+  // The relay labels canonical answer rows external; only a matched in-direction
+  // receipt plus exact replied metadata can authorize that row, never its text.
   return b.kind === "message_id"
-    ? row.from_me && turn.id === b.turnId && !turn.answers
-    : !row.from_me && turn.state === "replied" && turn.id === null && turn.answers === b.turnId;
+    ? row.origin === "mairon" && row.from_me && turn.id === b.turnId && !turn.answers
+    : row.origin === "external" && !row.from_me && turn.state === "replied" && turn.id === null && turn.answers === b.turnId;
 }
 
 type LocalBinding = Binding & Readonly<{ scope: Scope; request: string }>;

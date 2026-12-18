@@ -51,8 +51,66 @@ final class SyncedRepliesTests: XCTestCase {
     private func session(_ lane: ChatLane) -> SyncedReplySession {
         var session = SyncedReplySession()
         session.bind(scope: lane.verifiedReplyScope, pairing: "fixture-pairing")
-        session.acceptTimeline(ThreadPage(items: rows, epoch: epoch), kind: .newest)
+        acceptTimeline(&session, ThreadPage(items: rows, epoch: epoch), .newest)
         return session
+    }
+
+    private func acceptTimeline(_ state: inout SyncedReplySession, _ page: ThreadPage, _ kind: ThreadPageKind) {
+        if let request = state.captureTimeline(kind) { state.acceptTimeline(page, requested: request) }
+    }
+
+    private func project(_ state: SyncedReplySession, withdrawal: Set<String> = []) -> SyncedReplyProjection {
+        state.projection(rows: rows, withdrawn: withdrawal, currentScope: try? lane().verifiedReplyScope,
+                         currentPairing: "fixture-pairing")
+    }
+
+    func testIncomingRelayAnswerUsesExactReceiptNotGenericExternalText() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let bytes = try Data(contentsOf: root.appendingPathComponent("fixtures/synced-reply-incoming.json"))
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        func data(_ key: String) throws -> Data { try JSONSerialization.data(withJSONObject: XCTUnwrap(fixture[key])) }
+        let lane = try XCTUnwrap(InstinctChatClient.decodeLanes(data("lanes")).first { $0.id == "instinct" })
+        let legacy = try InstinctChatClient.decodeThread(data("legacy"))
+        var state = SyncedReplySession()
+        state.bind(scope: lane.verifiedReplyScope, pairing: "fixture-pairing")
+        acceptTimeline(&state, legacy, .newest)
+        let pending = try XCTUnwrap(state.requestNewest())
+        state.accept(try receipt(data("verified"), pending), requested: pending)
+        let result = state.projection(rows: legacy.items, currentScope: lane.verifiedReplyScope, currentPairing: "fixture-pairing")
+        XCTAssertTrue(result.canOpenDraft(for: "fixture-answer-b"))
+        XCTAssertFalse(result.canOpenDraft(for: "fixture-generic-incoming"))
+        XCTAssertTrue(result.descendants(of: "fixture-answer-a").isEmpty)
+        XCTAssertEqual(result.descendants(of: "fixture-answer-b").map(\.row.guid), ["fixture-child"])
+        let noProof = try XCTUnwrap(state.requestNewest())
+        state.accept(try receipt(data("legacy"), noProof), requested: noProof)
+        let denied = state.projection(rows: legacy.items, currentScope: lane.verifiedReplyScope, currentPairing: "fixture-pairing")
+        XCTAssertFalse(denied.canOpenDraft(for: "fixture-answer-b"))
+        XCTAssertEqual(denied.topLevel, legacy.items)
+    }
+
+    func testAfterPageCannotRearmDeniedOrRotatedTimeline() throws {
+        let live = try lane()
+        var state = session(live)
+        let page = ThreadPage(items: rows, epoch: epoch)
+        for fault in [ThreadPage(items: [], stale: true, epoch: epoch), ThreadPage(items: [], reset: true, epoch: epoch)] {
+            let delayedBeforeFault = try XCTUnwrap(state.captureTimeline(.newest))
+            acceptTimeline(&state, fault, .after)
+            acceptTimeline(&state, page, .after)
+            state.acceptTimeline(page, requested: delayedBeforeFault)
+            XCTAssertTrue(state.requiresNewestTimeline)
+            XCTAssertNil(state.requestNewest())
+            acceptTimeline(&state, page, .newest)
+            XCTAssertNotNil(state.requestNewest())
+        }
+        let delayedBeforeRotation = try XCTUnwrap(state.captureTimeline(.newest))
+        state.bind(scope: try lane(pair: seal("0")).verifiedReplyScope, pairing: "different-pairing")
+        acceptTimeline(&state, page, .after)
+        state.acceptTimeline(page, requested: delayedBeforeRotation)
+        XCTAssertNil(state.requestNewest())
+        acceptTimeline(&state, page, .newest)
+        XCTAssertNotNil(state.requestNewest())
+        state.rejectTimeline(requested: delayedBeforeRotation)
+        XCTAssertFalse(state.requiresNewestTimeline)
     }
 
     func testScopeAdvertisedOnlyOnValidLiveLaneAndNeverCached() throws {
@@ -78,31 +136,33 @@ final class SyncedRepliesTests: XCTestCase {
         var state = session(try lane())
         let request = try XCTUnwrap(state.requestNewest())
         state.accept(try receipt(wire(), request), requested: request)
-        let projection = state.projection(rows: rows)
+        let projection = project(state)
         XCTAssertEqual(projection.topLevel.map(\.guid), ["fixture-a", "fixture-b"])
         XCTAssertTrue(projection.canOpenDraft(for: "fixture-b"))
+        XCTAssertFalse(state.projection(rows: rows, currentScope: try lane(pair: seal("0")).verifiedReplyScope,
+                                        currentPairing: "fixture-pairing").canOpenDraft(for: "fixture-b"))
         XCTAssertTrue(projection.descendants(of: "fixture-a").isEmpty)
         XCTAssertEqual(projection.descendants(of: "fixture-b").map(\.row.guid), ["fixture-c", "fixture-d"])
         XCTAssertEqual(projection.descendants(of: "fixture-b").map(\.depth), [1, 2])
-        XCTAssertFalse(state.projection(rows: rows, withdrawn: ["fixture-b"]).canOpenDraft(for: "fixture-b"))
+        XCTAssertFalse(project(state, withdrawal: ["fixture-b"]).canOpenDraft(for: "fixture-b"))
     }
 
     func testNoProofAmbiguousProofCycleAndWrongBindingFailClosed() throws {
         var state = session(try lane())
         var pending = try XCTUnwrap(state.requestNewest())
         state.accept(try receipt(wire(duplicate: true), pending), requested: pending)
-        XCTAssertFalse(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
-        XCTAssertTrue(state.projection(rows: rows).descendants(of: "fixture-b").isEmpty)
+        XCTAssertFalse(project(state).canOpenDraft(for: "fixture-b"))
+        XCTAssertTrue(project(state).descendants(of: "fixture-b").isEmpty)
         pending = try XCTUnwrap(state.requestNewest())
         state.accept(try receipt(wire(cycle: true), pending), requested: pending)
-        XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+        XCTAssertEqual(project(state).topLevel, rows)
         for patch: [String: Any] in [["transcript_proof": NSNull()], ["stale": NSNull()], ["reset": true],
                                     ["transcript_proof": ["contract": "scope-receipts-v1", "scope": ["binding": seal("9"), "destination": "instinct", "epoch": epoch], "same_row_receipts": []]]] {
             pending = try XCTUnwrap(state.requestNewest())
             let proof = try receipt(wire(overrides: patch), pending)
             XCTAssertNil(proof)
             state.accept(proof, requested: pending)
-            XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+            XCTAssertEqual(project(state).topLevel, rows)
         }
     }
 
@@ -112,27 +172,27 @@ final class SyncedRepliesTests: XCTestCase {
         let first = try XCTUnwrap(state.requestNewest())
         state.accept(try receipt(wire(), first), requested: first)
         state.bind(scope: try lane().verifiedReplyScope, pairing: "fixture-pairing")
-        XCTAssertTrue(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+        XCTAssertTrue(project(state).canOpenDraft(for: "fixture-b"))
         for (stale, reset) in [(true, false), (false, true)] {
             let old = try XCTUnwrap(state.requestNewest())
-            state.acceptTimeline(ThreadPage(items: [], stale: stale, reset: reset, epoch: epoch), kind: .after)
+            acceptTimeline(&state, ThreadPage(items: [], stale: stale, reset: reset, epoch: epoch), .after)
             XCTAssertNil(state.requestNewest())
             state.accept(try receipt(wire(), old), requested: old)
-            XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
-            state.acceptTimeline(ThreadPage(items: rows, epoch: epoch), kind: .newest)
-            XCTAssertFalse(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+            XCTAssertEqual(project(state).topLevel, rows)
+            acceptTimeline(&state, ThreadPage(items: rows, epoch: epoch), .newest)
+            XCTAssertFalse(project(state).canOpenDraft(for: "fixture-b"))
             let next = try XCTUnwrap(state.requestNewest())
             state.accept(try receipt(wire(), old), requested: next)
-            XCTAssertFalse(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+            XCTAssertFalse(project(state).canOpenDraft(for: "fixture-b"))
             let fresh = try XCTUnwrap(state.requestNewest())
             state.accept(try receipt(wire(), fresh), requested: fresh)
-            XCTAssertTrue(state.projection(rows: rows).canOpenDraft(for: "fixture-b"))
+            XCTAssertTrue(project(state).canOpenDraft(for: "fixture-b"))
         }
         let ending = try XCTUnwrap(state.requestNewest())
         state.bind(scope: try lane(pair: seal("0")).verifiedReplyScope, pairing: "fixture-pairing")
         state.accept(try receipt(wire(), ending), requested: ending)
         XCTAssertNil(state.requestNewest())
-        XCTAssertEqual(state.projection(rows: rows).topLevel, rows)
+        XCTAssertEqual(project(state).topLevel, rows)
     }
 }
 

@@ -1,0 +1,409 @@
+{
+  "legacy": {
+    "items": [
+      {
+        "guid": "fixture-parent-a",
+        "ts": 1765000001000,
+        "from_me": true,
+        "text": "Synthetic duplicated parent",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "mairon",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "state": "replied",
+          "answers": null
+        }
+      },
+      {
+        "guid": "fixture-answer-a",
+        "ts": 1765000002000,
+        "from_me": false,
+        "text": "Synthetic duplicated answer",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "external",
+        "turn": {
+          "id": null,
+          "state": "replied",
+          "answers": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "guid": "fixture-parent-b",
+        "ts": 1765000003000,
+        "from_me": true,
+        "text": "Synthetic duplicated parent",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "mairon",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "state": "replied",
+          "answers": null
+        }
+      },
+      {
+        "guid": "fixture-answer-b",
+        "ts": 1765000004000,
+        "from_me": false,
+        "text": "Synthetic duplicated answer",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "external",
+        "turn": {
+          "id": null,
+          "state": "replied",
+          "answers": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      {
+        "guid": "fixture-child",
+        "ts": 1765000005000,
+        "from_me": true,
+        "text": "Synthetic linked child after refresh",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "mairon",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "state": "pending",
+          "answers": null
+        }
+      },
+      {
+        "guid": "fixture-generic-incoming",
+        "ts": 1765000006000,
+        "from_me": false,
+        "text": "Synthetic duplicated answer",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "external",
+        "turn": null
+      }
+    ],
+    "next_after": "v3:6:e3b0c44298fc1c14",
+    "prev_before": null,
+    "has_earlier": false,
+    "has_more": false,
+    "stale": false,
+    "reset": false,
+    "epoch": "055258571f6155fd3e96e244def94390b7a6774c9df51f9822d6b2abfd8aeaf2",
+    "server_time": 1797622717887,
+    "app_reply_links": {
+      "revision": "483c03d52919836663a70b1ada4a0e29526c5961a5177c6f0ff261f045151d51",
+      "edges": [
+        {
+          "child_id": "00000000-0000-4000-8000-000000000003",
+          "parent_id": "00000000-0000-4000-8000-000000000002",
+          "parent_kind": "reply_id"
+        }
+      ]
+    }
+  },
+  "verified": {
+    "items": [
+      {
+        "guid": "fixture-parent-a",
+        "ts": 1765000001000,
+        "from_me": true,
+        "text": "Synthetic duplicated parent",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "mairon",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "state": "replied",
+          "answers": null
+        }
+      },
+      {
+        "guid": "fixture-answer-a",
+        "ts": 1765000002000,
+        "from_me": false,
+        "text": "Synthetic duplicated answer",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "external",
+        "turn": {
+          "id": null,
+          "state": "replied",
+          "answers": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "guid": "fixture-parent-b",
+        "ts": 1765000003000,
+        "from_me": true,
+        "text": "Synthetic duplicated parent",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "mairon",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000002",
+          "state": "replied",
+          "answers": null
+        }
+      },
+      {
+        "guid": "fixture-answer-b",
+        "ts": 1765000004000,
+        "from_me": false,
+        "text": "Synthetic duplicated answer",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "external",
+        "turn": {
+          "id": null,
+          "state": "replied",
+          "answers": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      {
+        "guid": "fixture-child",
+        "ts": 1765000005000,
+        "from_me": true,
+        "text": "Synthetic linked child after refresh",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "mairon",
+        "turn": {
+          "id": "00000000-0000-4000-8000-000000000003",
+          "state": "pending",
+          "answers": null
+        }
+      },
+      {
+        "guid": "fixture-generic-incoming",
+        "ts": 1765000006000,
+        "from_me": false,
+        "text": "Synthetic duplicated answer",
+        "reply_to": null,
+        "reactions": [],
+        "attachments": [],
+        "edited": false,
+        "retracted": false,
+        "origin": "external",
+        "turn": null
+      }
+    ],
+    "next_after": "v3:6:e3b0c44298fc1c14",
+    "prev_before": null,
+    "has_earlier": false,
+    "has_more": false,
+    "stale": false,
+    "reset": false,
+    "epoch": "055258571f6155fd3e96e244def94390b7a6774c9df51f9822d6b2abfd8aeaf2",
+    "server_time": 1797622717894,
+    "transcript_proof": {
+      "contract": "scope-receipts-v1",
+      "scope": {
+        "binding": "a3d842b576a4ace8457b079be11a03e22067394eb870366fc2ef891bb8f0a445",
+        "destination": "instinct",
+        "epoch": "055258571f6155fd3e96e244def94390b7a6774c9df51f9822d6b2abfd8aeaf2"
+      },
+      "native_rows": [
+        {
+          "guid": "fixture-parent-a",
+          "position_ms": 1765000001000,
+          "direction": "out",
+          "native_text": "MAIRON 00000000-0000-4000-8000-000000000001\nAnswer as Instinct. Reply with exactly one first line.\n\nSynthetic duplicated parent",
+          "native_attachments": [],
+          "native_reply_guid": null,
+          "reactions": [],
+          "edited": false,
+          "truncated": false,
+          "retracted": false
+        },
+        {
+          "guid": "fixture-answer-a",
+          "position_ms": 1765000002000,
+          "direction": "in",
+          "native_text": "MAIRON 00000000-0000-4000-8000-000000000001 | Synthetic duplicated answer",
+          "native_attachments": [],
+          "native_reply_guid": null,
+          "reactions": [],
+          "edited": false,
+          "truncated": false,
+          "retracted": false
+        },
+        {
+          "guid": "fixture-parent-b",
+          "position_ms": 1765000003000,
+          "direction": "out",
+          "native_text": "MAIRON 00000000-0000-4000-8000-000000000002\nAnswer as Instinct. Reply with exactly one first line.\n\nSynthetic duplicated parent",
+          "native_attachments": [],
+          "native_reply_guid": null,
+          "reactions": [],
+          "edited": false,
+          "truncated": false,
+          "retracted": false
+        },
+        {
+          "guid": "fixture-answer-b",
+          "position_ms": 1765000004000,
+          "direction": "in",
+          "native_text": "MAIRON 00000000-0000-4000-8000-000000000002 | Synthetic duplicated answer",
+          "native_attachments": [],
+          "native_reply_guid": null,
+          "reactions": [],
+          "edited": false,
+          "truncated": false,
+          "retracted": false
+        },
+        {
+          "guid": "fixture-child",
+          "position_ms": 1765000005000,
+          "direction": "out",
+          "native_text": "MAIRON 00000000-0000-4000-8000-000000000003\nAnswer as Instinct. Reply with exactly one first line.\n\nSynthetic linked child after refresh",
+          "native_attachments": [],
+          "native_reply_guid": null,
+          "reactions": [],
+          "edited": false,
+          "truncated": false,
+          "retracted": false
+        },
+        {
+          "guid": "fixture-generic-incoming",
+          "position_ms": 1765000006000,
+          "direction": "in",
+          "native_text": "Synthetic duplicated answer",
+          "native_attachments": [],
+          "native_reply_guid": null,
+          "reactions": [],
+          "edited": false,
+          "truncated": false,
+          "retracted": false
+        }
+      ],
+      "ledger_overlays": [
+        {
+          "logical_id": "00000000-0000-4000-8000-000000000001",
+          "canonical_guid": "fixture-parent-a",
+          "body": "Synthetic duplicated parent",
+          "receipt": "5b97d41e454cec8c54edb94a067f27ffe7266303a9e513a90188916edfa864b3"
+        },
+        {
+          "logical_id": "00000000-0000-4000-8000-000000000002",
+          "canonical_guid": "fixture-parent-b",
+          "body": "Synthetic duplicated parent",
+          "receipt": "f37f55cb8b8f22123ae706161e9fdb102c764079ad1268eaf0940ec4acf9d2c0"
+        },
+        {
+          "logical_id": "00000000-0000-4000-8000-000000000003",
+          "canonical_guid": "fixture-child",
+          "body": "Synthetic linked child after refresh",
+          "receipt": "da786dfc10ef9dfb116fd16016980e85a1f56318a932b09e406fc3ec6c07b91f"
+        }
+      ],
+      "same_row_receipts": [
+        {
+          "direction": "in",
+          "logical_id": "00000000-0000-4000-8000-000000000001",
+          "canonical_guid": "fixture-answer-a",
+          "receipt": "075ba84d3f799c1b1d6c1fda1b501f6be007a0a6dfa0921817862304a55d86b9"
+        },
+        {
+          "direction": "in",
+          "logical_id": "00000000-0000-4000-8000-000000000002",
+          "canonical_guid": "fixture-answer-b",
+          "receipt": "ecb3c149ad074eb0d0fc6c4afd31e95d750d432dd11020a93969f63353d8c91b"
+        },
+        {
+          "direction": "out",
+          "logical_id": "00000000-0000-4000-8000-000000000001",
+          "canonical_guid": "fixture-parent-a",
+          "receipt": "5b97d41e454cec8c54edb94a067f27ffe7266303a9e513a90188916edfa864b3"
+        },
+        {
+          "direction": "out",
+          "logical_id": "00000000-0000-4000-8000-000000000002",
+          "canonical_guid": "fixture-parent-b",
+          "receipt": "f37f55cb8b8f22123ae706161e9fdb102c764079ad1268eaf0940ec4acf9d2c0"
+        },
+        {
+          "direction": "out",
+          "logical_id": "00000000-0000-4000-8000-000000000003",
+          "canonical_guid": "fixture-child",
+          "receipt": "da786dfc10ef9dfb116fd16016980e85a1f56318a932b09e406fc3ec6c07b91f"
+        }
+      ],
+      "placeholders": []
+    },
+    "app_reply_links": {
+      "revision": "483c03d52919836663a70b1ada4a0e29526c5961a5177c6f0ff261f045151d51",
+      "edges": [
+        {
+          "child_id": "00000000-0000-4000-8000-000000000003",
+          "parent_id": "00000000-0000-4000-8000-000000000002",
+          "parent_kind": "reply_id"
+        }
+      ]
+    }
+  },
+  "lanes": {
+    "lanes": [
+      {
+        "id": "instinct",
+        "name": "Instinct",
+        "kind": "imessage",
+        "online": true,
+        "busy": false,
+        "revision": "483c03d52919836663a70b1ada4a0e29526c5961a5177c6f0ff261f045151d51",
+        "transcript_scope": {
+          "contract": "scope-receipts-v1",
+          "lane": "instinct",
+          "account": "0f89b58e42582dfc95d7086526611bb4b76faded10e653c65ffc6d4bcf7e0a83",
+          "conversation": "96055b636df8714c65d519dd8cd5a60c80d21ea0a7ec7c69e7fa757f91ce6312",
+          "pairingGeneration": "72183757b74f5790ee648abffa371d8630a29067de301846f2f0b017353edd65",
+          "provenanceBinding": "a3d842b576a4ace8457b079be11a03e22067394eb870366fc2ef891bb8f0a445",
+          "epoch": "055258571f6155fd3e96e244def94390b7a6774c9df51f9822d6b2abfd8aeaf2",
+          "revision": "483c03d52919836663a70b1ada4a0e29526c5961a5177c6f0ff261f045151d51"
+        },
+        "attachments": true,
+        "multiple_attachments": false,
+        "max_attachments": 1,
+        "attachment_kinds": [
+          "image",
+          "video",
+          "file"
+        ],
+        "threaded_replies": true,
+        "app_history": true
+      }
+    ]
+  }
+}

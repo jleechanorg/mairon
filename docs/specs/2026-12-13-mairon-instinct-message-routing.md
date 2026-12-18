@@ -21,9 +21,9 @@ request, give replies a correlation ID, and explain the public reply format with
   marker.
 - The first line is `MAIRON <id>` and the reply marker is
   `MAIRON <id> | <your reply>`.
-- The header contains the `MAIRON <id>` line, a link to the public Mairon
-  message-format reference, and the single reply-format line. It carries no
-  deployment-specific grants, host diagnostics, or private coordination links.
+- The header contains only the `MAIRON <id>` line and the single reply-format
+  line. The reply instruction works on its own without a repository link.
+  The header carries no deployment grants, host diagnostics, or coordination links.
 - IDs containing a line break, control character, or `|` are rejected.
 - Existing recipient validation and URL encoding remain covered by the Swift
   tests.
@@ -60,6 +60,6 @@ URL-building unit tests.
 
 The general-message UUID is generated when the URL is built and is not stored
 as durable conversation state. Job handoffs use their saved work ID. The
-public header is shared in shape by the Swift draft builder and the Python
-relay. The parity test checks their correlation marker and public reference.
+header is shared by the Swift draft builder and the Python relay. The parity
+test checks both lines and the separator before the operator message.
 The draft does not prove delivery, peer reachability, or a reply.

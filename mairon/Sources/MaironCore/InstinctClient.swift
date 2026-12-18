@@ -197,7 +197,6 @@ public enum InstinctMessageHandoff {
         // Same text as SYSTEM_HEADER in scripts/mairon_routing.py.
         let body = """
         MAIRON \(id)
-        Mairon message format: https://github.com/jleechanorg/mairon/blob/main/mairon/SOUL.md
         Reply with exactly one first line: MAIRON \(id) | <your reply>
 
         \(message)

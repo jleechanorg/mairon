@@ -266,12 +266,11 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.post_at(url, request)[1]["state"], "replied")
         self.assertEqual(len(self.runner.sent), 1)
         sent = self.runner.sent[0].splitlines()
-        self.assertEqual(sent[:3], [
+        self.assertEqual(sent, [
             f"MAIRON {MESSAGE_ID}",
-            "Mairon message format: https://github.com/jleechanorg/mairon/blob/main/mairon/SOUL.md",
             f"Reply with exactly one first line: MAIRON {MESSAGE_ID} | <your reply>",
+            "", "Synthetic",
         ])
-        self.assertEqual(sent[-1], "Synthetic")
 
     def test_status_read_does_not_block_a_different_send(self):
         started, release = threading.Event(), threading.Event()

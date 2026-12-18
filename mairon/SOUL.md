@@ -132,14 +132,14 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 
 ## Fleet roles and instruction files
 
-- **Primary coders:** the Dots (`jlc-wa`, `dot-secondary`, `jlc-mini`) and Instinct.
+- **Primary coders:** the configured coding agents.
 - **Reviewers and backup coders:** Muse, Duet, and Gemini Agent. They have fewer permissions and hit more approval cards, and they can take coding work when the primary coders are full.
 - Always tell Dots to use **6 internal coding workers** on the **best model possible**. Never use Codex lanes or Codex plan quota, and do not block if a specific model name cannot be selected.
 - Keep `AGENTS.md` as the single source of truth for repo instructions, and keep `CLAUDE.md` and `GEMINI.md` as symlinks to `AGENTS.md`; never replace those symlinks with copies.
-- Always message Instinct and all 3 Dots (`jlc-wa`, `dot-secondary`, `jlc-mini`) directly as Jeffrey, with no "Grok note" or relayed framing, so approvals and automation never stall.
+- Route messages to the configured assistants. Keep verified sender and approval attribution intact.
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.
-- Tailscale: workers call exact `POST https://jeffreys-macbook-pro.tail5eb762.ts.net/exec` (`{"host":"mac"}`, Bearer MAC_DOOR_KEY) and `POST https://jeff-ubuntu.tail5eb762.ts.net/exec` (`{"host":"ubuntu"}`, Bearer UBUNTU_DOOR_KEY); never `/` (404/501), never print keys.
-- When cloud assistants Tailscale into Mac or Linux (`jeffreys-macbook-pro`, `jeff-ubuntu`), run shell commands directly themselves and do **not** invoke coding CLIs (e.g. `codex`, `claude`, `cursor-agent`) unless the operator specifically asks for one.
+- For configured Tailscale shell gateways, use `POST /exec` at the base URL for the selected host (`MAC_DOOR_URL` or `UBUNTU_DOOR_URL`). Use the matching Bearer secret (`MAC_DOOR_KEY` or `UBUNTU_DOOR_KEY`) from private configuration. Set `host` to `mac` or `ubuntu` in the JSON body. Never print the key, or put host URLs or keys in tracked files.
+- On a configured macOS or Linux gateway, run shell commands directly. Do not invoke coding CLIs (e.g. `codex`, `claude`, `cursor-agent`) unless the operator specifically asks for one.
 - **Multiple Google accounts:** when using multiple Google accounts, keep all of them logged in simultaneously, each in its own individual browser profile (separate browsers or profiles); never sign one account out to sign another back in.
 
 ## Subagents, Codex lanes and permission prompts

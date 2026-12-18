@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from scripts.mairon_chat import DotLane, Store, create_handler, serve
+from scripts.mairon_chat import DotLane, Imessage, Store, create_handler, serve
 from scripts.mairon_relay_supervision import (
     RelayAlreadyOwned, messages_readiness, own_relay, read_relay_private,
 )
@@ -184,6 +184,32 @@ class RelaySupervisionTests(unittest.TestCase):
                 server.shutdown()
                 worker.join(timeout=3)
         self.assertEqual(calls, ["history", "history"])
+
+    def test_attachment_edge_still_counts_toward_guid_ambiguity(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE chat (chat_identifier);
+                CREATE TABLE handle (id);
+                CREATE TABLE chat_message_join (chat_id, message_id);
+                CREATE TABLE message (text, attributedBody, handle_id, is_from_me, service,
+                    thread_originator_guid, date_retracted, associated_message_type, date, cache_has_attachments);
+            """)
+            db.execute("INSERT INTO chat VALUES (?)", (PEER,))
+            db.execute("INSERT INTO handle VALUES (?)", (PEER,))
+            db.execute("INSERT INTO message VALUES ('plain', NULL, 1, 0, 'iMessage', 'dispatch', 0, 0, 1, 0)")
+            db.execute("INSERT INTO chat_message_join VALUES (1, 1)")
+            db.commit()
+            imsg = Imessage(PEER)
+            match = {"dispatch": "turn"}
+            self.assertEqual(imsg.indexed_thread_replies(self.db, match, exclude_attachments=True),
+                             {"turn": {"reply": "plain", "media": []}})
+            db.execute("INSERT INTO message VALUES ('with file', NULL, 1, 0, 'iMessage', 'dispatch', 0, 0, 2, 1)")
+            db.execute("INSERT INTO chat_message_join VALUES (1, 2)")
+            db.commit()
+            self.assertEqual(imsg.indexed_thread_replies(self.db, match, exclude_attachments=True), {})
+            db.execute("DELETE FROM message WHERE rowid = 1")
+            db.commit()
+            self.assertEqual(imsg.indexed_thread_replies(self.db, match, exclude_attachments=True), {})
 
     def test_private_configuration_cannot_be_group_readable_or_symlinked(self):
         file = self.state / "bearer"

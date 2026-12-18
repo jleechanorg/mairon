@@ -645,21 +645,22 @@ class Imessage:
         found = {}
         if not self.peer or not guid_map:
             return found
-        text_only = "AND m.cache_has_attachments = 0" if exclude_attachments else ""
+        # Count all eligible edges before checking their media. Filtering media
+        # in SQL would turn an ambiguous two-edge match into a false singleton.
+        attachment_column = "m.cache_has_attachments" if exclude_attachments else "0"
         try:
             with closing(
                 sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)
             ) as db:
                 for guid, identifier in guid_map.items():
                     rows = db.execute(
-                        f"""SELECT m.text, m.attributedBody FROM message m
+                        f"""SELECT m.text, m.attributedBody, {attachment_column} FROM message m
                            JOIN chat_message_join j ON j.message_id = m.rowid
                            JOIN chat c ON c.rowid = j.chat_id
                            JOIN handle h ON h.rowid = m.handle_id
                            WHERE c.chat_identifier = ? AND h.id = ?
                              AND m.is_from_me = 0 AND m.service = 'iMessage'
                              AND m.thread_originator_guid = ?
-                             {text_only}
                              AND COALESCE(m.date_retracted, 0) = 0
                              AND COALESCE(m.associated_message_type, 0) NOT BETWEEN 2000 AND 3999
                            ORDER BY m.date ASC, m.rowid ASC LIMIT 2""",
@@ -667,7 +668,9 @@ class Imessage:
                     ).fetchall()
                     if len(rows) != 1:
                         continue
-                    text, body = rows[0]
+                    text, body, has_attachments = rows[0]
+                    if exclude_attachments and has_attachments != 0:
+                        continue
                     text = text or decode_attributed_body(body)
                     if isinstance(text, str) and text.strip():
                         found[identifier] = reply_result(text.strip(), [])

@@ -1,0 +1,61 @@
+name: Standalone checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-and-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e2e1022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build and test desktop UI
+        working-directory: mairon/desktop
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+      - name: Test desktop proxy and integration tools
+        run: |
+          python -m unittest discover -s tests -p 'test_mairon_*.py'
+          python -m unittest mairon.desktop.test_server
+      - name: Test Rust runtime
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml
+
+  iphone-simulator:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test Swift package
+        run: |
+          xcodebuild -version
+          swift test --package-path mairon
+          bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Build and run offline launch and reply smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sim="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d.get("isAvailable") and d["name"] == "iPhone 17"))')"
+          xcodebuild test -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination "platform=iOS Simulator,id=$sim" -parallel-testing-enabled NO \
+            -only-testing:MaironUITests/ConversationUITests/testChatIsFirstAndSelectedOnLaunch \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionSendsFlatAndKeepsAssociationOnLane \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO

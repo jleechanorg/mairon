@@ -71,9 +71,10 @@ The singleton lock is a new owner-only inode separate from existing ledger and
 decision locks. The TCP listener is loopback-only. The Aqua LaunchAgent runs at
 GUI login and launchd enforces a 30-second minimum respawn interval after crashes.
 A Messages permission denial leaves the listener up and pauses the watcher. The
-watcher does not send, replay, reset a ledger or use the broad history fallback;
-it only reconciles through the existing indexed matching and outgoing-error
-paths when the read probe is healthy. Legacy row keys are projected in memory
+watcher does not send, replay or reset a ledger. With a healthy read probe,
+it checks bounded history for the exact configured peer and pending turn ID
+(including attachments), then uses the existing indexed and authoritative
+outgoing-error paths. Legacy row keys are projected in memory
 without a startup rewrite; normal admitted relay writes still use the existing
 atomic commit path.
 

@@ -127,6 +127,64 @@ class RelaySupervisionTests(unittest.TestCase):
         self.assertIn("instinct:f0a1640d-9c12-41ba-884c-2b3d591b0241", Store(self.state, migrate_on_read=False).read())
         self.assertEqual(ledger.read_bytes(), initial)
 
+    def test_healthy_restart_settles_exact_peer_pending_attachment_and_preserves_media(self):
+        ident = "f0a1640d-9c12-41ba-884c-2b3d591b0241"
+        key = "instinct:" + ident
+        pending = {"id": ident, "lane": "instinct", "text": "fixture prompt",
+                   "state": "pending", "timeline": {"dispatch": 10}, "media": [],
+                   "lane_config": {"kind": "imessage", "endpoint": None}}
+        (self.state / "chat-ledger.json").write_text(json.dumps({key: pending}))
+        attachment_root = self.state / "Attachments"
+        attachment_root.mkdir()
+        image = attachment_root / "fixture.png"
+        image.write_bytes(b"synthetic png")
+        calls = []
+
+        def messages_command(*argv):
+            calls.append(argv[0])
+            self.assertEqual(argv[:3], ("history", "--chat-id", "7"))
+            self.assertIn("--attachments", argv)
+            rows = [{"sender": "+12025550104", "is_from_me": False,
+                     "text": f"MAIRON {ident} | wrong peer"},
+                    {"sender": PEER, "is_from_me": False, "text": f"MAIRON {ident} | exact peer",
+                     "attachments": [{"id": "proof-photo", "path": str(image), "mime_type": "image/png"}]}]
+            return "\n".join(map(json.dumps, rows))
+
+        schedule = Mock()
+        schedule.wait.side_effect = [True, False]
+        schedule.next_delay.return_value = 5
+        for mocker in (patch("scripts.mairon_chat.Imessage.chat_id", return_value="7"),
+                       patch("scripts.mairon_chat.Imessage.command", side_effect=messages_command)):
+            mocker.start()
+            self.addCleanup(mocker.stop)
+        # Use the production subprocess.run identity, not the fixture branch that
+        # can mask a regression in indexed-only watcher behavior.
+        handler = create_handler(self.state, BEARER, PEER, supervised=True,
+                                 readiness_probe=lambda: "ready", database=self.db,
+                                 attachment_root=attachment_root, schedule=schedule)
+        handler.watch_replies()
+        settled = Store(self.state).read()[key]
+        self.assertEqual((settled["state"], settled.get("reply"), settled["timeline"]["dispatch"]),
+                         ("replied", "exact peer", 10))
+        self.assertEqual(settled["media"], [{"id": "proof-photo", "kind": "image", "label": None}])
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{server.server_port}/v1/chat",
+                    data=json.dumps({"op": "media", "lane": "instinct", "id": ident,
+                                     "attachment": "proof-photo"}).encode(),
+                    headers={"Authorization": "Bearer " + BEARER},
+                )
+                with urllib.request.urlopen(request, timeout=2) as response:
+                    self.assertEqual((response.headers["Content-Type"], response.read()),
+                                     ("image/png", b"synthetic png"))
+            finally:
+                server.shutdown()
+                worker.join(timeout=3)
+        self.assertEqual(calls, ["history", "history"])
+
     def test_private_configuration_cannot_be_group_readable_or_symlinked(self):
         file = self.state / "bearer"
         file.write_text(BEARER + "\n")

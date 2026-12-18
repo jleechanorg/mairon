@@ -637,7 +637,7 @@ class Imessage:
             return {}
         return found
 
-    def indexed_thread_replies(self, database, guid_map):
+    def indexed_thread_replies(self, database, guid_map, *, exclude_attachments=False):
         """Exact native reply edges only: inbound rows Messages marked as replies
         to one of our dispatched GUIDs via thread_originator_guid (the same raw
         equality the thread reader uses). Tapbacks, edits and retractions never
@@ -645,19 +645,21 @@ class Imessage:
         found = {}
         if not self.peer or not guid_map:
             return found
+        text_only = "AND m.cache_has_attachments = 0" if exclude_attachments else ""
         try:
             with closing(
                 sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)
             ) as db:
                 for guid, identifier in guid_map.items():
                     rows = db.execute(
-                        """SELECT m.text, m.attributedBody FROM message m
+                        f"""SELECT m.text, m.attributedBody FROM message m
                            JOIN chat_message_join j ON j.message_id = m.rowid
                            JOIN chat c ON c.rowid = j.chat_id
                            JOIN handle h ON h.rowid = m.handle_id
                            WHERE c.chat_identifier = ? AND h.id = ?
                              AND m.is_from_me = 0 AND m.service = 'iMessage'
                              AND m.thread_originator_guid = ?
+                             {text_only}
                              AND COALESCE(m.date_retracted, 0) = 0
                              AND COALESCE(m.associated_message_type, 0) NOT BETWEEN 2000 AND 3999
                            ORDER BY m.date ASC, m.rowid ASC LIMIT 2""",
@@ -874,7 +876,7 @@ def app_history_page(ledger, revision, cursor, secret):
     return 200, result
 
 
-def reconcile_replies(store, imsg, *, indexed_only=False, full=False, database=None):
+def reconcile_replies(store, imsg, *, indexed_only=False, full=False, database=None, keep_attachment_receipts=False):
     """Read only peer receipts. This path has no send or worker operation."""
     pending = {
         turn["id"]
@@ -904,7 +906,8 @@ def reconcile_replies(store, imsg, *, indexed_only=False, full=False, database=N
                 guid_map[guid] = turn["id"]
         if guid_map:
             edged = imsg.indexed_thread_replies(
-                database or Path.home() / "Library/Messages/chat.db", guid_map
+                database or Path.home() / "Library/Messages/chat.db", guid_map,
+                **({"exclude_attachments": True} if keep_attachment_receipts else {}),
             )
             for identifier, reply in edged.items():
                 matches.setdefault(identifier, reply)
@@ -1097,8 +1100,17 @@ def create_handler(
                 if supervised:
                     if probe_readiness() != "ready":
                         continue  # Access denial is not evidence that any send failed.
-                    # Do not broaden to imsg's fallback transcript on a login restart.
-                    matched = reconcile_replies(store, imsg, indexed_only=True, database=database)
+                    # The bounded history reader accepts only the configured
+                    # one-to-one peer plus an exact pending turn ID. Check it
+                    # first so an authoritative text-only index cannot settle a
+                    # turn before its matching attachment receipt is picked up.
+                    try:
+                        matched = reconcile_replies(store, imsg, full=True, database=database,
+                                                    keep_attachment_receipts=True)
+                    except (BridgeError, OSError):
+                        matched = 0
+                    matched += reconcile_replies(store, imsg, indexed_only=True, database=database,
+                                                 keep_attachment_receipts=True)
                     reconcile_failures(store, imsg, database=database)
                 else:
                     matched = poll_tick(store, imsg)

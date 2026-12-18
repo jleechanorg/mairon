@@ -60,7 +60,7 @@ report the limit.
 
 Hold just that blocked action while continuing independent work; keep one writer per task.
 
-For already-authorized Dot fleet work, follow [/assistant-nudge](../.claude/skills/assistant-nudge/SKILL.md) for
+For already-authorized Dot fleet work, follow [/assistant-nudge](https://github.com/jleechanorg/jleechan-skills/blob/main/.claude/skills/assistant-nudge/SKILL.md) for
 the one-time kickoff, live-ref SHA checks, targeted nudges, and naming stalls to the operator. This reference
 grants no authority to send messages, admit workers, or widen any existing limits.
 
@@ -96,7 +96,7 @@ audience limits above.
 Carry owner-directed tasks through design, implementation, proof, PR review, fixes, merge and deploy where
 authorized. Follow the repository's `AGENTS.md`, PR-size, review and deploy rules. Stage 5 means `FINAL_READY`
 (all applicable review, CI and closing receipts at the exact head), or the repository's verified equivalent. See
-[PR lifecycle](../.claude/skills/pr-lifecycle/SKILL.md). Drive there without routine questions; fix findings
+[PR lifecycle](https://github.com/jleechanorg/jleechan-skills/blob/main/.claude/skills/pr-lifecycle/SKILL.md). Drive there without routine questions; fix findings
 instead of handing them back.
 
 After Stage 5 and every exact-head gate, merge authorized `jleechanorg/ai_pet`, `jleechanorg/worldai_2d` and

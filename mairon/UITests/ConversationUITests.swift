@@ -838,6 +838,7 @@ final class ConversationUITests: XCTestCase {
     }
 
     func testReplyActionSendsFlatAndKeepsAssociationOnLane() {
+        continueAfterFailure = false
         let app = fixtureApp("populated", lanes: true, extraEnv: ["MAIRON_UI_FIXTURE_REPLY_THREAD": "1", "MAIRON_UI_FIXTURE_SEND": "accept"])
         openTab(app, "Chat")
         let reply = app.buttons["reply-incoming"].firstMatch
@@ -853,8 +854,21 @@ final class ConversationUITests: XCTestCase {
         waitForExpectations(timeout: 8)
         XCTAssertFalse(app.staticTexts["Sending…"].exists)
         snap("reply-sent-in-thread")
+        func waitForRecipient(_ name: String) {
+            let label = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", "lane-recipient", name)).firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 8), "The selected recipient must actually change")
+        }
         chooseLane(app, "Mac orchestrator")
+        waitForRecipient("Mac orchestrator")
+        XCTAssertTrue(app.descendants(matching: .any)["lane-empty-thread"].firstMatch.waitForExistence(timeout: 8),
+                      "The other recipient's conversation must be empty")
         XCTAssertFalse(app.staticTexts["answer in thread"].exists, "association stays on its lane")
+        snap("reply-isolated-from-other-lane")
+        chooseLane(app, "Instinct")
+        waitForRecipient("Instinct")
+        XCTAssertTrue(app.staticTexts["answer in thread"].waitForExistence(timeout: 8),
+                      "The reply must still belong to its original lane")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "lane-thread-child").count, 2)
     }
 
     func testOwnerReplyAssociationSurvivesLocalRelaunch() {

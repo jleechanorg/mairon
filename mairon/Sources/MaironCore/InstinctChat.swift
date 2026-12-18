@@ -228,6 +228,9 @@ public struct InstinctChatClient: Sendable {
     public var origin: String { endpoint.absoluteString }
     private static let service = "org.mairon.instinct.chat"
     private static let originKey = "instinctChatOrigin"
+    // Serialize local transfer consumption with the credential read used to
+    // construct a pairing-bound request. An old request can never read a new key.
+    private static let pairingTransaction = NSLock()
     private let pairingNonce: String?
 
     init(endpoint: URL, pairingNonce: String? = nil) {
@@ -237,6 +240,12 @@ public struct InstinctChatClient: Sendable {
 
     /// Nonsecret pairing state only. Refuse links while a new transfer awaits consumption.
     public var currentReplyPairing: String? {
+        Self.pairingTransaction.lock()
+        defer { Self.pairingTransaction.unlock() }
+        return replyPairingDuringTransaction
+    }
+
+    private var replyPairingDuringTransaction: String? {
         let defaults = UserDefaults.standard
         guard let nonce = pairingNonce, UUID(uuidString: nonce) != nil,
               defaults.string(forKey: "instinctChatPairingNonce") == nonce,
@@ -267,6 +276,8 @@ public struct InstinctChatClient: Sendable {
     static let latestThreadTimestamp = 4_102_444_800_000
 
     public static func paired() -> Self? {
+        pairingTransaction.lock()
+        defer { pairingTransaction.unlock() }
         let defaults = UserDefaults.standard
         let file = URL.cachesDirectory.appending(path: "mairon-chat.json")
         if FileManager.default.fileExists(atPath: file.path) {
@@ -285,8 +296,8 @@ public struct InstinctChatClient: Sendable {
         return Self(endpoint: url, pairingNonce: defaults.string(forKey: "instinctChatPairingNonce"))
     }
 
-    public func lanes() async throws -> [ChatLane] {
-        let data = try await fetch(lanesRequest())
+    public func lanes(expectedPairing: String? = nil) async throws -> [ChatLane] {
+        let data = try await fetch(lanesRequest(), expectedPairing: expectedPairing)
         return try Self.decodeLanes(data)
     }
 
@@ -301,12 +312,15 @@ public struct InstinctChatClient: Sendable {
         )
     }
 
-    public func send(id: UUID, text: String, lane: String = "instinct", attachments: [ChatUpload], revision: String? = nil, replyTo: ChatReplyTarget? = nil) async throws -> ChatTurn {
-        try await perform(id: id, text: text, lane: lane, uploads: attachments, revision: revision, replyTo: replyTo)
+    public func send(id: UUID, text: String, lane: String = "instinct", attachments: [ChatUpload], revision: String? = nil,
+                     replyTo: ChatReplyTarget? = nil, expectedPairing: String? = nil) async throws -> ChatTurn {
+        try await perform(id: id, text: text, lane: lane, uploads: attachments, revision: revision,
+                          replyTo: replyTo, expectedPairing: expectedPairing)
     }
 
-    public func status(id: UUID, lane: String = "instinct") async throws -> ChatTurn {
-        try await perform(id: id, text: nil, lane: lane)
+    public func status(id: UUID, lane: String = "instinct", revision: String? = nil,
+                       expectedPairing: String? = nil) async throws -> ChatTurn {
+        try await perform(id: id, text: nil, lane: lane, revision: revision, expectedPairing: expectedPairing)
     }
 
     /// One page of the whole Instinct conversation, including messages sent outside Mairon.
@@ -387,7 +401,7 @@ public struct InstinctChatClient: Sendable {
 
     private func savedResponse(_ fields: [String: Any], pairing: String) async throws -> (Data, HTTPURLResponse) {
         guard currentReplyPairing == pairing else { throw InstinctClientError.missingCredential }
-        let request = try authenticated(Self.jsonRequest(url: endpoint.appending(path: "v1/chat"), body: fields))
+        let request = try authenticated(Self.jsonRequest(url: endpoint.appending(path: "v1/chat"), body: fields), expectedPairing: pairing)
         guard currentReplyPairing == pairing else { throw InstinctClientError.missingCredential }
         let (data, response) = try await Self.session.data(for: request)
         guard currentReplyPairing == pairing, let http = response as? HTTPURLResponse, http.url == request.url,
@@ -395,14 +409,22 @@ public struct InstinctChatClient: Sendable {
         return (data, http)
     }
 
-    public func threadMedia(guid: String, attachment: ThreadItemAttachment) async throws -> Data {
+    public func threadMedia(guid: String, attachment: ThreadItemAttachment, expectedPairing: String? = nil) async throws -> Data {
         let request = try threadMediaRequest(guid: guid, attachment: attachment)
-        return try await fetchMedia(request, kind: attachment.kind)
+        return try await fetchMedia(request, kind: attachment.kind, expectedPairing: expectedPairing)
     }
 
-    public func media(lane: String, id: UUID, attachment: ChatMedia) async throws -> Data {
+    public func media(lane: String, id: UUID, attachment: ChatMedia, expectedPairing: String? = nil) async throws -> Data {
         let request = try mediaRequest(lane: lane, id: id, attachment: attachment)
-        return try await fetchMedia(request, kind: attachment.kind)
+        return try await fetchMedia(request, kind: attachment.kind, expectedPairing: expectedPairing)
+    }
+
+    /// Pairing consumption cannot interleave with scoped local persistence.
+    public func whilePairingIsCurrent<T>(_ pairing: String, _ action: () throws -> T) throws -> T {
+        Self.pairingTransaction.lock()
+        defer { Self.pairingTransaction.unlock() }
+        guard replyPairingDuringTransaction == pairing else { throw InstinctClientError.missingCredential }
+        return try action()
     }
 
     func request(id: UUID, text: String?, lane: String = "instinct", attachment: ChatUpload? = nil, revision: String? = nil, replyTo: ChatReplyTarget? = nil) throws -> URLRequest {
@@ -709,7 +731,8 @@ public struct InstinctChatClient: Sendable {
         lane: String,
         uploads: [ChatUpload] = [],
         revision: String? = nil,
-        replyTo: ChatReplyTarget? = nil
+        replyTo: ChatReplyTarget? = nil,
+        expectedPairing: String? = nil
     ) async throws -> ChatTurn {
         let req = try makeRequest(
             id: id,
@@ -719,7 +742,7 @@ public struct InstinctChatClient: Sendable {
             revision: revision,
             replyTo: replyTo
         )
-        let (data, response) = try await fetchResponse(req)
+        let (data, response) = try await fetchResponse(req, expectedPairing: expectedPairing)
         if text != nil {
             try Self.validateSendStatus(response.statusCode, data: data, id: id, lane: lane)
         } else {
@@ -728,22 +751,23 @@ public struct InstinctChatClient: Sendable {
         return try Self.decode(data, id: id, text: text, lane: lane)
     }
 
-    func fetch(_ input: URLRequest) async throws -> Data {
-        let (data, response) = try await fetchResponse(input)
+    func fetch(_ input: URLRequest, expectedPairing: String? = nil) async throws -> Data {
+        let (data, response) = try await fetchResponse(input, expectedPairing: expectedPairing)
         try Self.validateStatus(response.statusCode)
         return data
     }
 
-    private func fetchResponse(_ input: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let req = try authenticated(input)
+    private func fetchResponse(_ input: URLRequest, expectedPairing: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        let req = try authenticated(input, expectedPairing: expectedPairing)
         let (data, response) = try await Self.session.data(for: req)
+        if let expectedPairing, currentReplyPairing != expectedPairing { throw InstinctClientError.missingCredential }
         guard let http = response as? HTTPURLResponse, http.url == req.url
         else { throw InstinctClientError.invalidResponse }
         return (data, http)
     }
 
-    private func fetchMedia(_ input: URLRequest, kind: String) async throws -> Data {
-        let (data, http) = try await fetchResponse(input)
+    private func fetchMedia(_ input: URLRequest, kind: String, expectedPairing: String?) async throws -> Data {
+        let (data, http) = try await fetchResponse(input, expectedPairing: expectedPairing)
         try Self.validateStatus(http.statusCode)
         return try Self.validateMediaResponse(
             data,
@@ -753,9 +777,13 @@ public struct InstinctChatClient: Sendable {
         )
     }
 
-    private func authenticated(_ input: URLRequest) throws -> URLRequest {
+    private func authenticated(_ input: URLRequest, expectedPairing: String? = nil) throws -> URLRequest {
+        Self.pairingTransaction.lock()
+        defer { Self.pairingTransaction.unlock() }
+        if let expectedPairing, replyPairingDuringTransaction != expectedPairing { throw InstinctClientError.missingCredential }
         guard let token = try KeychainCredentialStore(endpoint: endpoint, service: Self.service).read()
         else { throw InstinctClientError.missingCredential }
+        if let expectedPairing, replyPairingDuringTransaction != expectedPairing { throw InstinctClientError.missingCredential }
         var request = input
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request

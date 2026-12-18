@@ -10,6 +10,7 @@ struct ThreadItemRow: View {
     var showQuote = true
     var onQuote: (String) -> Void = { _ in }
     var onVerifiedReply: (() -> Void)?
+    var mediaAccess: ThreadMedia.Access = .unavailable
 
     var body: some View {
         VStack(alignment: item.fromMe ? .trailing : .leading, spacing: 4) {
@@ -37,7 +38,8 @@ struct ThreadItemRow: View {
                 ThreadMedia(
                     lane: "instinct",
                     itemGUID: item.guid,
-                    attachments: item.attachments.map { ChatMedia(id: $0.id, kind: $0.kind) }
+                    attachments: item.attachments.map { ChatMedia(id: $0.id, kind: $0.kind) },
+                    access: mediaAccess
                 )
                 .frame(maxWidth: 260, alignment: item.fromMe ? .trailing : .leading)
             }

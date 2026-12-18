@@ -693,6 +693,335 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["lane-offline"].waitForExistence(timeout: 5))
     }
 
+    /// Runs only on a disposable simulator paired to the loopback TLS fixture. Uses the
+    /// real destination and thread clients; the fixture branch never seeds the app cache.
+    func testColdLaunchShowsDiskCacheBeforeDestinationDiscovery() throws {
+        continueAfterFailure = false
+        guard let directory = ProcessInfo.processInfo.environment["MAIRON_COLD_CACHE_RELAY_DIR"],
+              !directory.isEmpty else {
+            throw XCTSkip("Requires the isolated TLS cold-start relay and a disposable simulator")
+        }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        let files = FileManager.default
+        let app = XCUIApplication()
+        // Suppress unrelated work/review requests without turning on fixture lanes or threads.
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        defer { app.terminate() }
+
+        func write(_ name: String, _ text: String = "") throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(name), options: .atomic)
+        }
+        func exists(_ name: String) -> Bool { files.fileExists(atPath: root.appendingPathComponent(name).path) }
+        func begin(_ phase: String) throws -> TimeInterval {
+            try write("phase", phase)
+            let started = ProcessInfo.processInfo.systemUptime
+            app.launch()
+            openTab(app, "Chat")
+            let holdDeadline = ProcessInfo.processInfo.systemUptime + 10
+            while !exists("lanes-held-\(phase)"), ProcessInfo.processInfo.systemUptime < holdDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            XCTAssertTrue(exists("lanes-held-\(phase)"), "ordinary discovery did not reach fixture")
+            XCTAssertFalse(exists("release-\(phase)"), "discovery release was not ours")
+            XCTAssertFalse(exists("lanes-served-\(phase)"), "discovery returned prematurely")
+            XCTAssertFalse(exists("lanes-timeout-\(phase)"), "discovery is not still held")
+            return started
+        }
+        func assertHeld(_ phase: String) {
+            XCTAssertFalse(exists("release-\(phase)"))
+            XCTAssertFalse(exists("lanes-served-\(phase)"))
+            XCTAssertFalse(exists("lanes-timeout-\(phase)"))
+            XCTAssertFalse(exists("thread-while-held-\(phase)"))
+        }
+        func assertInViewport(_ row: XCUIElement, _ reason: String) {
+            XCTAssertTrue(row.isHittable, reason)
+            let frame = row.frame
+            let visible = frame.intersection(app.frame)
+            XCTAssertFalse(visible.isEmpty, reason)
+            XCTAssertGreaterThanOrEqual(visible.height, frame.height * 0.9, reason)
+        }
+        func assertReadOnly() {
+            let composer = app.descendants(matching: .any)["lane-composer"].firstMatch
+            let send = app.buttons["lane-send"]
+            XCTAssertTrue(composer.exists)
+            XCTAssertFalse(composer.isEnabled, "cold cache must not enable the composer")
+            XCTAssertTrue(send.exists)
+            XCTAssertFalse(send.isEnabled, "cold cache must not enable Send")
+        }
+        let old = app.staticTexts["Cold launch seed row"]
+        let appended = app.staticTexts["Same revision appended row"]
+        let changed = app.staticTexts["Changed revision fresh row"]
+
+        _ = try begin("seed")
+        XCTAssertFalse(old.exists, "fresh pairing control must have no cached row while held")
+        assertHeld("seed")
+        snap("cold-start-control-before-release")
+        try write("release-seed")
+        XCTAssertTrue(old.waitForExistence(timeout: 8), "live seed did not render and persist normally")
+        app.terminate()
+
+        let started = try begin("same")
+        XCTAssertTrue(old.waitForExistence(timeout: 3), "persisted row must render before discovery returns")
+        assertInViewport(old, "persisted row must be visible in the transcript viewport without scrolling")
+        let firstRowMs = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+        let timing = XCTAttachment(string: "launch-call-to-first-observed-row-ms=\(firstRowMs)")
+        timing.name = "cold-start-first-observed-row"
+        timing.lifetime = .keepAlways
+        add(timing)
+        XCTAssertFalse(appended.exists, "new upstream content cannot arrive from disk")
+        assertReadOnly()
+        assertHeld("same")
+        snap("cold-start-cached-before-release")
+        try write("release-same")
+        XCTAssertTrue(appended.waitForExistence(timeout: 8), "same revision did not reconcile")
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Cold launch seed row").count, 1)
+        XCTAssertTrue(exists("same-cursor-verified"), "same revision did not resume the persisted cursor")
+        snap("cold-start-same-revision-reconciled")
+        app.terminate()
+
+        _ = try begin("changed")
+        XCTAssertTrue(appended.waitForExistence(timeout: 3), "previous verified scope may still render while held")
+        assertInViewport(appended, "most recently cached row must remain in the transcript viewport while held")
+        XCTAssertFalse(changed.exists)
+        assertReadOnly()
+        assertHeld("changed")
+        try write("release-changed")
+        XCTAssertTrue(changed.waitForExistence(timeout: 8), "new revision's own thread did not render")
+        XCTAssertTrue(old.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(appended.exists, "old revision rows leaked into the verified new scope")
+        XCTAssertFalse(exists("unexpected-operation"), "fixture received a send or unexpected mutation")
+        snap("cold-start-changed-revision-isolated")
+    }
+
+    /// The test runner can replace the installed app container during setup.
+    /// Resolve the two real paths from the signed, launch-scoped fixture app.
+    private func fixtureContainerPaths(_ receipt: URL) throws -> [String] {
+        let paths = try JSONDecoder().decode([String].self, from: Data(contentsOf: receipt))
+        guard paths.count == 2, paths[0].contains("/Containers/Data/Application/"),
+              paths[0].hasSuffix("/Library/Caches"), paths[1].hasSuffix("/tmp"),
+              paths[1].dropLast(4) == paths[0].dropLast("/Library/Caches".count) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return paths
+    }
+
+    func testCachedMediaWaitsForDiscoveryAndRejectsOldPairingCompletion() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        guard let dir = env["MAIRON_COLD_CACHE_RELAY_DIR"] else {
+            throw XCTSkip("Requires the isolated TLS relay and its disposable app container")
+        }
+        let root = URL(fileURLWithPath: dir, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        app.launchEnvironment["MAIRON_UI_MUTABLE_FIXTURE"] = "media-paths"
+        app.launchEnvironment["MAIRON_COLD_CACHE_RELAY_DIR"] = dir
+        defer { app.terminate() }
+        func marker(_ name: String) -> URL { root.appendingPathComponent(name) }
+        func write(_ name: String, _ text: String = "") throws {
+            try Data(text.utf8).write(to: marker(name), options: .atomic)
+        }
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: marker(name).path) }
+        func wait(_ name: String) {
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while !exists(name), ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            XCTAssertTrue(exists(name), "Missing expected receipt: \(name)")
+        }
+        func paths() throws -> [String] {
+            try fixtureContainerPaths(marker("actual-test-container-paths"))
+        }
+        func stagedTemporaryMedia() throws -> Set<String> {
+            Set(try FileManager.default.contentsOfDirectory(atPath: paths()[1])
+                .filter { $0.hasPrefix("mairon-thread-") })
+        }
+        func coldOpen(_ phase: String) throws {
+            try write("phase", phase)
+            app.launch()
+            openTab(app, "Chat")
+            wait("lanes-held-\(phase)")
+        }
+        let row = app.staticTexts["Cached attachment fixture row"]
+        let placeholder = app.descendants(matching: .any)["thread-media-placeholder-fixture-media-id"].firstMatch
+        let image = app.images["thread-image-fixture-media-id"]
+
+        try coldOpen("media-seed")
+        try write("release-media-seed")
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        wait("media-request-media-seed-old")
+        XCTAssertFalse(image.exists)
+        app.terminate()
+        let before = try stagedTemporaryMedia()
+
+        try coldOpen("media-held")
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(placeholder.exists)
+        XCTAssertFalse(image.exists)
+        XCTAssertFalse(exists("media-before-discovery-media-held"))
+        XCTAssertFalse(exists("media-request-media-held-old"))
+        XCTAssertEqual(try stagedTemporaryMedia(), before)
+        snap("cold-media-inert-until-verified")
+        try write("release-media-held")
+        wait("media-request-media-held-old")
+        XCTAssertFalse(image.exists)
+
+        try write("phase", "media-repaired")
+        try Data(contentsOf: marker("replacement-pairing.json")).write(
+            to: URL(fileURLWithPath: try paths()[0], isDirectory: true).appendingPathComponent("mairon-chat.json"), options: .atomic)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        wait("lanes-held-media-repaired")
+        try write("release-media-repaired")
+        wait("media-request-media-repaired-new")
+        try write("release-bytes-media-held-old")
+        wait("media-response-attempted-media-held-old")
+        XCTAssertFalse(image.waitForExistence(timeout: 2), "late old-pair media must not render in identical row identity")
+        XCTAssertEqual(try stagedTemporaryMedia(), before, "late old-pair media must not stage bytes")
+        XCTAssertFalse(exists("media-before-discovery-media-repaired"))
+        snap("cold-media-stale-completion-discarded")
+        try write("release-bytes-media-repaired-new")
+        XCTAssertTrue(image.waitForExistence(timeout: 8), "valid new-pair completion should render")
+        XCTAssertNotEqual(try stagedTemporaryMedia(), before, "positive control exercises actual temp writes")
+    }
+
+    func testColdFailurePreservesOutboxAndSameOriginRepairCannotReplayIt() throws {
+        continueAfterFailure = false
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["MAIRON_COLD_CACHE_RELAY_DIR"] else {
+            throw XCTSkip("Requires the disposable signed app and its controlled loopback relay")
+        }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        app.launchEnvironment["MAIRON_COLD_CACHE_RELAY_DIR"] = directory
+        defer { app.terminate() }
+        func file(_ name: String) -> URL { root.appendingPathComponent(name) }
+        func exists(_ name: String) -> Bool { FileManager.default.fileExists(atPath: file(name).path) }
+        func write(_ name: String, _ string: String = "") throws {
+            try Data(string.utf8).write(to: file(name), options: .atomic)
+        }
+        func wait(_ name: String, seconds: TimeInterval = 11) {
+            let deadline = ProcessInfo.processInfo.systemUptime + seconds
+            while !exists(name), ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            XCTAssertTrue(exists(name), "Missing expected receipt: \(name)")
+        }
+        func read(_ name: String) throws -> String {
+            wait(name)
+            return try String(contentsOf: file(name), encoding: .utf8)
+        }
+        func launch(_ phase: String, _ mode: String) throws {
+            try write("phase", phase)
+            app.launchEnvironment["MAIRON_UI_MUTABLE_FIXTURE"] = mode
+            app.launch()
+            openTab(app, "Chat")
+            wait("lanes-held-\(phase)")
+            XCTAssertFalse(exists("release-\(phase)"))
+        }
+        let composer = app.descendants(matching: .any)["lane-composer"].firstMatch
+        let queued = app.staticTexts["Synthetic original-pair queued row"]
+        let uncertain = app.staticTexts["Synthetic original-pair uncertain row"]
+        let outgoing = app.buttons["lane-send"]
+        let originalDraft = "Synthetic original-pair draft"
+
+        try launch("mutable-seed", "seed")
+        try write("release-mutable-seed")
+        wait("mutable-seed-nonce")
+        XCTAssertTrue(queued.waitForExistence(timeout: 8))
+        XCTAssertTrue(uncertain.exists)
+        XCTAssertEqual(composer.value as? String, originalDraft)
+        app.terminate()
+
+        try launch("mutable-failure", "failure")
+        XCTAssertEqual(try read("mutable-failure-starting"), "preserved/readonly")
+        XCTAssertTrue(composer.exists)
+        XCTAssertFalse(composer.isEnabled)
+        XCTAssertFalse(outgoing.isEnabled)
+        XCTAssertFalse(queued.exists)
+        XCTAssertFalse(uncertain.exists)
+        XCTAssertNotEqual(composer.value as? String, originalDraft)
+        if app.buttons["lane-choose-recipient"].firstMatch.isHittable {
+            app.buttons["lane-choose-recipient"].firstMatch.tap()
+            let coldLane = app.buttons.containing(NSPredicate(format: "label CONTAINS[c] 'Instinct' AND label CONTAINS[c] 'offline'")).firstMatch
+            if coldLane.isHittable { coldLane.tap() }
+            let cancel = app.buttons["Cancel"]
+            if cancel.isHittable { cancel.tap() }
+        }
+        try write("release-mutable-failure")
+        wait("mutable-failure-returned")
+        XCTAssertEqual(try read("mutable-failure-failed"), "preserved/readonly")
+        XCTAssertFalse(queued.exists)
+        XCTAssertFalse(uncertain.exists)
+        app.terminate()
+
+        try launch("mutable-recovery", "recovered")
+        XCTAssertEqual(try read("mutable-recovered-starting"), "preserved/readonly")
+        try write("release-mutable-recovery")
+        XCTAssertEqual(try read("mutable-recovered-verified"), "preserved/verified")
+        XCTAssertTrue(queued.waitForExistence(timeout: 8))
+        XCTAssertTrue(uncertain.exists)
+        XCTAssertEqual(composer.value as? String, originalDraft)
+        snap("mutable-original-scope-restored")
+        app.terminate()
+
+        // Same loopback URL and same server lane revision, but a different real
+        // transfer nonce and Keychain bearer for this disposable simulator app.
+        let paths = try fixtureContainerPaths(file("actual-test-container-paths"))
+        let transfer = URL(fileURLWithPath: paths[0], isDirectory: true).appendingPathComponent("mairon-chat.json")
+        try Data(contentsOf: file("replacement-pairing.json")).write(to: transfer, options: .atomic)
+        try launch("mutable-repaired", "repaired")
+        XCTAssertEqual(try read("mutable-repaired-starting"), "preserved/readonly")
+        try write("release-mutable-repaired")
+        wait("mutable-new-pair-lanes")
+        XCTAssertEqual(try read("mutable-repaired-verified"), "preserved/verified")
+        wait("mutable-new-pair-thread")
+        XCTAssertFalse(queued.exists)
+        XCTAssertFalse(uncertain.exists)
+        XCTAssertNotEqual(composer.value as? String, originalDraft)
+        XCTAssertFalse(exists("mutable-new-pair-send"))
+        XCTAssertFalse(exists("mutable-new-pair-status"))
+        XCTAssertFalse(exists("unexpected-operation"))
+        snap("mutable-repaired-scope-isolated")
+    }
+
+    func testPassiveTailUpdateKeepsUnfocusedReaderUntilPillTap() {
+        let app = fixtureApp("populated", lanes: true, extraEnv: [
+            "MAIRON_UI_EDITOR_REFRESH_PROOF": "1", "MAIRON_UI_PASSIVE_ARRIVAL_PROOF": "1",
+            "MAIRON_UI_FIXTURE_SESSION": UUID().uuidString
+        ])
+        openTab(app, "Chat")
+        let prepare = app.buttons["editor-proof-prepare"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 12))
+        prepare.tap()
+        let transcript = app.scrollViews.firstMatch
+        XCTAssertTrue(transcript.exists)
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "control must exercise passive update with no focused editor")
+        let oldRows = (1...10).map { app.staticTexts["Synthetic history \($0). A fixed scroll reference in the conversation."] }
+        guard let anchor = oldRows.first(where: { $0.isHittable && transcript.frame.contains($0.frame) }) else {
+            XCTFail("test setup did not put an older message inside the viewport")
+            return
+        }
+        let before = anchor.frame.minY
+        snap("passive-01-older-row-before")
+        let deliver = app.buttons["editor-proof-passive-arrival"]
+        XCTAssertTrue(deliver.exists)
+        deliver.tap()
+        XCTAssertEqual(deliver.label, "Refresh applied")
+        let after = anchor.frame.minY
+        snap("passive-02-after-arrival")
+        continueAfterFailure = true
+        XCTAssertTrue(anchor.isHittable, "an incoming message must not pull an unfocused reader to the bottom")
+        XCTAssertEqual(after, before, accuracy: 3, "the same older message must stay in place")
+        let pill = app.buttons["lane-new-content"]
+        XCTAssertTrue(pill.exists, "new content should be announced without moving the transcript")
+        guard pill.exists else { return }
+        pill.tap()
+        let latest = app.staticTexts["New synthetic tail update 4. This was inserted while editing."]
+        XCTAssertTrue(latest.waitForExistence(timeout: 5))
+        XCTAssertTrue(latest.isHittable, "the explicit tap takes the reader to the latest update")
+        XCTAssertFalse(pill.exists)
+        snap("passive-03-reader-tapped-pill")
+    }
+
     func testFocusedEditorAndViewportSurviveRealRefreshHandlers() {
         let app = fixtureApp("populated", lanes: true, extraEnv: [
             "MAIRON_UI_EDITOR_REFRESH_PROOF": "1", "MAIRON_UI_FIXTURE_SESSION": UUID().uuidString

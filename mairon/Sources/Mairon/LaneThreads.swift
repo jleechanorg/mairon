@@ -175,6 +175,7 @@ struct LaneThreads: View {
     @State private var replyDraft: ReplyDraft?
     private var replyKey: String { ThreadAttachmentStore.metadataKey(scope: selectedScope, purpose: "reply") }
     private func selectReply(_ value: ReplyDraft?) {
+        guard mutableScope(for: selectedLaneID) != nil else { return }
         replyDraft = value
         UserDefaults.standard.set(value.flatMap { try? JSONEncoder().encode($0) }, forKey: replyKey)
     }
@@ -210,6 +211,11 @@ struct LaneThreads: View {
     @State private var syncedReplyJump: String?
     @State private var syncedReplyDrafts: [SyncedReplySelection: String] = [:]
     @State private var threadLoadedOrigin = ""
+    @State private var startupScope: ConversationStartupCache.Scope?
+    @State private var startupPairing: String?
+    @State private var startupReadOnly = false
+    @State private var verifiedMutableScopes: [String: AttachmentScope] = [:]
+    @State private var laneDiscoveryGeneration: UInt64 = 0
     @State private var threadSyncFailing = false
     @State private var threadLoadingEarlier = false
     @State private var threadNotice: String?
@@ -218,6 +224,9 @@ struct LaneThreads: View {
     @FocusState private var composerFocused: Bool
     @AppStorage("instinctChatPairingNonce") private var composerPairingNonce = ""
     @State private var foregroundSubmission: ForegroundSubmission?
+    #if os(iOS)
+    @State private var transcriptViewport = ConversationViewportPolicy()
+    #endif
 
     private struct ForegroundSubmission {
         let id: UUID
@@ -334,6 +343,17 @@ struct LaneThreads: View {
             ThreadItem(guid: "editor-proof-reference", ts: 1_800_000_011_000, text: "Viewport reference row")
         ], epoch: "editor-refresh-proof"), kind: .newest)
         editorFixtureStage = 1
+    }
+
+    private func deliverPassiveEditorFixture() {
+        guard Self.editorFixture, Self.uiFixtureLanes != nil, client == nil,
+              editorFixtureStage == 1, selectedLaneID == "instinct", !composerFocused else { return }
+        let rows = (0..<4).map { index in
+            ThreadItem(guid: "editor-proof-new-\(index)", ts: 1_800_000_012_000 + index * 1000,
+                       text: "New synthetic tail update \(index + 1). This was inserted while editing.")
+        }
+        applyThread(ThreadPage(items: rows, epoch: "editor-refresh-proof"), kind: .after)
+        editorFixtureStage = 3
     }
 
     private func runEditorFixtureIfReady() {
@@ -459,18 +479,76 @@ struct LaneThreads: View {
         }
     }
 
+    private static var usesScopedStartupCache: Bool {
+        #if os(iOS)
+        uiFixtureLanes == nil
+        #else
+        false
+        #endif
+    }
+
     private var selectedLane: ChatLane? { lanes.first { $0.id == selectedLaneID } }
-    private var messages: [LaneMessage] { messagesByLane[selectedLaneID] ?? [] }
-    private var selectedScope: AttachmentScope { AttachmentScope(origin: origin, laneID: selectedLaneID) }
+    private var messages: [LaneMessage] {
+        if Self.usesScopedStartupCache && mutableScope(for: selectedLaneID) == nil { return [] }
+        return messagesByLane[selectedLaneID] ?? []
+    }
+    // Real iOS state is not writable from a cached lane, or from a lane with
+    // no revision. The legacy origin/lane namespace is never read or overwritten.
+    private func mutableScope(for laneID: String) -> AttachmentScope? {
+        guard !origin.isEmpty else { return nil }
+        if !Self.usesScopedStartupCache { return AttachmentScope(origin: origin, laneID: laneID) }
+        guard let scope = verifiedMutableScopes[laneID], scope.origin == origin,
+              let pairing = scope.pairing, client?.currentReplyPairing == pairing else { return nil }
+        return scope
+    }
+
+    private func mediaAccess(for laneID: String, inTranscript: Bool = false) -> ThreadMedia.Access {
+        if !Self.usesScopedStartupCache { return .legacy }
+        guard let scope = mutableScope(for: laneID), let pairing = scope.pairing else { return .unavailable }
+        func retainsTranscript() -> Bool {
+            guard inTranscript else { return true }
+            return !startupReadOnly && startupScope == ConversationStartupCache.Scope(
+                origin: scope.origin, pairing: pairing, revision: scope.revision
+            ) && startupScope != nil
+        }
+        guard retainsTranscript() else { return .unavailable }
+        return .init(identity: .verified(scope), client: {
+            guard retainsOwnership(scope), retainsTranscript() else { return nil }
+            return client
+        })
+    }
+
+    private var selectedScope: AttachmentScope {
+        mutableScope(for: selectedLaneID) ?? AttachmentScope(origin: "", laneID: selectedLaneID)
+    }
+
+    private func retainsOwnership(_ scope: AttachmentScope) -> Bool { mutableScope(for: scope.laneID) == scope }
+
+    private func clearUnverifiedMutableState() {
+        verifiedMutableScopes = [:]
+        messagesByLane = [:]
+        attachmentsByDraftKey = [:]
+        uploadNoticeByLane = [:]
+        draft = ""
+        liveDraftScope = nil
+        replyDraft = nil
+        foregroundSubmission = nil
+    }
+
+    private func mutableKey(_ scope: AttachmentScope, purpose: String, legacy: String) -> String {
+        scope.pairing == nil ? legacy : ThreadAttachmentStore.metadataKey(scope: scope, purpose: purpose)
+    }
     private var attachmentDraftKey: String { ThreadAttachmentStore.metadataKey(scope: selectedScope, purpose: "draft") }
     private var draftAttachments: [ThreadAttachment] {
         attachmentsByDraftKey[attachmentDraftKey] ?? []
     }
-    private var draftKey: String { "mairon.threadDraft.\(origin).\(selectedLaneID)" }
+    private var draftKey: String {
+        mutableKey(selectedScope, purpose: "text-draft", legacy: "mairon.threadDraft.\(origin).\(selectedLaneID)")
+    }
     private var draftBinding: Binding<String> {
         let scope = draftKey
-        return Binding(get: { draft }, set: { value in
-            guard draftKey == scope else { return }
+        return Binding(get: { mutableScope(for: selectedLaneID) == nil ? "" : draft }, set: { value in
+            guard mutableScope(for: selectedLaneID) != nil, draftKey == scope else { return }
             if value != draft { foregroundSubmission = nil }
             liveDraftScope = scope
             draft = value
@@ -479,7 +557,7 @@ struct LaneThreads: View {
         })
     }
     private var showsMessagesHandoff: Bool {
-        selectedLane?.id == "instinct"
+        mutableScope(for: selectedLaneID) != nil && selectedLane?.id == "instinct"
             && InstinctMessageHandoff.route(relayOnline: selectedLane?.online == true,
                                             hasReply: replyDraft != nil,
                                             hasAttachments: !draftAttachments.isEmpty) == .messagesHandoff
@@ -489,7 +567,8 @@ struct LaneThreads: View {
     /// The note's id is the draft's MAIRON correlation id, so the Messages row can be recognised in the thread.
     private func handOffToMessages() {
         let id = UUID()
-        guard let url = InstinctMessageHandoff.url(contact: instinctContact, message: draft,
+        guard mutableScope(for: "instinct") != nil, selectedLaneID == "instinct",
+              let url = InstinctMessageHandoff.url(contact: instinctContact, message: draft,
                                                    id: id.uuidString.lowercased()) else { return }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = ""
@@ -509,7 +588,7 @@ struct LaneThreads: View {
                 if let lane = selectedLane, !lane.online {
                     HStack(spacing: 8) {
                         Image(systemName: "wifi.slash")
-                        Text("\(lane.name) is offline. Messages stay queued here.")
+                        Text(startupReadOnly ? "Showing cached messages while reconnecting." : "\(lane.name) is offline. Messages stay queued here.")
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Button("Retry") { Task { await refreshLanes() } }
                     }
@@ -553,13 +632,19 @@ struct LaneThreads: View {
                     if editorFixtureStage == 0 {
                         Button("Prepare synthetic conversation") { prepareEditorFixture() }
                             .accessibilityIdentifier("editor-proof-prepare")
+                    } else if ProcessInfo.processInfo.environment["MAIRON_UI_PASSIVE_ARRIVAL_PROOF"] == "1" {
+                        Button(editorFixtureStage == 3 ? "Refresh applied" : "Deliver passive fixture update") {
+                            deliverPassiveEditorFixture()
+                        }
+                        .disabled(editorFixtureStage == 3)
+                        .accessibilityIdentifier("editor-proof-passive-arrival")
                     } else {
                         Text(editorFixtureStage == 3 ? "Refresh applied" : "Synthetic conversation ready")
                             .font(.caption)
                     }
                 }
                 #endif
-                if !savedHistoryVisible { composer }
+                if !savedHistoryVisible { composer.disabled(Self.usesScopedStartupCache && mutableScope(for: selectedLaneID) == nil) }
             }
             .navigationTitle("Chat")
             .navigationBarTitleDisplayModeIfAvailable()
@@ -605,7 +690,18 @@ struct LaneThreads: View {
             .sheet(item: $syncedReplySelection) { selection in
                 syncedReplySheet(selection)
             }
-            .onChange(of: observedPairingNonce) { _, _ in replyLinkSession.bind(client?.currentReplyPairing) }
+            .onChange(of: observedPairingNonce) { _, pairing in
+                replyLinkSession.bind(client?.currentReplyPairing)
+                if Self.usesScopedStartupCache, startupPairing != nil, startupPairing != pairing {
+                    client = nil
+                    startupScope = nil
+                    startupReadOnly = false
+                    clearUnverifiedMutableState()
+                    threadStore = ThreadStore()
+                    lanes = []
+                    Task { await refreshLanes(replacingObsoleteRequest: true) }
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 recheckPendingMessages()
@@ -651,11 +747,42 @@ struct LaneThreads: View {
         "\(selectedLaneID)|\(showsThread ? threadStore.items.last?.guid ?? "" : "")|\(localTurns.count)"
     }
 
+    #if os(iOS)
+    private struct ViewportSnapshot: Equatable {
+        let visit: String
+        let tail: ConversationViewportPolicy.Tail?
+    }
+
+    private var viewportSnapshot: ViewportSnapshot {
+        let visit = "\(origin)|\(observedPairingNonce)|\(selectedLaneID)|\(selectedLane?.revision ?? "")"
+        let fallback = (showsThread ? localTurns : messages).last.map {
+            ConversationViewportPolicy.Tail(id: "local:" + $0.id.uuidString,
+                                            time: $0.createdAt.timeIntervalSince1970 * 1_000)
+        }
+        let relay = showsThread ? threadStore.items.last(where: { !$0.retracted }).map {
+            ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
+        } : nil
+        let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
+        return .init(visit: visit, tail: latest)
+    }
+    #endif
+
     private var threadSyncKey: String {
         "\(origin)|\(selectedLaneID)|\(savedHistoryVisible)|\(scenePhase == .active)|\(client?.origin ?? (Self.uiFixtureThread == nil ? "" : "fixture"))|\(selectedLane?.id ?? "")|\(observedPairingNonce)|\(client?.currentReplyPairing ?? "")|\(selectedLane?.revision ?? "")"
     }
 
     private var threadKey: String { "mairon.thread.v1.\(origin)" }
+
+    private func persistThread(_ store: ThreadStore) {
+        if Self.usesScopedStartupCache {
+            guard !startupReadOnly, let scope = startupScope,
+                  client?.origin == scope.origin,
+                  client?.currentReplyPairing.flatMap(UUID.init(uuidString:)) == scope.pairing else { return }
+            ConversationStartupCache.write(store, scope: scope)
+        } else {
+            UserDefaults.standard.set(try? JSONEncoder().encode(store.persisted()), forKey: threadKey)
+        }
+    }
 
     private struct SyncedContext: Hashable {
         let scope: SyncedReplyScope
@@ -695,11 +822,11 @@ struct LaneThreads: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if valid, let parent = rows.first(where: { $0.guid == selection.guid }) {
                             Text("Original message").font(.headline)
-                            ThreadItemRow(item: parent)
+                            ThreadItemRow(item: parent, mediaAccess: mediaAccess(for: "instinct", inTranscript: true))
                                 .accessibilityIdentifier("verified-thread-original-\(parent.guid)")
                             Text("Replies").font(.headline)
                             ForEach(projection.descendants(of: selection.guid), id: \.row.guid) { entry in
-                                ThreadItemRow(item: entry.row)
+                                ThreadItemRow(item: entry.row, mediaAccess: mediaAccess(for: "instinct", inTranscript: true))
                                     .padding(.horizontal, CGFloat(min(entry.depth - 1, 4) * 12))
                                     .id(entry.row.guid)
                             }
@@ -886,7 +1013,8 @@ struct LaneThreads: View {
                     if let root = projection.quoteOwner(for: guid) { beginSyncedReply(root, jumpTo: guid) }
                     else { withAnimation { proxy.scrollTo(guid, anchor: .center) } }
                 },
-                onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil
+                onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil,
+                mediaAccess: mediaAccess(for: "instinct", inTranscript: true)
             )
             .environment(\.openURL, linkOpener)
             .id(item.guid)
@@ -927,7 +1055,7 @@ struct LaneThreads: View {
     }
 
     private func restoreThread() {
-        guard threadLoadedOrigin != origin else { return }
+        guard !Self.usesScopedStartupCache, threadLoadedOrigin != origin else { return }
         threadLoadedOrigin = origin
         threadStore = UserDefaults.standard.data(forKey: threadKey)
             .flatMap { try? JSONDecoder().decode(ThreadStore.self, from: $0) } ?? ThreadStore()
@@ -939,7 +1067,7 @@ struct LaneThreads: View {
         threadLastSync = Date()
         guard next != threadStore else { return }
         threadStore = next
-        UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+        persistThread(next)
         if let original = messagesByLane["instinct"] {
             var changed = false
             let retained = original.compactMap { message -> LaneMessage? in
@@ -977,10 +1105,11 @@ struct LaneThreads: View {
               let fetch = threadFetcher() else { return }
         let expectedOrigin = origin
         let expectedPairing = client?.currentReplyPairing
+        let expectedStartupScope = startupScope
         restoreThread()
         var backoff = ThreadBackoff()
         while !Task.isCancelled, origin == expectedOrigin, scenePhase == .active,
-              client?.currentReplyPairing == expectedPairing {
+              client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope {
             let dispatchContext = syncedContext
             syncedReplySession.bind(scope: dispatchContext?.scope, pairing: dispatchContext?.pairing)
             let request = threadStore.nextRequest(forceNewest: syncedReplySession.requiresNewestTimeline)
@@ -990,7 +1119,7 @@ struct LaneThreads: View {
             do {
                 let page = try await fetch(request)
                 guard !Task.isCancelled, origin == expectedOrigin,
-                      client?.currentReplyPairing == expectedPairing else { return }
+                      client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
@@ -1006,7 +1135,7 @@ struct LaneThreads: View {
                         var next = threadStore
                         next.invalidateCursors()
                         threadStore = next
-                        UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                        persistThread(next)
                     }
                     backoff.failed()
                     if backoff.delay > 0 { try? await Task.sleep(for: .seconds(backoff.delay)) }
@@ -1022,7 +1151,7 @@ struct LaneThreads: View {
                 backoff.succeeded(empty: page.items.isEmpty && !page.hasMore)
             } catch InstinctClientError.threadInvalid {
                 guard !Task.isCancelled, origin == expectedOrigin,
-                      client?.currentReplyPairing == expectedPairing else { return }
+                      client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
@@ -1031,11 +1160,11 @@ struct LaneThreads: View {
                 var next = threadStore
                 next.invalidateCursors()
                 threadStore = next
-                UserDefaults.standard.set(try? JSONEncoder().encode(next.persisted()), forKey: threadKey)
+                persistThread(next)
                 backoff.failed()
             } catch {
                 guard !Task.isCancelled, origin == expectedOrigin,
-                      client?.currentReplyPairing == expectedPairing else { return }
+                      client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
@@ -1054,6 +1183,7 @@ struct LaneThreads: View {
         threadNotice = nil
         let expectedOrigin = origin
         let expectedPairing = client?.currentReplyPairing
+        let expectedStartupScope = startupScope
         let expectedContext = syncedContext
         syncedReplySession.bind(scope: expectedContext?.scope, pairing: expectedContext?.pairing)
         let proofTimelineRead = syncedReplySession.captureTimeline(request.kind)
@@ -1062,6 +1192,7 @@ struct LaneThreads: View {
             do {
                 let page = try await fetch(request)
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
+                      startupScope == expectedStartupScope,
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead {
                     syncedReplySession.acceptTimeline(page, requested: proofTimelineRead)
@@ -1070,6 +1201,7 @@ struct LaneThreads: View {
                 applyThread(page, kind: .before)
             } catch {
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
+                      startupScope == expectedStartupScope,
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadNotice = "Couldn’t load earlier messages. Try again."
@@ -1140,21 +1272,68 @@ struct LaneThreads: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 18)
             }
+            #if os(iOS)
+            .onChange(of: viewportSnapshot, initial: true) { _, snapshot in
+                guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail) else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    guard !composerFocused, scenePhase == .active,
+                          viewportSnapshot.visit == snapshot.visit,
+                          transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
+                    transcriptViewport.completeInitialPlacement()
+                    proxy.scrollTo("lane-bottom", anchor: .bottom)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                // Focusing the composer can keep the tail in view only for a reader who has not moved away.
+                guard composerFocused, scenePhase == .active, transcriptViewport.canRealignForKeyboard else { return }
+                proxy.scrollTo("lane-bottom", anchor: .bottom)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if transcriptViewport.hasNewContent {
+                    Button {
+                        transcriptViewport.acknowledgeLatest()
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("lane-bottom", anchor: .bottom)
+                        }
+                    } label: {
+                        Label("New content", systemImage: "arrow.down")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 44)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(12)
+                    .accessibilityIdentifier("lane-new-content")
+                    .accessibilityHint("Go to the latest messages")
+                }
+            }
+            #else
             .defaultScrollAnchor(ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) ? .bottom : nil)
+            #endif
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.always)
-            .simultaneousGesture(DragGesture(minimumDistance: 12).onEnded { gesture in
+            .simultaneousGesture(DragGesture(minimumDistance: 12)
+                .onChanged { _ in
+                    #if os(iOS)
+                    if transcriptViewport.shouldRecordDrag { transcriptViewport.readerDidNavigate() }
+                    #endif
+                }
+                .onEnded { gesture in
                 let delta = gesture.translation
                 if composerFocused && delta.height > 64 && delta.height > abs(delta.width) {
                     composerFocused = false
                 }
             })
+            #if !os(iOS)
             .onChange(of: transcriptTail) { _, _ in
                 guard ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo("lane-bottom", anchor: .bottom)
                 }
             }
+            #endif
         }
     }
 
@@ -1268,6 +1447,7 @@ struct LaneThreads: View {
 
     private func beginReply(_ message: LaneMessage, incoming: Bool, id: String, lane: ChatLane) {
         let target = ChatReplyTarget(lane: lane.id, kind: incoming ? "reply_id" : "message_id", id: id)
+        guard mutableScope(for: lane.id) != nil else { return }
         let label = incoming ? message.reply ?? "" : (message.text.isEmpty ? message.fileSummary : message.text)
         selectReply(ReplyDraft(target: target, label: String(label.prefix(160)), revision: lane.revision))
         composerFocused = true
@@ -1295,7 +1475,7 @@ struct LaneThreads: View {
                 ForEach(message.files) { attachment in
                     HStack(spacing: 9) {
                         AttachmentThumbnail(attachment: attachment,
-                                            scope: AttachmentScope(origin: origin, laneID: message.laneID))
+                                            scope: mutableScope(for: message.laneID) ?? selectedScope)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(attachment.name).font(.caption.weight(.medium)).lineLimit(1)
                             Text(attachment.kind.capitalized).font(.caption2).foregroundStyle(.secondary)
@@ -1338,7 +1518,8 @@ struct LaneThreads: View {
                     ChatLinkedMessage(message: reply)
                         .environment(\.openURL, linkOpener).font(.body)
                 }
-                ThreadMedia(lane: message.laneID, turnID: message.id, attachments: message.replyMedia)
+                ThreadMedia(lane: message.laneID, turnID: message.id, attachments: message.replyMedia,
+                            access: mediaAccess(for: message.laneID))
                 replyButton(message, incoming: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1457,7 +1638,7 @@ struct LaneThreads: View {
     }
 
     private var canSend: Bool {
-        selectedLane != nil && batchLimit == nil && !importing.contains(selectedScope) &&
+        selectedLane != nil && mutableScope(for: selectedLaneID) != nil && batchLimit == nil && !importing.contains(selectedScope) &&
             (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
     }
 
@@ -1469,10 +1650,12 @@ struct LaneThreads: View {
         #endif
     }
 
-    private func refreshLanes() async {
-        guard !refreshing else { return }
+    private func refreshLanes(replacingObsoleteRequest: Bool = false) async {
+        guard !refreshing || replacingObsoleteRequest else { return }
+        laneDiscoveryGeneration &+= 1
+        let generation = laneDiscoveryGeneration
         refreshing = true
-        defer { refreshing = false }
+        defer { if laneDiscoveryGeneration == generation { refreshing = false } }
         if let fixture = Self.uiFixtureLanes {
             if origin.isEmpty {
                 let fixtureSession = ProcessInfo.processInfo.environment["MAIRON_UI_FIXTURE_SESSION"]
@@ -1520,6 +1703,13 @@ struct LaneThreads: View {
         }
         guard let next = InstinctChatClient.paired() else {
             client = nil
+            if Self.usesScopedStartupCache {
+                startupScope = nil
+                startupPairing = nil
+                startupReadOnly = false
+                threadStore = ThreadStore()
+                clearUnverifiedMutableState()
+            }
             replyLinkSession.bind(nil)
             lanes = []
             connectionStatus = "Pair this device to see available assistants."
@@ -1528,7 +1718,18 @@ struct LaneThreads: View {
         let nextOrigin = next.origin
         let requestedPairing = next.currentReplyPairing
         replyLinkSession.bind(next.currentReplyPairing)
-        if origin != nextOrigin {
+        if Self.usesScopedStartupCache, origin != nextOrigin || startupPairing != requestedPairing {
+            origin = nextOrigin
+            startupPairing = requestedPairing
+            client = nil
+            clearUnverifiedMutableState()
+            let cache = ConversationStartupCache.read(origin: nextOrigin, pairing: requestedPairing)
+            startupScope = cache?.scope
+            threadStore = cache?.thread ?? ThreadStore()
+            startupReadOnly = true
+            lanes = cache.map { [ChatLane(id: "instinct", name: "Instinct", kind: "assistant",
+                                           online: false, attachments: false, revision: $0.scope.revision)] } ?? []
+        } else if origin != nextOrigin {
             origin = nextOrigin
             messagesByLane = [:]
             threadStore = ThreadStore()
@@ -1544,13 +1745,54 @@ struct LaneThreads: View {
             for lane in lanes { messagesByLane[lane.id] = loadMessages(laneID: lane.id) }
             restoreLaneMessages()
         }
+        #if MAIRON_UI_TEST_FIXTURES
+        auditMutableFixture("starting")
+        #endif
         do {
-            let available = try await next.lanes()
-            guard InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
+            if Self.usesScopedStartupCache && requestedPairing == nil { throw InstinctClientError.missingCredential }
+            let available = try await next.lanes(expectedPairing: Self.usesScopedStartupCache ? requestedPairing : nil)
+            guard laneDiscoveryGeneration == generation, !Task.isCancelled,
+                  InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
+            if Self.usesScopedStartupCache {
+                let verified = ConversationStartupCache.Scope(origin: nextOrigin, pairing: requestedPairing,
+                    revision: available.first(where: { $0.id == "instinct" })?.revision)
+                if startupScope != verified {
+                    ConversationStartupCache.clear()
+                    threadStore = ThreadStore()
+                }
+                startupScope = verified
+                startupReadOnly = false
+                var scopes: [String: AttachmentScope] = [:]
+                if let requestedPairing {
+                    for lane in available {
+                        guard let revision = lane.revision, !revision.isEmpty else { continue }
+                        scopes[lane.id] = AttachmentScope(origin: nextOrigin, laneID: lane.id,
+                                                          pairing: requestedPairing, revision: revision)
+                    }
+                }
+                let previous = verifiedMutableScopes
+                for laneID in Set(previous.keys).union(scopes.keys) where previous[laneID] != scopes[laneID] {
+                    messagesByLane[laneID] = nil
+                    uploadNoticeByLane[laneID] = nil
+                    if let old = previous[laneID] {
+                        attachmentsByDraftKey[ThreadAttachmentStore.metadataKey(scope: old, purpose: "draft")] = nil
+                    }
+                }
+                if previous[selectedLaneID] != scopes[selectedLaneID] {
+                    draft = ""
+                    liveDraftScope = nil
+                    replyDraft = nil
+                    foregroundSubmission = nil
+                }
+                verifiedMutableScopes = scopes
+            }
             client = next
             lanes = available
+            #if MAIRON_UI_TEST_FIXTURES
+            auditMutableFixture("verified")
+            #endif
             UserDefaults.standard.set(try? JSONEncoder().encode(available), forKey: "mairon.destinations." + origin)
-            for lane in available where messagesByLane[lane.id] == nil {
+            for lane in available where mutableScope(for: lane.id) != nil && messagesByLane[lane.id] == nil {
                 messagesByLane[lane.id] = loadMessages(laneID: lane.id)
             }
             connectionStatus = "Connected"
@@ -1560,23 +1802,88 @@ struct LaneThreads: View {
             recheckPendingMessages()
             flushQueuedMessages()
         } catch {
-            guard InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
-            client = next
+            guard laneDiscoveryGeneration == generation, !Task.isCancelled,
+                  InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
+            if Self.usesScopedStartupCache {
+                // Only a previously verified scope for this live pairing may queue
+                // offline. A cached cold lane has no mutable authority at all.
+                if client?.currentReplyPairing == nil || client?.currentReplyPairing != requestedPairing {
+                    client = nil
+                    startupReadOnly = true
+                    clearUnverifiedMutableState()
+                }
+            } else { client = next }
             lanes = lanes.map {
                 ChatLane(id: $0.id, name: $0.name, kind: $0.kind, online: false,
                          attachments: $0.attachments, multipleAttachments: $0.multipleAttachments, maxAttachments: $0.maxAttachments, revision: $0.revision, attachmentKinds: $0.attachmentKinds, threadedReplies: $0.threadedReplies, appHistory: $0.appHistory,
                          accountName: $0.accountName, accountEmail: $0.accountEmail)
             }
             connectionStatus = "Offline. Messages remain queued for their selected recipient."
-            persistMessages()
+            if !Self.usesScopedStartupCache { persistMessages() }
+            #if MAIRON_UI_TEST_FIXTURES
+            auditMutableFixture("failed")
+            #endif
         }
     }
+
+    #if MAIRON_UI_TEST_FIXTURES
+    /// This fixture seeds only its signed, disposable, loopback test app. The
+    /// normal discovery, queue loading, rendering and request paths still run.
+    private func auditMutableFixture(_ event: String) {
+        let env = ProcessInfo.processInfo.environment
+        guard let mode = env["MAIRON_UI_MUTABLE_FIXTURE"],
+              let root = env["MAIRON_COLD_CACHE_RELAY_DIR"],
+              let endpoint = URL(string: origin), endpoint.host == "127.0.0.1",
+              let port = endpoint.port, port > 0 else { return }
+        let dir = URL(fileURLWithPath: root, isDirectory: true)
+        if event == "starting", mode == "seed" || mode == "media-paths" {
+            let paths = [URL.cachesDirectory.path, FileManager.default.temporaryDirectory.path]
+            if let bytes = try? JSONEncoder().encode(paths) {
+                try? bytes.write(to: dir.appendingPathComponent("actual-test-container-paths"), options: .atomic)
+            }
+        }
+        guard mode != "media-paths" else { return }
+        let defaults = UserDefaults.standard
+        let legacyQueue = "mairon.threads.\(origin).instinct"
+        let legacyDraft = "mairon.threadDraft.\(origin).instinct"
+        let seededText = "Synthetic original-pair draft"
+        let oldNonce = dir.appendingPathComponent("mutable-seed-nonce")
+        let savedBytes = dir.appendingPathComponent("mutable-seed-outbox")
+        if event == "verified", mode == "seed", let scope = mutableScope(for: "instinct"),
+           let pairing = scope.pairing, !FileManager.default.fileExists(atPath: oldNonce.path) {
+            let items = [
+                LaneMessage(id: UUID(), laneID: "instinct", text: "Synthetic original-pair queued row",
+                            createdAt: Date(), delivery: .queued, replyMedia: [], revision: scope.revision),
+                LaneMessage(id: UUID(), laneID: "instinct", text: "Synthetic original-pair uncertain row",
+                            createdAt: Date(), delivery: .uncertain, replyMedia: [], revision: scope.revision),
+            ]
+            guard let bytes = try? JSONEncoder().encode(items) else { return }
+            defaults.set(bytes, forKey: ThreadAttachmentStore.metadataKey(scope: scope, purpose: "outbox"))
+            defaults.set(seededText, forKey: ThreadAttachmentStore.metadataKey(scope: scope, purpose: "text-draft"))
+            defaults.set(bytes, forKey: legacyQueue)
+            defaults.set(seededText, forKey: legacyDraft)
+            try? bytes.write(to: savedBytes, options: .atomic)
+            try? Data(pairing.utf8).write(to: oldNonce, options: .atomic)
+        } else if mode != "seed", let pairing = try? String(contentsOf: oldNonce, encoding: .utf8),
+                  let expected = try? Data(contentsOf: savedBytes) {
+            let scope = AttachmentScope(origin: origin, laneID: "instinct", pairing: pairing,
+                                        revision: String(repeating: "a", count: 64))
+            let intact = defaults.data(forKey: ThreadAttachmentStore.metadataKey(scope: scope, purpose: "outbox")) == expected
+                && defaults.string(forKey: ThreadAttachmentStore.metadataKey(scope: scope, purpose: "text-draft")) == seededText
+                && defaults.data(forKey: legacyQueue) == expected && defaults.string(forKey: legacyDraft) == seededText
+            let hasAuthority = mutableScope(for: "instinct") != nil
+            let flag = "\(intact ? "preserved" : "changed")/\(hasAuthority ? "verified" : "readonly")"
+            try? Data(flag.utf8).write(to: dir.appendingPathComponent("mutable-\(mode)-\(event)"), options: .atomic)
+        }
+    }
+    #endif
 
     private func reconnectWhileQueued() async {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
-            guard messagesByLane.values.contains(where: { $0.contains(where: { $0.delivery == .queued }) }) else {
+            guard (startupReadOnly && scenePhase == .active)
+                || messagesByLane.values.contains(where: { $0.contains(where: { $0.delivery == .queued }) }) else {
                 continue
             }
             await refreshLanes()
@@ -1584,16 +1891,16 @@ struct LaneThreads: View {
     }
 
     private func selectLane(_ laneID: String) {
-        guard lanes.contains(where: { $0.id == laneID }) else { return }
-        UserDefaults.standard.set(draft, forKey: draftKey)
+        guard mutableScope(for: laneID) != nil, lanes.contains(where: { $0.id == laneID }) else { return }
+        if mutableScope(for: selectedLaneID) != nil { UserDefaults.standard.set(draft, forKey: draftKey) }
         selectedLaneID = laneID
         restoreLaneMessages()
     }
 
     private func restoreLaneMessages() {
-        guard !origin.isEmpty else { draft = ""; liveDraftScope = nil; return }
+        guard mutableScope(for: selectedLaneID) != nil else { return }
         if messagesByLane[selectedLaneID] == nil { messagesByLane[selectedLaneID] = loadMessages(laneID: selectedLaneID) }
-        persistMessages(messages, laneID: selectedLaneID)
+        if !Self.usesScopedStartupCache { persistMessages(messages, laneID: selectedLaneID) }
         guard ConversationEditorRefreshPolicy.shouldHydrate(focused: composerFocused,
                 liveScope: liveDraftScope, requestedScope: draftKey) else { return }
         liveDraftScope = draftKey
@@ -1603,6 +1910,7 @@ struct LaneThreads: View {
     }
 
     private func restoreDraftAttachments(_ scope: AttachmentScope) {
+        guard retainsOwnership(scope) else { return }
         let key = ThreadAttachmentStore.metadataKey(scope: scope, purpose: "draft")
         guard let data = UserDefaults.standard.data(forKey: key),
               let saved = try? JSONDecoder().decode([ThreadAttachment].self, from: data) else {
@@ -1616,6 +1924,7 @@ struct LaneThreads: View {
     }
 
     private func saveDraftAttachments(_ attachments: [ThreadAttachment], scope: AttachmentScope) {
+        guard retainsOwnership(scope) else { return }
         let key = ThreadAttachmentStore.metadataKey(scope: scope, purpose: "draft")
         attachmentsByDraftKey[key] = attachments
         if let data = try? JSONEncoder().encode(attachmentsByDraftKey[key]) {
@@ -1627,13 +1936,13 @@ struct LaneThreads: View {
         let key = ThreadAttachmentStore.metadataKey(scope: scope, purpose: "draft")
         let current = attachmentsByDraftKey[key] ?? []
         let next = current + batch
-        guard origin == scope.origin,
+        guard retainsOwnership(scope),
               let lane = lanes.first(where: { $0.id == scope.laneID }),
               // Owner request: up to 20 attachments; enforce the destination's
               // negotiated per-message cap before import/send.
               next.count <= lane.attachmentLimit else {
             for file in batch { ThreadAttachmentStore.remove(file, scope: scope) }
-            if origin == scope.origin { uploadNoticeByLane[scope.laneID] = "Couldn’t add these attachments to this recipient." }
+            if retainsOwnership(scope) { uploadNoticeByLane[scope.laneID] = "Couldn’t add these attachments to this recipient." }
             return
         }
         saveDraftAttachments(next, scope: scope)
@@ -1647,7 +1956,7 @@ struct LaneThreads: View {
     }
 
     private func migrateLegacyInstinctHistory() {
-        guard !origin.isEmpty else { return }
+        guard !Self.usesScopedStartupCache, !origin.isEmpty else { return }
         let defaults = UserDefaults.standard
         let marker = "mairon.threads.legacyImported.\(origin)"
         guard !defaults.bool(forKey: marker) else { return }
@@ -1657,7 +1966,7 @@ struct LaneThreads: View {
             return
         }
         guard let legacy = try? JSONDecoder().decode([LegacyChatLine].self, from: data) else { return }
-        let threadKey = persistenceKey(for: "instinct")
+        guard let threadKey = persistenceKey(for: "instinct") else { return }
         if let stored = defaults.data(forKey: threadKey),
            (try? JSONDecoder().decode([LaneMessage].self, from: stored)) == nil { return }
         var imported = loadMessages(laneID: "instinct")
@@ -1691,7 +2000,7 @@ struct LaneThreads: View {
     }
 
     private func loadMessages(laneID: String) -> [LaneMessage] {
-        guard let data = UserDefaults.standard.data(forKey: persistenceKey(for: laneID)),
+        guard let key = persistenceKey(for: laneID), let data = UserDefaults.standard.data(forKey: key),
               let saved = try? JSONDecoder().decode([LaneMessage].self, from: data) else { return [] }
         return saved.map { item in
             guard item.delivery == .sending else { return item }
@@ -1706,17 +2015,19 @@ struct LaneThreads: View {
         persistMessages(messages, laneID: selectedLaneID)
     }
 
-    private func persistenceKey(for laneID: String) -> String {
-        "mairon.threads.\(origin).\(laneID)"
+    private func persistenceKey(for laneID: String) -> String? {
+        guard let scope = mutableScope(for: laneID) else { return nil }
+        return mutableKey(scope, purpose: "outbox", legacy: "mairon.threads.\(origin).\(laneID)")
     }
 
     private func persistMessages(_ value: [LaneMessage], laneID: String) {
-        guard !origin.isEmpty,
+        guard let key = persistenceKey(for: laneID),
               let data = try? JSONEncoder().encode(value) else { return }
-        UserDefaults.standard.set(data, forKey: persistenceKey(for: laneID))
+        UserDefaults.standard.set(data, forKey: key)
     }
 
     private func mutateMessages(laneID: String, _ change: (inout [LaneMessage]) -> Void) {
+        guard mutableScope(for: laneID) != nil else { return }
         var values = messagesByLane[laneID] ?? loadMessages(laneID: laneID)
         change(&values)
         messagesByLane[laneID] = values
@@ -1781,7 +2092,7 @@ struct LaneThreads: View {
 
     @discardableResult
     private func markForegroundFailure(_ item: LaneMessage, origin expectedOrigin: String, note: String) -> Bool {
-        guard origin == expectedOrigin else { return false }
+        guard origin == expectedOrigin, mutableScope(for: item.laneID) != nil else { return false }
         let effect = ForegroundChatSendDecision.effect(confirmation: .notSent,
                                                        ownsComposer: ownsForegroundComposer(item, origin: expectedOrigin))
         update(item.id, laneID: item.laneID) { $0.delivery = .failed; $0.statusNote = note }
@@ -1799,31 +2110,32 @@ struct LaneThreads: View {
     }
 
     private func cancelQueued(_ id: UUID) {
-        guard let item = messages.first(where: { $0.id == id && $0.delivery == .queued }) else { return }
+        guard let scope = mutableScope(for: selectedLaneID),
+              let item = messages.first(where: { $0.id == id && $0.delivery == .queued }) else { return }
         mutateMessages(laneID: selectedLaneID) { values in
             values.removeAll { $0.id == id && $0.delivery == .queued }
         }
         for attachment in item.files {
-            ThreadAttachmentStore.remove(attachment, scope: AttachmentScope(origin: origin, laneID: item.laneID))
+            ThreadAttachmentStore.remove(attachment, scope: scope)
         }
     }
 
     private func cancelAttachmentPreparation(_ item: LaneMessage) {
-        guard item.delivery == .sending,
+        guard let scope = mutableScope(for: item.laneID), item.delivery == .sending,
               item.attachment != nil,
               !dispatchedAttachmentIDs.contains(item.id) else { return }
         attachmentTasks[item.id]?.cancel()
         mutateMessages(laneID: item.laneID) { values in values.removeAll { $0.id == item.id } }
         for attachment in item.files {
-            ThreadAttachmentStore.remove(attachment, scope: AttachmentScope(origin: origin, laneID: item.laneID))
+            ThreadAttachmentStore.remove(attachment, scope: scope)
         }
     }
 
     private func removeFailedMessage(_ item: LaneMessage) {
-        guard item.delivery == .failed else { return }
+        guard let scope = mutableScope(for: item.laneID), item.delivery == .failed else { return }
         mutateMessages(laneID: item.laneID) { values in values.removeAll { $0.id == item.id } }
         for attachment in item.files {
-            ThreadAttachmentStore.remove(attachment, scope: AttachmentScope(origin: origin, laneID: item.laneID))
+            ThreadAttachmentStore.remove(attachment, scope: scope)
         }
     }
 
@@ -1839,32 +2151,37 @@ struct LaneThreads: View {
     private func flushQueuedMessages() {
         guard client != nil || Self.fixtureSendMode != nil else { return }
         for lane in lanes where lane.online {
+            guard let scope = mutableScope(for: lane.id) else { continue }
             let laneMessages = messagesByLane[lane.id] ?? loadMessages(laneID: lane.id)
             if messagesByLane[lane.id] == nil {
                 messagesByLane[lane.id] = laneMessages
                 persistMessages(laneMessages, laneID: lane.id)
             }
-            let queued = laneMessages.filter { $0.laneID == lane.id && $0.delivery == .queued }
+            let queued = laneMessages.filter {
+                $0.laneID == lane.id && $0.delivery == .queued && (scope.pairing == nil || $0.revision == scope.revision)
+            }
             guard !laneMessages.contains(where: { $0.delivery == .sending }) else { continue }
             for item in queued.prefix(1) where sendingIDs.insert(item.id).inserted {
                 update(item.id, laneID: item.laneID) {
                     $0.delivery = .sending
                     $0.statusNote = nil
                 }
-                send(item, using: client, expectedOrigin: origin, laneName: lane.name)
+                send(item, using: client, ownership: scope, laneName: lane.name)
             }
         }
     }
 
     private func send(_ item: LaneMessage, using client: InstinctChatClient?,
-                      expectedOrigin: String, laneName: String) {
+                      ownership: AttachmentScope, laneName: String) {
+        let expectedOrigin = ownership.origin
         let task = Task {
             defer {
                 sendingIDs.remove(item.id)
                 attachmentTasks[item.id] = nil
                 dispatchedAttachmentIDs.remove(item.id)
-                if origin == expectedOrigin { flushQueuedMessages() }
+                if retainsOwnership(ownership) { flushQueuedMessages() }
             }
+            guard retainsOwnership(ownership), !Task.isCancelled else { return }
             if let target = item.inReplyTo,
                target.target.lane != item.laneID || !lanes.contains(where: {
                    $0.id == item.laneID && $0.threadedReplies == true && $0.revision == target.revision
@@ -1884,23 +2201,22 @@ struct LaneThreads: View {
                                           note: "This recipient no longer supports these attachments. Nothing was sent.")
                     return
                 }
-                guard origin == expectedOrigin else { return }
+                guard retainsOwnership(ownership) else { return }
                 update(item.id, laneID: item.laneID) {
                     $0.statusNote = "Preparing \(item.fileSummary)…"
                 }
                 do {
                     uploads = try await Task.detached(priority: .userInitiated) {
-                        let scope = AttachmentScope(origin: expectedOrigin, laneID: item.laneID)
-                        return try ThreadAttachmentStore.uploads(item.files, scope: scope)
+                        try ThreadAttachmentStore.uploads(item.files, scope: ownership)
                     }.value
                 } catch {
                     if Task.isCancelled { return }
-                    guard origin == expectedOrigin else { return }
+                    guard retainsOwnership(ownership) else { return }
                     markForegroundFailure(item, origin: expectedOrigin,
                                           note: "An attachment is unavailable. Remove and attach again.")
                     return
                 }
-                guard !Task.isCancelled, origin == expectedOrigin else { return }
+                guard !Task.isCancelled, retainsOwnership(ownership) else { return }
                 dispatchedAttachmentIDs.insert(item.id)
                 update(item.id, laneID: item.laneID) {
                     $0.statusNote = "Uploading \(item.fileSummary)…"
@@ -1930,23 +2246,24 @@ struct LaneThreads: View {
                 return
             }
             #endif
-            guard let client else { return }
+            guard let client, retainsOwnership(ownership), !Task.isCancelled else { return }
             do {
                 let turn = try await client.send(id: item.id, text: item.text,
-                                                 lane: item.laneID, attachments: uploads, revision: item.revision, replyTo: item.inReplyTo?.target)
-                guard origin == expectedOrigin else { return }
+                                                 lane: item.laneID, attachments: uploads, revision: item.revision, replyTo: item.inReplyTo?.target,
+                                                 expectedPairing: ownership.pairing)
+                guard retainsOwnership(ownership) else { return }
                 apply(turn, laneID: item.laneID, origin: expectedOrigin)
                 if turn.state != "replied" {
-                    startPolling(id: item.id, laneID: item.laneID, client: client, origin: expectedOrigin)
+                    startPolling(id: item.id, laneID: item.laneID, ownership: ownership)
                 }
             } catch InstinctClientError.server(409) {
-                guard origin == expectedOrigin else { return }
+                guard retainsOwnership(ownership) else { return }
                 update(item.id, laneID: item.laneID) {
                     $0.delivery = .failed
                     $0.statusNote = "Recipient or request changed. Review the destination before sending."
                 }
             } catch InstinctClientError.notSent {
-                guard origin == expectedOrigin else { return }
+                guard retainsOwnership(ownership) else { return }
                 if ownsForegroundComposer(item, origin: expectedOrigin) {
                     markForegroundFailure(item, origin: expectedOrigin, note: "Nothing was sent. \(laneName) is offline.")
                 } else {
@@ -1957,43 +2274,44 @@ struct LaneThreads: View {
                 }
                 setLaneOnline(laneID: item.laneID, online: false)
             } catch InstinctClientError.server(422) {
-                guard origin == expectedOrigin else { return }
+                guard retainsOwnership(ownership) else { return }
                 update(item.id, laneID: item.laneID) {
                     $0.delivery = .failed
                     $0.statusNote = item.inReplyTo == nil ? "This assistant does not support this attachment. Nothing was sent." : "This recipient can’t accept that reply. Nothing was sent."
                 }
             } catch {
-                guard origin == expectedOrigin else { return }
+                guard retainsOwnership(ownership) else { return }
                 update(item.id, laneID: item.laneID) {
                     $0.delivery = .uncertain
                     $0.statusNote = "Delivery uncertain. Check status before retrying."
                 }
-                startPolling(id: item.id, laneID: item.laneID, client: client, origin: expectedOrigin)
+                startPolling(id: item.id, laneID: item.laneID, ownership: ownership)
             }
         }
         if item.attachment != nil { attachmentTasks[item.id] = task }
     }
 
     private func recheckPendingMessages() {
-        guard let client else { return }
+        guard client != nil else { return }
         for laneMessages in messagesByLane.values {
-            for message in laneMessages where message.delivery == .waiting || message.delivery == .uncertain {
-                startPolling(id: message.id, laneID: message.laneID, client: client, origin: origin)
+            for item in laneMessages where item.delivery == .waiting || item.delivery == .uncertain {
+                guard let scope = mutableScope(for: item.laneID),
+                      scope.pairing == nil || item.revision == scope.revision else { continue }
+                startPolling(id: item.id, laneID: item.laneID, ownership: scope)
             }
         }
     }
 
-    private func startPolling(id: UUID, laneID: String, client: InstinctChatClient,
-                              origin expectedOrigin: String) {
-        guard polling.insert(id).inserted else { return }
+    private func startPolling(id: UUID, laneID: String, ownership: AttachmentScope) {
+        guard retainsOwnership(ownership), polling.insert(id).inserted else { return }
         Task {
             defer { polling.remove(id) }
             let baseDelay = laneID == "instinct" ? 0.5 : 3.0
             let maximumDelay = laneID == "instinct" ? 8.0 : 30.0
             var delay = baseDelay
-            while !Task.isCancelled, scenePhase == .active, origin == expectedOrigin {
+            while !Task.isCancelled, scenePhase == .active, retainsOwnership(ownership) {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                guard origin == expectedOrigin, scenePhase == .active,
+                guard retainsOwnership(ownership), scenePhase == .active,
                       messagesByLane[laneID]?.contains(where: { $0.id == id && $0.delivery != .replied }) == true
                 else { return }
                 switch await checkStatus(for: id, laneID: laneID, schedulePolling: false) {
@@ -2007,19 +2325,18 @@ struct LaneThreads: View {
 
     private func checkStatus(for id: UUID, laneID: String,
                              schedulePolling: Bool = true) async -> LaneStatusCheck {
-        guard let client else { return .failed }
-        let expectedOrigin = origin
+        guard let client, let scope = mutableScope(for: laneID),
+              let item = messagesByLane[laneID]?.first(where: { $0.id == id }),
+              scope.pairing == nil || item.revision == scope.revision else { return .failed }
         do {
-            let turn = try await client.status(id: id, lane: laneID)
-            guard origin == expectedOrigin else { return .failed }
-            apply(turn, laneID: laneID, origin: expectedOrigin)
+            let turn = try await client.status(id: id, lane: laneID, revision: scope.revision, expectedPairing: scope.pairing)
+            guard retainsOwnership(scope) else { return .failed }
+            apply(turn, laneID: laneID, origin: scope.origin)
             if turn.state == "replied" { return .replied }
-            if schedulePolling {
-                startPolling(id: id, laneID: laneID, client: client, origin: expectedOrigin)
-            }
+            if schedulePolling { startPolling(id: id, laneID: laneID, ownership: scope) }
             return .pending
         } catch {
-            guard origin == expectedOrigin else { return .failed }
+            guard retainsOwnership(scope) else { return .failed }
             update(id, laneID: laneID) {
                 if $0.delivery != .replied { $0.statusNote = "Checking again when connected. No resend." }
             }
@@ -2028,7 +2345,8 @@ struct LaneThreads: View {
     }
 
     private func apply(_ turn: ChatTurn, laneID: String, origin expectedOrigin: String) {
-        guard origin == expectedOrigin, turn.lane == nil || turn.lane == laneID else { return }
+        guard let scope = mutableScope(for: laneID), scope.origin == expectedOrigin,
+              turn.lane == nil || turn.lane == laneID else { return }
         let existing = messagesByLane[laneID]?.first(where: { $0.id == turn.id })
         guard let existing, existing.text == turn.text else { return }
         update(turn.id, laneID: laneID) { message in
@@ -2058,7 +2376,7 @@ struct LaneThreads: View {
                 composerFocused = false
             }
             for file in existing.files {
-                ThreadAttachmentStore.remove(file, scope: AttachmentScope(origin: expectedOrigin, laneID: laneID))
+                ThreadAttachmentStore.remove(file, scope: scope)
             }
         }
     }

@@ -1,8 +1,12 @@
 use super::{
-    history::decode_typed_stream, ledger::Ledger, messages, reconciliation::track_trailer, status,
+    history::decode_typed_stream,
+    ledger::{canonical_uuid, Ledger},
+    messages,
+    reconciliation::track_trailer,
+    status,
 };
 use rusqlite::params;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -106,7 +110,6 @@ fn read_paired_reply(
     } else {
         None
     };
-    let marker = format!("MAIRON {id}");
     let mut statement = transaction.prepare(
         "SELECT m.ROWID,m.date,
                 CASE WHEN length(CAST(m.text AS BLOB)) <= 65536 THEN m.text END,
@@ -117,14 +120,15 @@ fn read_paired_reply(
          WHERE j.chat_id=?1 AND h.id=?2 AND m.is_from_me=0 AND m.service='iMessage'
            AND COALESCE(m.date_edited,0)=0 AND COALESCE(m.date_retracted,0)=0
            AND COALESCE(m.associated_message_type,0) NOT BETWEEN 2000 AND 3999
-           AND (instr(lower(m.text),?3)>0 OR instr(m.attributedBody,CAST(?4 AS BLOB))>0 OR m.thread_originator_guid=?5)
-         ORDER BY m.ROWID LIMIT 17"
+           AND (instr(lower(m.text),?3)>0 OR instr(m.attributedBody,CAST(?3 AS BLOB))>0
+                OR instr(m.attributedBody,CAST(?4 AS BLOB))>0 OR m.thread_originator_guid=?5)
+         ORDER BY m.ROWID LIMIT 17",
     )?;
     let mut rows = statement.query(params![
         chat,
         peer,
-        marker.to_ascii_lowercase(),
-        marker,
+        id,
+        id.to_ascii_uppercase(),
         parent.map(|(guid, _)| guid)
     ])?;
     let mut candidate = None;
@@ -149,15 +153,23 @@ fn read_paired_reply(
         };
         let (text, native) = (text.trim(), row.get::<_, Option<String>>(4)?);
         let row_id: i64 = row.get(0)?;
-        let tagged = text.split_once('|').and_then(|(header, body)| {
-            let tag = header.trim().strip_prefix("MAIRON ")?;
-            (tag.eq_ignore_ascii_case(id) && !body.trim().is_empty()).then(|| body.trim())
-        });
+        let tagged = tagged_answer(text, id);
+        let is_tag = text
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("MAIRON"));
         let edge = parent.is_some_and(|(guid, origin_row)| {
             native.as_deref() == Some(guid) && row_id > origin_row
         });
-        let Some(answer) = tagged
-            .or_else(|| (edge && !text.is_empty() && !text.starts_with("MAIRON ")).then_some(text))
+        if tagged.is_some()
+            && parent.is_some()
+            && native.as_deref().is_some_and(|guid| !guid.is_empty())
+            && !edge
+        {
+            // Do not resolve conflicting native and explicit provenance.
+            return Err(ReadError::Ambiguous);
+        }
+        let Some(answer) = tagged.or_else(|| (edge && !text.is_empty() && !is_tag).then_some(text))
         else {
             continue;
         };
@@ -173,6 +185,88 @@ fn read_paired_reply(
         candidate = Some(answer.to_owned());
     }
     Ok(candidate)
+}
+
+fn tagged_answer<'a>(text: &'a str, id: &str) -> Option<&'a str> {
+    let (header, body) = text.split_once('|')?;
+    if header.contains(['\r', '\n']) {
+        return None;
+    }
+    let mut words = header.split_whitespace();
+    let prefix = words.next()?;
+    let target = words.next()?;
+    (prefix.eq_ignore_ascii_case("MAIRON")
+        && target.eq_ignore_ascii_case(id)
+        && words.next().is_none()
+        && !body.trim().is_empty())
+    .then(|| body.trim())
+}
+
+/// Round-robin over a small number of held exact-scope turns per tick.
+/// This runs independently of client status requests. A missing, ambiguous,
+/// inaccessible or partial reply never changes delivery state.
+#[derive(Default)]
+pub(crate) struct Scan {
+    after: Option<String>,
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(crate) struct ScanResult {
+    pub(crate) checked: usize,
+    pub(crate) adopted: usize,
+    pub(crate) unavailable: usize,
+}
+
+impl Scan {
+    pub(crate) fn tick(
+        &mut self,
+        ledger: &Ledger,
+        revision: &str,
+        path: &Path,
+        peer: &str,
+        observed: f64,
+    ) -> Result<ScanResult, status::Error> {
+        const MAX_PER_TICK: usize = 4;
+        let snapshot = ledger
+            .snapshot()
+            .map_err(|_| status::Error(503, "reply readback unavailable"))?;
+        let mut matching: Vec<_> = snapshot
+            .iter()
+            .filter_map(|(key, turn)| {
+                let id = key.strip_prefix("instinct:")?;
+                (canonical_uuid(id)
+                    && !snapshot.contains_key(id)
+                    && turn["id"] == id
+                    && turn["lane"] == "instinct"
+                    && turn["reply_revision"] == revision
+                    && matches!(turn["state"].as_str(), Some("pending" | "uncertain")))
+                .then_some(id)
+            })
+            .collect();
+        matching.sort_unstable();
+        let start = self
+            .after
+            .as_deref()
+            .map_or(0, |after| matching.partition_point(|id| *id <= after));
+        let pending = if start >= matching.len() {
+            &matching[..]
+        } else {
+            &matching[start..]
+        };
+        let mut result = ScanResult::default();
+        self.after = None;
+        for id in pending.iter().take(MAX_PER_TICK) {
+            self.after = Some((*id).to_owned());
+            result.checked += 1;
+            let query = json!({"op":"status","lane":"instinct","id":id,"revision":revision});
+            match refresh_plain(ledger, &query, revision, path, peer, observed) {
+                Ok(receipt) if receipt["state"] == "replied" => result.adopted += 1,
+                Ok(_) => (),
+                Err(_) => result.unavailable += 1,
+            }
+        }
+        Ok(result)
+    }
 }
 
 fn mac_timestamp(stored: i64) -> Option<f64> {
@@ -370,5 +464,67 @@ mod tests {
             read_paired_reply(&fixture.phone, PEER, ID, Some("sent-native"), BASE + 3.0),
             Ok(Some("Native answer".into()))
         );
+    }
+
+    #[test]
+    fn background_adopts_one_paired_reply_with_both_tag_and_native_edge() {
+        let fixture = Fixture::new();
+        let owner = Owner::acquire(&fixture.root).unwrap();
+        let ledger = Ledger::new(&fixture.root);
+        pending(&ledger);
+        // Shape mirrors the verified Mac pair. Identifiers, text and values
+        // here are fabricated and do not carry live chat data.
+        let guid = "fixture-outgoing-guid";
+        let key = format!("instinct:{ID}");
+        let original = ledger.snapshot().unwrap().remove(&key).unwrap();
+        let mut with_guid = original.clone();
+        with_guid["message_guid"] = json!(guid);
+        ledger.replace_held(&key, &original, with_guid).unwrap();
+        for n in 1..=4 {
+            let id = format!("00000000-0000-0000-0000-{n:012x}");
+            ledger
+                .reserve(&id, "Earlier held draft", REV, BASE + 3.0, true)
+                .unwrap();
+        }
+        let db = Connection::open(&fixture.phone).unwrap();
+        db.execute("INSERT INTO message VALUES (?1,700000000000,'Fixture outgoing',NULL,NULL,0,NULL,1,'iMessage',0,0,0)",[guid]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,1)", [])
+            .unwrap();
+        let reply = format!("MAIRON  {ID} | Verified fixture answer");
+        db.execute("INSERT INTO message VALUES ('fixture-reply-guid',703000000000,?1,NULL,?2,0,1,0,'iMessage',0,0,0)",params![reply,guid]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        drop(db);
+        let unchanged = fs::read(&fixture.phone).unwrap();
+        let mut scan = Scan::default();
+        assert_eq!(
+            scan.tick(&ledger, REV, &fixture.phone, PEER, BASE + 710.0)
+                .unwrap(),
+            ScanResult {
+                checked: 4,
+                adopted: 0,
+                unavailable: 0
+            }
+        );
+        assert_eq!(
+            scan.tick(&ledger, REV, &fixture.phone, PEER, BASE + 711.0)
+                .unwrap(),
+            ScanResult {
+                checked: 1,
+                adopted: 1,
+                unavailable: 0
+            }
+        );
+        assert_eq!(fs::read(&fixture.phone).unwrap(), unchanged);
+        drop(owner);
+        let _owner = Owner::acquire(&fixture.root).unwrap();
+        let row = Ledger::new(&fixture.root)
+            .snapshot()
+            .unwrap()
+            .remove(&key)
+            .unwrap();
+        assert_eq!(row["state"], "replied");
+        assert_eq!(row["reply"], "Verified fixture answer");
+        assert_eq!(row["message_guid"], guid);
     }
 }

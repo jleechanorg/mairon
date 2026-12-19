@@ -20,18 +20,22 @@ use tiny_http::{Header, Request, Response, Server};
 
 // This is injected only in isolated replay. The real process adapter is not wired
 // into a listening service until the remaining production contracts are ported.
-type FixtureAdapter<'a> = &'a dyn Fn(i64, &str) -> Result<Vec<u8>, imsg_process::Error>;
+pub(crate) type FixtureAdapter<'a> = &'a dyn Fn(i64, &str) -> Result<Vec<u8>, imsg_process::Error>;
 
 /// Fixture-only adapter for proving request, auth and lifecycle parity without
 /// starting the incomplete replacement against any live configuration.
 pub(crate) struct FixtureHttp {
     pub(crate) server: Server,
+    routes: Routes,
+}
+
+pub(crate) struct Routes {
     bearer: String,
     peer: Option<String>,
     ledger: Ledger,
     instinct_presence: Mutex<LaneCache<messages::Readiness>>,
     instinct_revision: String,
-    // Kept after the server so server shutdown completes before relinquishing ownership.
+    // A listening service owns this guard until it has drained all requests.
     _owner: Owner,
 }
 
@@ -45,10 +49,7 @@ pub(crate) enum BindError {
 impl FixtureHttp {
     pub(crate) fn bind(state: &Path, port: u16) -> Result<Self, BindError> {
         let owner = Owner::acquire(state).map_err(BindError::Owner)?;
-        let bearer = owner.token().map_err(BindError::Owner)?;
-        let peer = owner.peer().map_err(BindError::Owner)?;
-        let instinct_revision =
-            app_history::instinct_revision(bearer.as_bytes(), peer.as_deref().unwrap_or(""));
+        let routes = Routes::from_owner(owner, state)?;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(|err| {
             if err.kind() == ErrorKind::AddrInUse {
                 BindError::Occupied
@@ -57,8 +58,82 @@ impl FixtureHttp {
             }
         })?;
         let server = Server::from_listener(listener, None).map_err(|_| BindError::Unavailable)?;
+        Ok(Self { server, routes })
+    }
+
+    pub(crate) fn refresh_instinct_presence(&self, database: &Path, clock: impl Fn() -> u64) {
+        self.routes.refresh_instinct_presence(database, clock);
+    }
+
+    pub(crate) fn refresh_instinct_with(
+        &self,
+        clock: impl Fn() -> u64,
+        probe: impl FnOnce() -> messages::Readiness,
+    ) {
+        self.routes.refresh_instinct_with(clock, probe);
+    }
+
+    pub(crate) fn reply(&self, req: Request, database: &Path, now: u64) {
+        self.reply_with_adapter(req, database, now, None);
+    }
+
+    pub(crate) fn reply_with_adapter(
+        &self,
+        mut req: Request,
+        database: &Path,
+        now: u64,
+        adapter: Option<FixtureAdapter<'_>>,
+    ) {
+        let method = req.method().as_str().to_owned();
+        let path = req.url().to_owned();
+        // Duplicate headers are ambiguous and never authorize a request.
+        let mut headers = req
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Authorization"));
+        let bearer = headers
+            .next()
+            .map(|header| header.value.as_str().to_owned());
+        let bearer = if headers.next().is_none() {
+            bearer
+        } else {
+            None
+        };
+        let parsed = wire::decode(
+            &method,
+            &path,
+            bearer.as_deref(),
+            &self.routes.bearer,
+            |bound| {
+                let mut body = Vec::new();
+                req.as_reader()
+                    .take(bound as u64)
+                    .read_to_end(&mut body)
+                    .ok()
+                    .map(|_| body)
+            },
+        );
+        let (status, body) = match parsed {
+            Err(wire::Rejection(code, error)) => (code, json!({"error": error})),
+            Ok(action) => self
+                .routes
+                .respond_to_fixture_action(action, database, now, adapter),
+        };
+        let response = Response::from_string(body.to_string())
+            .with_status_code(status)
+            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+            .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
+        let _ = req.respond(response);
+    }
+}
+
+impl Routes {
+    pub(crate) fn from_owner(owner: Owner, state: &Path) -> Result<Self, BindError> {
+        let bearer = owner.token().map_err(BindError::Owner)?;
+        let peer = owner.peer().map_err(BindError::Owner)?;
+        let instinct_revision =
+            app_history::instinct_revision(bearer.as_bytes(), peer.as_deref().unwrap_or(""));
         Ok(Self {
-            server,
             bearer,
             peer,
             ledger: Ledger::new(state),
@@ -66,6 +141,10 @@ impl FixtureHttp {
             instinct_revision,
             _owner: owner,
         })
+    }
+
+    pub(crate) fn bearer(&self) -> &str {
+        &self.bearer
     }
 
     /// Explicit fixture background tick. No request handler calls this method.
@@ -96,52 +175,7 @@ impl FixtureHttp {
         }
     }
 
-    pub(crate) fn reply(&self, req: Request, database: &Path, now: u64) {
-        self.reply_with_adapter(req, database, now, None);
-    }
-
-    pub(crate) fn reply_with_adapter(
-        &self,
-        mut req: Request,
-        database: &Path,
-        now: u64,
-        adapter: Option<FixtureAdapter<'_>>,
-    ) {
-        let method = req.method().as_str().to_owned();
-        let path = req.url().to_owned();
-        // Duplicate headers are ambiguous and never authorize a request.
-        let mut headers = req
-            .headers()
-            .iter()
-            .filter(|h| h.field.equiv("Authorization"));
-        let bearer = headers
-            .next()
-            .map(|header| header.value.as_str().to_owned());
-        let bearer = if headers.next().is_none() {
-            bearer
-        } else {
-            None
-        };
-        let parsed = wire::decode(&method, &path, bearer.as_deref(), &self.bearer, |bound| {
-            let mut body = Vec::new();
-            req.as_reader()
-                .take(bound as u64)
-                .read_to_end(&mut body)
-                .ok()
-                .map(|_| body)
-        });
-        let (status, body) = match parsed {
-            Err(wire::Rejection(code, error)) => (code, json!({"error": error})),
-            Ok(action) => self.respond_to_fixture_action(action, database, now, adapter),
-        };
-        let response = Response::from_string(body.to_string())
-            .with_status_code(status)
-            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
-            .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
-        let _ = req.respond(response);
-    }
-
-    fn respond_to_fixture_action(
+    pub(crate) fn respond_to_fixture_action(
         &self,
         action: wire::Request,
         database: &Path,

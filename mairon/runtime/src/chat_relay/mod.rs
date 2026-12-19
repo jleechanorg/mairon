@@ -12,6 +12,7 @@ mod lifecycle;
 mod messages;
 mod reconciliation;
 mod send_receipt;
+mod staged_service;
 mod status;
 mod thread_codec;
 mod verification;
@@ -29,4 +30,35 @@ pub(crate) fn verify_current_profile(state: &std::path::Path) -> Result<i32, Str
     let (code, payload) = verification::profile_readiness(state, &db);
     println!("{payload}");
     Ok(if code == 200 { 0 } else { 1 })
+}
+
+/// Run only an explicitly marked fixture. No live profile, listener port or write adapter.
+#[cfg(target_os = "macos")]
+pub(crate) fn serve_isolated_replay(state: &std::path::Path) -> Result<i32, String> {
+    let relay = staged_service::StagedService::prepare(state)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(8)
+        .build()
+        .map_err(|_| "isolated replay runtime unavailable")?;
+    runtime.block_on(async {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut term = signal(SignalKind::terminate()).map_err(|_| "signal registration failed")?;
+        let mut interrupt =
+            signal(SignalKind::interrupt()).map_err(|_| "signal registration failed")?;
+        relay
+            .serve(
+                |address| {
+                    println!(
+                        "{}",
+                        serde_json::json!({"mode":"isolated-replay","listener":address.to_string()})
+                    )
+                },
+                async {
+                    tokio::select! { _ = term.recv() => {}, _ = interrupt.recv() => {}, }
+                },
+            )
+            .await
+    })?;
+    Ok(0)
 }

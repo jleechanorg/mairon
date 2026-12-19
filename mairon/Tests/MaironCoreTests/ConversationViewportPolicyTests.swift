@@ -63,6 +63,8 @@ final class ConversationViewportPolicyTests: XCTestCase {
         let live = ConversationViewportPolicy.Tail(id: "live", time: 20)
         XCTAssertNil(policy.update(visit: "one", tail: live))
         XCTAssertFalse(policy.permitsInitialPlacement(scheduled, visit: "one"))
+        XCTAssertFalse(policy.needsPlacementGeometry(visit: "one"))
+        XCTAssertTrue(policy.needsPlacementGeometry(visit: "another"))
         XCTAssertFalse(policy.canRealignForKeyboard)
         XCTAssertTrue(policy.hasNewContent)
     }

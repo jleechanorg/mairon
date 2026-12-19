@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod chat_relay;
 mod gateway;
 mod placement;
 mod proposal;

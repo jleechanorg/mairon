@@ -1,0 +1,546 @@
+use super::{
+    lifecycle::{Owner, OwnerError},
+    messages::{self, Readiness},
+    wire::{self, Operation, Rejection},
+};
+use rusqlite::{params, Connection};
+use serde_json::json;
+use std::{
+    fs,
+    io::ErrorKind,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::PathBuf,
+};
+
+const PEER: &str = "+12025550103";
+const TOKEN: &str = "synthetic-bearer-32-chars-minimum";
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> Self {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("mairon-rust-relay-{}-{n}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn wrong_bearer_and_unknown_path_never_consume_body() {
+    let body = |_| panic!("unauthorized request tried to read a body");
+    let routes = [
+        (
+            "POST",
+            "/v1/chat",
+            Some("Bearer wrong"),
+            Rejection(401, "unauthorized"),
+        ),
+        (
+            "POST",
+            "/v1/chat?escape=true",
+            None,
+            Rejection(404, "not found"),
+        ),
+        ("GET", "/v1/chat", None, Rejection(404, "not found")),
+        ("GET", "/v1/readiness", None, Rejection(401, "unauthorized")),
+    ];
+    for (method, path, auth, expected) in routes {
+        assert_eq!(
+            wire::decode(method, path, auth, TOKEN, body).err(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn existing_operations_keep_distinct_wire_names() {
+    let auth = format!("Bearer {TOKEN}");
+    let readiness = wire::decode("GET", "/v1/readiness", Some(&auth), TOKEN, |_| {
+        panic!("readiness is bodyless")
+    })
+    .unwrap();
+    assert_eq!(readiness.operation, Operation::Readiness);
+    for (name, want) in [
+        ("ping", Operation::Ping),
+        ("thread", Operation::Thread),
+        ("lanes", Operation::Lanes),
+        ("send", Operation::Send),
+        ("status", Operation::Status),
+        ("app_send", Operation::AppSend),
+        ("app_history", Operation::AppHistory),
+        ("app_remove", Operation::AppRemove),
+        ("media", Operation::Media),
+        ("reviews", Operation::Reviews),
+        ("decide", Operation::Decide),
+    ] {
+        let body = json!({"op": name});
+        let got = wire::decode("POST", "/v1/chat", Some(&auth), TOKEN, |_| {
+            Some(serde_json::to_vec(&body).unwrap())
+        })
+        .unwrap();
+        assert_eq!(got.operation, want);
+        assert_eq!(got.payload, body);
+    }
+}
+
+#[test]
+fn owner_guard_preserves_pairing_and_ledger_and_recovers_after_exit() {
+    let fixture = Fixture::new();
+    let state = &fixture.0;
+    let write = |name: &str, data: &str| {
+        let path = state.join(name);
+        fs::write(&path, data.as_bytes()).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write("bearer", TOKEN);
+    write("peer", PEER);
+    write("chat-ledger.json", "{\"pending\": true}\n");
+    write("decision.lock", "old lock");
+    {
+        let first = Owner::acquire(state).unwrap();
+        assert_eq!(first.token().unwrap(), TOKEN);
+        assert_eq!(first.peer().unwrap().as_deref(), Some(PEER));
+        assert_eq!(Owner::acquire(state).err(), Some(OwnerError::AlreadyOwned));
+    }
+    assert!(Owner::acquire(state).is_ok());
+    fs::set_permissions(state.join("bearer"), fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        Owner::acquire(state).unwrap().token().err(),
+        Some(OwnerError::UnsafeState)
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("chat-ledger.json")).unwrap(),
+        "{\"pending\": true}\n"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("decision.lock")).unwrap(),
+        "old lock"
+    );
+}
+
+#[test]
+fn messages_readiness_checks_only_a_unique_exact_private_destination() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("chat.db");
+    assert_eq!(
+        messages::readiness(&path, Some(PEER)),
+        Readiness::MissingStore
+    );
+    assert_eq!(messages::readiness(&path, None), Readiness::Unconfigured);
+    assert_eq!(
+        messages::classify_open(ErrorKind::PermissionDenied).wire(),
+        (503, "messages_access_denied")
+    );
+    assert_eq!(
+        messages::classify_open(ErrorKind::Other),
+        Readiness::StoreUnavailable
+    );
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE chat(chat_identifier, service_name, style, guid)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 43, 'group')",
+        params![PEER],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'SMS', 45, 'sms')",
+        params![PEER],
+    )
+    .unwrap();
+    assert_eq!(
+        messages::readiness(&path, Some(PEER)),
+        Readiness::DestinationUnavailable
+    );
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 45, 'right')",
+        params![PEER],
+    )
+    .unwrap();
+    assert_eq!(messages::one_to_one(&path, PEER), Ok((3, "right".into())));
+    assert_eq!(
+        messages::readiness(&path, Some(PEER)).wire(),
+        (200, "ready")
+    );
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 45, 'ambiguous')",
+        params![PEER],
+    )
+    .unwrap();
+    assert_eq!(
+        messages::readiness(&path, Some(PEER)),
+        Readiness::DestinationUnavailable
+    );
+}
+
+#[test]
+fn discovery_returns_completed_local_lane_without_waiting_on_slow_remote_lane() {
+    use super::lane_cache::LaneCache;
+    let mut cache = LaneCache::new(5, 15);
+    let configured = [
+        (String::from("instinct"), String::from("one")),
+        (String::from("dot"), String::from("two")),
+    ];
+    let mut pending = cache.prepare(&configured, 0);
+    assert_eq!(pending.len(), 2);
+    let local = pending.remove(0);
+    assert!(cache.finish(local, 1, true));
+    assert_eq!(cache.peek("instinct", "one", 2), Some(&true));
+    assert_eq!(cache.peek("dot", "two", 2), None);
+    assert!(cache.prepare(&configured, 2).is_empty());
+    let local_refresh = cache.prepare(&configured, 6).pop().unwrap();
+    assert_eq!(cache.peek("instinct", "one", 6), Some(&true));
+    assert!(cache.finish(local_refresh, 7, false));
+    assert_eq!(cache.peek("instinct", "one", 7), Some(&false));
+    assert_eq!(cache.peek("instinct", "one", 22), None);
+    assert!(cache.finish(pending.remove(0), 24, true));
+    assert_eq!(cache.peek("dot", "two", 24), Some(&true));
+}
+
+#[test]
+fn cached_lane_never_survives_scope_change_or_accepts_obsolete_refresh() {
+    use super::lane_cache::LaneCache;
+    let mut cache = LaneCache::new(5, 15);
+    let first = [(String::from("instinct"), String::from("old"))];
+    let changed = [(String::from("instinct"), String::from("new"))];
+    let obsolete = cache.prepare(&first, 0).pop().unwrap();
+    let current = cache.prepare(&changed, 1).pop().unwrap();
+    assert!(!cache.finish(obsolete, 2, true));
+    assert_eq!(cache.peek("instinct", "new", 2), None);
+    assert!(cache.finish(current, 3, false));
+    assert_eq!(cache.peek("instinct", "old", 3), None);
+    assert_eq!(cache.peek("instinct", "new", 3), Some(&false));
+    assert!(cache.prepare(&[], 4).is_empty());
+    assert_eq!(cache.peek("instinct", "new", 4), None);
+}
+
+#[test]
+fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
+    use super::http::{BindError, FixtureHttp};
+    use std::{
+        io::{Read, Write},
+        net::{TcpListener, TcpStream},
+        time::Duration,
+    };
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let path = root.join("chat.db");
+    let ledger = "{\"instinct:old-turn\":{\"state\":\"pending\",\"timeline\":{\"dispatch\":42}}}\n";
+    for (name, body) in [
+        ("bearer", TOKEN),
+        ("peer", PEER),
+        ("chat-ledger.json", ledger),
+    ] {
+        fs::write(root.join(name), body).unwrap();
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let incumbent = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    assert_eq!(
+        FixtureHttp::bind(root, incumbent.local_addr().unwrap().port()).err(),
+        Some(BindError::Occupied)
+    );
+    drop(incumbent);
+    let relay = FixtureHttp::bind(root, 0).unwrap();
+    assert_eq!(
+        FixtureHttp::bind(root, 0).err(),
+        Some(BindError::Owner(OwnerError::AlreadyOwned))
+    );
+    let serve_once = |relay: &FixtureHttp, request: String| {
+        let addr = relay.server.server_addr().to_ip().unwrap();
+        assert!(addr.ip().is_loopback());
+        let mut client = TcpStream::connect(addr).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        client.write_all(request.as_bytes()).unwrap();
+        relay.reply(
+            relay
+                .server
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap(),
+            &path,
+        );
+        let mut wire = String::new();
+        client.read_to_string(&mut wire).unwrap();
+        let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+        assert!(head
+            .to_ascii_lowercase()
+            .contains("cache-control: no-store"));
+        (
+            head.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        )
+    };
+    let ready_get = || {
+        format!("GET /v1/readiness HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n")
+    };
+    assert_eq!(
+        serve_once(&relay, ready_get()),
+        (
+            503,
+            json!({"listener":"ready", "messages":"messages_store_missing"})
+        )
+    );
+    drop(relay);
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE chat (chat_identifier, service_name, style, guid)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 45, 'right')",
+        params![PEER],
+    )
+    .unwrap();
+    drop(db);
+    let relay = FixtureHttp::bind(root, 0).unwrap();
+    assert_eq!(
+        serve_once(&relay, ready_get()),
+        (200, json!({"listener":"ready", "messages":"ready"}))
+    );
+    let body = r#"{"op":"ping","lane":"instinct"}"#;
+    let post = format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+    assert_eq!(serve_once(&relay, post), (200, json!({"ok":true})));
+    assert_eq!(
+        fs::read_to_string(root.join("chat-ledger.json")).unwrap(),
+        ledger
+    );
+}
+
+#[test]
+fn reader_keeps_python_epoch_and_tokens_and_rejects_cross_lane_cursors() {
+    use super::thread_codec::{attachment_token, epoch, Cursor, InvalidThread, ThreadQuery};
+    assert_eq!(
+        epoch(TOKEN.as_bytes(), 29, "test-chat-☃️\ndelegate"),
+        "a5d13c95c0fcc1d8c18734e930ef6334ae626cf9fd4249a84008bd2844b1c0fe"
+    );
+    assert_eq!(
+        attachment_token(TOKEN.as_bytes(), "reply-guid", 43),
+        "38fedaba27cfb1b1415fcac3239e894b"
+    );
+    let cursor = "v3:8:00000000000000aa";
+    assert_eq!(Cursor::from_wire(cursor).unwrap().wire(), cursor);
+    for invalid in [
+        "v2:8:00000000000000aa",
+        "v3:-1:00000000000000aa",
+        "v3:8:00000000000000AA",
+        "v3:8:00000000000000aa:extra",
+        "v3:9999999999999999:00000000000000aa",
+    ] {
+        assert_eq!(Cursor::from_wire(invalid), Err(InvalidThread));
+    }
+    let valid =
+        ThreadQuery::parse(&json!({"op":"thread","after":cursor,"wait_ms":10000,"limit":200}))
+            .unwrap();
+    assert!(valid.before.is_none());
+    assert_eq!(valid.after.unwrap().row_id, 8);
+    assert_eq!((valid.wait_ms, valid.limit), (10000, 200));
+    for invalid in [
+        json!({"op":"thread","lane":"dot"}),
+        json!({"op":"thread","wait_ms":1}),
+        json!({"op":"thread","limit":true}),
+        json!({"op":"thread","before":cursor,"after":cursor}),
+        json!({"op":"thread","after":cursor,"wait_ms":10001}),
+        json!({"op":"thread","peer":"unscoped"}),
+    ] {
+        assert_eq!(ThreadQuery::parse(&invalid), Err(InvalidThread));
+    }
+}
+
+#[test]
+fn text_thread_matches_scope_epoch_and_cursor_contract() {
+    use super::{
+        history::{plain_fixture_page, HistoryError},
+        thread_codec::{epoch, ThreadQuery},
+    };
+    let fixture = Fixture::new();
+    let path = fixture.0.join("chat.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TABLE chat(chat_identifier, service_name, style, guid);
+        CREATE TABLE handle(id);
+        CREATE TABLE chat_message_join(chat_id, message_id);
+        CREATE TABLE message(guid,date,is_from_me,text,attributedBody,handle_id,cache_has_attachments,
+           thread_originator_guid,date_edited,date_retracted,associated_message_type);").unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 45, 'right')",
+        [PEER],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES ('other', 'iMessage', 45, 'wrong')",
+        [],
+    )
+    .unwrap();
+    db.execute("INSERT INTO handle VALUES (?1)", [PEER])
+        .unwrap();
+    for (id, chat, guid, message) in [
+        (1, 1, "a", "first"),
+        (2, 2, "z", "do not expose"),
+        (3, 1, "b", "second"),
+    ] {
+        db.execute(
+            "INSERT INTO message VALUES (?1, ?2, 0, ?3, NULL, 1, 0, NULL, 0, 0, 0)",
+            params![guid, id, message],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO chat_message_join VALUES (?1, ?2)",
+            params![chat, id],
+        )
+        .unwrap();
+    }
+    let read = |value| {
+        plain_fixture_page(
+            &path,
+            PEER,
+            TOKEN.as_bytes(),
+            &ThreadQuery::parse(&value).unwrap(),
+        )
+    };
+    let latest = read(json!({"op":"thread","limit":1})).unwrap();
+    assert_eq!(latest["items"][0]["guid"], "b");
+    assert_eq!(latest["epoch"], epoch(TOKEN.as_bytes(), 1, "right"));
+    assert_eq!(latest["next_after"], "v3:3:e3b0c44298fc1c14");
+    assert_eq!(latest["prev_before"], "v3:3:e3b0c44298fc1c14");
+    assert_eq!(latest["has_earlier"], true);
+    let older = read(json!({"op":"thread","before":"v3:3:e3b0c44298fc1c14","limit":1})).unwrap();
+    assert_eq!(older["items"][0]["guid"], "a");
+    assert_eq!(older["next_after"], serde_json::Value::Null);
+    let next = read(json!({"op":"thread","after":"v3:1:e3b0c44298fc1c14","limit":1})).unwrap();
+    assert_eq!(next["items"][0]["guid"], "b");
+    assert_eq!(next["has_more"], false);
+    assert_eq!(
+        read(json!({"op":"thread","after":"v3:4:e3b0c44298fc1c14"})).unwrap()["reset"],
+        true
+    );
+    db.execute(
+        "UPDATE message SET cache_has_attachments = 1 WHERE guid='b'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        read(json!({"op":"thread"})),
+        Err(HistoryError::UnportedFixture)
+    );
+}
+
+#[test]
+fn one_reservation_survives_a_crash_without_redispatch_or_old_ledger_rewrite() {
+    use super::ledger::{Error, Ledger, Reservation};
+    const ID: &str = "f0a1640d-9c12-41ba-884c-2b3d591b0241";
+    let fixture = Fixture::new();
+    let path = fixture.0.join("chat-ledger.json");
+    let old = json!({"instinct:older-turn":{"state":"pending","timeline":{"dispatch":17},"unknown":true}});
+    fs::write(&path, old.to_string()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let revision = "a".repeat(64);
+    {
+        let _first = Owner::acquire(&fixture.0).unwrap();
+        let ledger = Ledger::new(&fixture.0);
+        assert!(matches!(
+            ledger.reserve_plain(ID, "message", &revision, 123.),
+            Ok(Reservation::Reserved(_))
+        ));
+        // No acceptance: this represents a crash after reserve, before durable receipt.
+    }
+    let _after_restart = Owner::acquire(&fixture.0).unwrap();
+    let ledger = Ledger::new(&fixture.0);
+    let Ok(Reservation::Existing(held)) = ledger.reserve_plain(ID, "message", &revision, 0.) else {
+        panic!("the original idempotency key must not redispatch");
+    };
+    assert_eq!(held["state"], "uncertain");
+    assert_eq!(held["timeline"]["dispatch"], 123.);
+    assert_eq!(
+        ledger.reserve_plain(ID, "changed", &revision, 124.),
+        Err(Error::Conflict)
+    );
+    assert_eq!(
+        ledger.reserve_plain(ID, "message", &"b".repeat(64), 124.),
+        Err(Error::Conflict)
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["instinct:older-turn"], old["instinct:older-turn"]);
+    let other = "abcd0000-0000-0000-0000-000000000001";
+    let Ok(Reservation::Reserved(dispatch)) =
+        ledger.reserve_plain(other, "second", &revision, 134.)
+    else {
+        panic!("new turn was not reserved");
+    };
+    ledger.mark_accepted(dispatch, 135.).unwrap();
+    let Ok(Reservation::Existing(accepted)) =
+        ledger.reserve_plain(other, "second", &revision, 155.)
+    else {
+        panic!("a completed local acceptance must never redispatch either");
+    };
+    assert_eq!(accepted["state"], "pending");
+    assert_eq!(
+        accepted["timeline"],
+        json!({"dispatch":134., "accepted":135.})
+    );
+}
+
+#[test]
+fn existing_messages_cli_contract_keeps_payload_one_argument_and_filters_replies() {
+    use super::imsg_contract::{self, TaggedReply};
+    let content = "Literal text with $ and quotes ' and a\nnew line";
+    let argv = imsg_contract::send_argv(12, content, Some(std::path::Path::new("/fixture/a file")))
+        .unwrap();
+    assert_eq!(
+        argv,
+        [
+            "send",
+            "--chat-id",
+            "12",
+            "--text",
+            content,
+            "--file",
+            "/fixture/a file",
+            "--json"
+        ]
+    );
+    assert!(imsg_contract::history_argv(0).is_err());
+    assert_eq!(
+        imsg_contract::history_argv(12).unwrap(),
+        [
+            "history",
+            "--chat-id",
+            "12",
+            "--limit",
+            "100",
+            "--attachments",
+            "--json"
+        ]
+    );
+    let id = "f0a1640d-9c12-41ba-884c-2b3d591b0241";
+    let rows = [
+        json!({"is_from_me":false,"sender":"unrelated","text":format!("MAIRON {id} | wrong peer")}),
+        json!({"is_from_me":true,"sender":PEER,"text":format!("MAIRON {id} | mine")}),
+        json!({"is_from_me":false,"sender":PEER,"text":"MAIRON a1b2c3d4-0000-0000-0000-000000000001 | different turn"}),
+        json!({"is_from_me":false,"sender":PEER,"text":format!("MAIRON {id} | correct"),"attachments":[
+             {"id":"image","path":"/fixture/image"},{"id":"no path"}]}),
+    ];
+    let output = rows
+        .iter()
+        .map(serde_json::Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        imsg_contract::tagged_reply(output.as_bytes(), PEER, id).unwrap(),
+        Some(TaggedReply {
+            text: "correct".into(),
+            attachment_ids: vec!["image".into()]
+        })
+    );
+}

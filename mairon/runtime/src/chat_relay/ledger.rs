@@ -1,0 +1,198 @@
+use serde_json::{json, Map, Value};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{ErrorKind, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+};
+
+static TEMP: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) struct Ledger {
+    directory: PathBuf,
+    transaction: Mutex<()>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    Unavailable,
+    Invalid,
+    Conflict,
+}
+#[derive(Debug, PartialEq)]
+pub(crate) enum Reservation {
+    Reserved(Dispatch),
+    Existing(Value),
+}
+#[derive(Debug, PartialEq)]
+pub(crate) struct Dispatch {
+    key: String,
+    revision: String,
+}
+
+impl Ledger {
+    /// Must only be used while holding the process-wide relay owner lock.
+    pub(crate) fn new(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_owned(),
+            transaction: Mutex::new(()),
+        }
+    }
+
+    /// Reserves one exact plain Instinct turn. No call to `imsg` is allowed
+    /// until `Reserved` is returned. Duplicates never yield another dispatch.
+    /// Later port stages must validate recipient/parent/upload before reserve.
+    pub(crate) fn reserve_plain(
+        &self,
+        id: &str,
+        text: &str,
+        revision: &str,
+        dispatch: f64,
+    ) -> Result<Reservation, Error> {
+        if !canonical_uuid(id)
+            || text.trim().is_empty()
+            || text.chars().count() > 12000
+            || revision.len() != 64
+            || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+            || !dispatch.is_finite()
+            || dispatch < 0.0
+        {
+            return Err(Error::Invalid);
+        }
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let key = format!("instinct:{id}");
+        let mut snapshot = self.snapshot()?;
+        match (snapshot.get(&key), snapshot.get(id)) {
+            (Some(_), Some(_)) => return Err(Error::Conflict), // Ambiguous legacy key. Never guess.
+            (None, Some(_)) => return Err(Error::Conflict), // Read or migrate legacy by explicit policy, not at startup.
+            (Some(turn), None)
+                if turn["state"] != "removed"
+                    && turn["text"] == text
+                    && turn["lane"] == "instinct"
+                    && turn["reply_revision"] == revision
+                    && turn["reply_to"].is_null()
+                    && turn["upload"].is_null()
+                    && turn["app_history"] != true =>
+            {
+                return Ok(Reservation::Existing(turn.clone()));
+            }
+            (Some(_), None) => return Err(Error::Conflict),
+            (None, None) => (),
+        }
+        snapshot.insert(key.clone(), json!({"id":id,"lane":"instinct","text":text,"reply":null,
+            "state":"uncertain","media":[],"lane_config":{"kind":"imessage","endpoint":null},
+            "reply_revision":revision,"reply_to":null,"upload":null,"timeline":{"dispatch":dispatch}}));
+        self.publish(&snapshot)?;
+        Ok(Reservation::Reserved(Dispatch {
+            key,
+            revision: revision.to_owned(),
+        }))
+    }
+
+    /// An adapter acceptance receipt is required to move uncertain → pending.
+    /// A denied readiness or a crash never calls this and never resends.
+    pub(crate) fn mark_accepted(&self, dispatch: Dispatch, accepted: f64) -> Result<(), Error> {
+        if !accepted.is_finite() || accepted < 0.0 {
+            return Err(Error::Invalid);
+        }
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut snapshot = self.snapshot()?;
+        let turn = snapshot.get_mut(&dispatch.key).ok_or(Error::Conflict)?;
+        if turn["state"] != "uncertain" || turn["reply_revision"] != dispatch.revision {
+            return Err(Error::Conflict);
+        }
+        let timeline = turn
+            .get_mut("timeline")
+            .and_then(Value::as_object_mut)
+            .ok_or(Error::Conflict)?;
+        let started = timeline
+            .get("dispatch")
+            .and_then(Value::as_f64)
+            .ok_or(Error::Conflict)?;
+        if accepted < started {
+            return Err(Error::Invalid);
+        }
+        timeline
+            .entry("accepted")
+            .or_insert_with(|| json!(accepted));
+        turn["state"] = json!("pending");
+        self.publish(&snapshot)
+    }
+
+    fn snapshot(&self) -> Result<Map<String, Value>, Error> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(self.directory.join("chat-ledger.json"))
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Map::new()),
+            Err(_) => return Err(Error::Unavailable),
+        };
+        let meta = file.metadata().map_err(|_| Error::Unavailable)?;
+        if !meta.is_file()
+            || meta.nlink() != 1
+            || meta.mode() & 0o077 != 0
+            || meta.uid() != unsafe { libc::getuid() }
+        {
+            return Err(Error::Unavailable);
+        }
+        serde_json::from_reader(file).map_err(|_| Error::Unavailable)
+    }
+
+    fn publish(&self, state: &Map<String, Value>) -> Result<(), Error> {
+        // The temporary file stays in private state, not /tmp. A crash while
+        // writing cannot replace/clear the authoritative ledger.
+        let temp = loop {
+            let n = TEMP.fetch_add(1, Ordering::Relaxed);
+            let path = self
+                .directory
+                .join(format!(".rust-chat-ledger-{}-{n}", std::process::id()));
+            match OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let write = serde_json::to_writer(&mut file, state)
+                        .map_err(|_| Error::Unavailable)
+                        .and_then(|_| {
+                            file.flush()
+                                .and_then(|_| file.sync_all())
+                                .map_err(|_| Error::Unavailable)
+                        });
+                    if write.is_err() {
+                        let _ = fs::remove_file(&path);
+                        write?;
+                    }
+                    break path;
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(Error::Unavailable),
+            }
+        };
+        if fs::rename(&temp, self.directory.join("chat-ledger.json")).is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err(Error::Unavailable);
+        }
+        File::open(&self.directory)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| Error::Unavailable)
+    }
+}
+
+fn canonical_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, b)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}

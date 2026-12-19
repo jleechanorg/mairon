@@ -1,0 +1,128 @@
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
+    path::Path,
+};
+
+const MAX_SETTING: usize = 8192;
+
+/// Lock ownership outlives the listener and watcher. Closing the descriptor,
+/// even on a crash, releases it. Never unlink the lock inode at shutdown.
+pub(crate) struct Owner {
+    _lock: File,
+    directory: File,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum OwnerError {
+    AlreadyOwned,
+    UnsafeState,
+    Unavailable,
+}
+
+impl Owner {
+    pub(crate) fn acquire(state: &Path) -> Result<Self, OwnerError> {
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(state)
+            .map_err(|_| OwnerError::Unavailable)?;
+        owner_private(&directory, true)?;
+        let lock = open_below(&directory, c".relay-owner.lock", true)
+            .map_err(|_| OwnerError::Unavailable)?;
+        owner_private(&lock, false)?;
+        // SAFETY: lock is a live descriptor, held by this struct until drop.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock {
+                Err(OwnerError::AlreadyOwned)
+            } else {
+                Err(OwnerError::Unavailable)
+            };
+        }
+        Ok(Self {
+            _lock: lock,
+            directory,
+        })
+    }
+
+    pub(crate) fn token(&self) -> Result<String, OwnerError> {
+        let token = self
+            .read_setting(c"bearer")?
+            .ok_or(OwnerError::UnsafeState)?;
+        if token.len() < 32 || !token.bytes().all(|b| (33..=126).contains(&b)) {
+            return Err(OwnerError::UnsafeState);
+        }
+        Ok(token)
+    }
+
+    pub(crate) fn peer(&self) -> Result<Option<String>, OwnerError> {
+        let peer = self.read_setting(c"peer")?;
+        match peer.as_deref() {
+            None | Some("") => Ok(None),
+            Some(peer)
+                if (3..=254).contains(&peer.len())
+                    && peer
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._+@-".contains(&c)) =>
+            {
+                Ok(Some(peer.to_owned()))
+            }
+            _ => Err(OwnerError::UnsafeState),
+        }
+    }
+
+    fn read_setting(&self, name: &std::ffi::CStr) -> Result<Option<String>, OwnerError> {
+        let file = match open_below(&self.directory, name, false) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(OwnerError::UnsafeState),
+        };
+        owner_private(&file, false)?;
+        let mut bytes = Vec::new();
+        file.take((MAX_SETTING + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| OwnerError::Unavailable)?;
+        if bytes.len() > MAX_SETTING {
+            return Err(OwnerError::UnsafeState);
+        }
+        String::from_utf8(bytes)
+            .map(|s| Some(s.trim().to_owned()))
+            .map_err(|_| OwnerError::UnsafeState)
+    }
+}
+
+fn open_below(dir: &File, leaf: &std::ffi::CStr, create: bool) -> io::Result<File> {
+    let flags = libc::O_RDONLY
+        | libc::O_NOFOLLOW
+        | libc::O_CLOEXEC
+        | libc::O_NONBLOCK
+        | if create { libc::O_CREAT } else { 0 };
+    // SAFETY: the directory and C string are valid for the call; the fd is new.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), flags, 0o600) };
+    if fd < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+}
+
+fn owner_private(file: &File, directory: bool) -> Result<(), OwnerError> {
+    let info = file.metadata().map_err(|_| OwnerError::Unavailable)?;
+    let correct_type = if directory {
+        info.is_dir()
+    } else {
+        info.is_file() && info.nlink() == 1
+    };
+    // SAFETY: getuid has no arguments or side effects.
+    if !correct_type
+        || info.uid() != unsafe { libc::getuid() }
+        || info.permissions().mode() & 0o077 != 0
+    {
+        return Err(OwnerError::UnsafeState);
+    }
+    Ok(())
+}

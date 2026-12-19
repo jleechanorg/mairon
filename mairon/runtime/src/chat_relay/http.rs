@@ -186,7 +186,7 @@ impl Routes {
             return reject(501, "operation not implemented");
         }
         let from_app = action.operation == Operation::AppSend;
-        let (id, draft) =
+        let (id, draft, parent) =
             match super::native_send::plain_shape(&body, from_app, &self.instinct_revision) {
                 Ok(turn) => turn,
                 Err(status::Error(code, message)) => return reject(code, message),
@@ -207,7 +207,10 @@ impl Routes {
         if let Some(prior) = saved.get(&format!("instinct:{id}")) {
             if prior["text"] != draft
                 || (prior["app_history"] == true) != from_app
-                || !prior["reply_to"].is_null()
+                || prior["reply_to"]
+                    != parent
+                        .as_ref()
+                        .map_or(Value::Null, super::app_parent::Parent::wire)
                 || !prior["upload"].is_null()
                 || prior["reply_revision"] != self.instinct_revision
             {
@@ -233,8 +236,12 @@ impl Routes {
                 json!({"error":"Messages send preflight unavailable","id":id,"lane":"instinct","not_sent":true}),
             );
         };
-        if prepared.commit(&self.ledger).is_err() {
-            return unavailable();
+        match prepared.commit_with_parent(&self.ledger, parent.as_ref()) {
+            Err(super::native_send::Error::Ledger(super::ledger::Error::Conflict)) => {
+                return reject(409, "reply target or held message changed");
+            }
+            Err(_) => return unavailable(),
+            Ok(()) => (),
         }
         self.ledger
             .snapshot()

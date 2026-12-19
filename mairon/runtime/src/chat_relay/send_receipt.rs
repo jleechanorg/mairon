@@ -132,8 +132,21 @@ pub(crate) fn dispatch(
     clock: impl Fn() -> f64,
     adapter: impl FnOnce() -> Result<Vec<u8>, ProcessError>,
 ) -> Result<(), Error> {
+    dispatch_with_parent(ledger, id, text, revision, app, None, clock, adapter)
+}
+
+pub(crate) fn dispatch_with_parent(
+    ledger: &Ledger,
+    id: &str,
+    text: &str,
+    revision: &str,
+    app: bool,
+    parent: Option<&super::app_parent::Parent>,
+    clock: impl Fn() -> f64,
+    adapter: impl FnOnce() -> Result<Vec<u8>, ProcessError>,
+) -> Result<(), Error> {
     let started = clock();
-    match ledger.reserve(id, text, revision, started, app)? {
+    match ledger.reserve_with_parent(id, text, revision, started, app, parent)? {
         Reservation::Existing(_) => Ok(()),
         Reservation::Reserved(dispatch) => {
             let result = outcome(adapter());

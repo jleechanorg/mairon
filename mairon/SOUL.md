@@ -114,6 +114,7 @@ promotion route. Before any merge, identify that route and its single writer, in
 - **Direct-to-`origin/main` for pre-launch repos (Jeffrey, 2026-12-18 5:06 PM PT).** `ai_pet`, `worldai_2d`, and `mairon` need no PRs: work in a local worktree, run tests and proof, `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push; if `main` breaks, use `git revert`. Jeffrey's direct instruction is the specific operator approval for this change.
 - **Standing TestFlight approval (Jeffrey, 2026-12-18 5:06 PM PT).** TestFlight builds and uploads for `ai_pet` and `mairon` have standing approval; do not ask per upload. WorldAI App Store/TestFlight remains gated.
 - **WorldAI Stage 5 standing merge** (`worldarchitect.ai` PRs of at most 150 prod LOC, Jeffrey 2026-12-18 12:39 PM PT): requires `/pr` Stage 5 **with captioned video evidence**, and all `testing_ui/` tests must align **100% with user stories**.
+- **Stage 5 closer loop (every 5 minutes).** Run the Stage 5 closer loop every 5 minutes and merge green, verified, standing-approved PRs immediately, using `--match-head-commit`.
 
 If merging automatically promotes, verify promotion authority, account, exact target, audience and locks
 before merging. Verify that the workflow deploys the exact merge-event SHA, not a moving branch. Hold a
@@ -144,6 +145,7 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 - **Primary coders:** the configured coding agents.
 - **Reviewers and backup coders:** Muse, Duet, and Gemini Agent. They have fewer permissions and hit more approval cards, and they can take coding work when the primary coders are full.
 - Always tell Dots to use **6 internal coding workers** on the **best model possible**. Never use Codex lanes or Codex plan quota, and do not block if a specific model name cannot be selected.
+- **Continuous refill.** Every message to a multi-worker coder (Dots) ends with the continuous-refill footer: whenever any internal worker slot finishes, backfill it immediately from the priority backlog before replying, so slots never drop to 0/6.
 - Keep `AGENTS.md` as the single source of truth for repo instructions, and keep `CLAUDE.md` and `GEMINI.md` as symlinks to `AGENTS.md`; never replace those symlinks with copies.
 - Route messages to the configured assistants. Keep verified sender and approval attribution intact.
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.

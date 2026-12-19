@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { threadMedia } from "./api";
 import { ChatLinkText } from "./ChatLinkText";
-import { orderVisibleThreadRows, reactionChips, trackLabel } from "./chatState";
+import { orderVisibleThreadRows, reactionChips, trackLabel, turnDeliveryLabel } from "./chatState";
 import type { ChatTurn, ThreadAttachment, ThreadItem } from "./chatState";
 
 function formatStamp(timestamp: number): string {
@@ -124,12 +124,6 @@ function ThreadAttachmentView({
     </div>
   );
 }
-
-const TURN_LABEL: Record<string, string> = {
-  pending: "Sent",
-  uncertain: "Delivery unconfirmed",
-  replied: "Sent",
-};
 
 export function ThreadMessages({
   items,
@@ -297,7 +291,7 @@ export function ThreadMessages({
               )}
               {item.turn?.id && !item.turn.answers && (
                 <span className={"chat-state chat-state--" + (answered.has(item.turn.id) ? "replied" : item.turn.state)}>
-                  {TURN_LABEL[answered.has(item.turn.id) ? "replied" : item.turn.state]}
+                  {turnDeliveryLabel(lane, answered.has(item.turn.id) ? "replied" : item.turn.state)}
                 </span>
               )}
             </div>

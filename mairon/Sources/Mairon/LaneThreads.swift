@@ -152,6 +152,7 @@ private struct LaneMessage: Codable, Identifiable {
     var replyID: String?
     var inReplyTo: ReplyDraft?
     var outgoingRetracted: Bool? = nil
+    var messagesOpenAccepted: Bool? = nil
     var hasCachedAnswer: Bool { reply?.isEmpty == false || !replyMedia.isEmpty }
     var files: [ThreadAttachment] { (attachment.map { [$0] } ?? []) + (additionalAttachments ?? []) }
     var fileSummary: String { files.count > 1 ? "\(files.count) attachments" : attachment?.name ?? "Attachment" }
@@ -160,8 +161,53 @@ private struct LaneMessage: Codable, Identifiable {
 /// A native chat surface backed only by destinations returned from the paired host.
 struct LaneThreads: View {
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var systemOpenURL
+    @Environment(\.openURL) private var actualSystemOpenURL
+
+    private static var handoffOpenFixture: String? {
+        #if MAIRON_UI_TEST_FIXTURES
+        let env = ProcessInfo.processInfo.environment
+        if env["MAIRON_UI_FIXTURE_LANES"] != nil, let outcome = env["MAIRON_UI_HANDOFF_OPEN"],
+           ["reject", "accept", "hold"].contains(outcome) { return outcome }
+        #endif
+        return nil
+    }
+
+    private var systemOpenURL: OpenURLAction {
+        #if MAIRON_UI_TEST_FIXTURES
+        if let fixture = Self.handoffOpenFixture {
+            return OpenURLAction { url in
+                guard url.scheme == "sms", let body = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "body" })?.value,
+                    let header = body.split(separator: "\n").first, header.hasPrefix("MAIRON "),
+                    let id = UUID(uuidString: String(header.dropFirst("MAIRON ".count)))
+                else { return .discarded }
+                fixtureOpenID = id.uuidString.lowercased()
+                fixtureOpenReceipt = fixture
+                return fixture == "reject" ? .discarded : .handled
+            }
+        }
+        #endif
+        return actualSystemOpenURL
+    }
+
+    private var messagesHandoffContact: String {
+        #if MAIRON_UI_TEST_FIXTURES
+        if Self.handoffOpenFixture != nil { return "fixture@example.invalid" }
+        #endif
+        return instinctContact
+    }
     @State private var fixtureOpenReceipt: String?
+    #if MAIRON_UI_TEST_FIXTURES
+    @State private var heldMessagesOpenCallbacks: [(MessagesOpenAttempt, Bool)] = []
+    @State private var fixtureOpenID: String?
+    #endif
+    private struct MessagesOpenAttempt: Sendable {
+        let id: UUID
+        let scope: AttachmentScope
+        let draft: String
+    }
+    @State private var messagesOpenAttempt: MessagesOpenAttempt?
+    @State private var messagesOpenNotice: String?
     @State private var client: InstinctChatClient?
     @State private var lanes: [ChatLane] = []
     @State private var selectedLaneID = "instinct"
@@ -254,6 +300,10 @@ struct LaneThreads: View {
     private static var uiFixtureLanes: [ChatLane]? {
         guard ProcessInfo.processInfo.environment["MAIRON_UI_FIXTURE_LANES"] != nil else { return nil }
         #if MAIRON_UI_TEST_FIXTURES
+        if handoffOpenFixture != nil {
+            return [ChatLane(id: "instinct", name: "Instinct", kind: "imessage", online: false, attachments: false),
+                    ChatLane(id: "mac", name: "Mac orchestrator", kind: "https", online: false, attachments: false)]
+        }
         if ProcessInfo.processInfo.environment["MAIRON_UI_ATTACHMENT_CAP_FIXTURE"] == "1" {
             return [
                 ChatLane(id: "instinct", name: "Instinct", kind: "imessage", online: true,
@@ -564,6 +614,7 @@ struct LaneThreads: View {
     private func retainsOwnership(_ scope: AttachmentScope) -> Bool { mutableScope(for: scope.laneID) == scope }
 
     private func clearUnverifiedMutableState() {
+        invalidateMessagesOpen()
         verifiedMutableScopes = [:]
         messagesByLane = [:]
         attachmentsByDraftKey = [:]
@@ -595,35 +646,90 @@ struct LaneThreads: View {
             UserDefaults.standard.set(value, forKey: scope)
         })
     }
+    private var messagesHandoffScope: AttachmentScope? {
+        guard selectedLaneID == "instinct", let lane = selectedLane, lane.id == "instinct",
+              let mutable = mutableScope(for: lane.id) else { return nil }
+        #if MAIRON_UI_TEST_FIXTURES
+        if Self.handoffOpenFixture != nil { return mutable }
+        #endif
+        guard let client, client.origin == mutable.origin,
+              let pairing = client.currentReplyPairing, let revision = lane.revision, !revision.isEmpty
+        else { return nil }
+        if Self.usesScopedStartupCache {
+            guard mutable.pairing == pairing, mutable.revision == revision else { return nil }
+        } else if laneDiscoveryResult != .verified { return nil }
+        return AttachmentScope(origin: mutable.origin, laneID: lane.id, pairing: pairing, revision: revision)
+    }
+
     private var showsMessagesHandoff: Bool {
-        mutableScope(for: selectedLaneID) != nil && selectedLane?.id == "instinct"
+        messagesHandoffScope != nil
             && InstinctMessageHandoff.route(relayOnline: selectedLane?.online == true,
                                             hasReply: replyDraft != nil,
                                             hasAttachments: !draftAttachments.isEmpty) == .messagesHandoff
-            && InstinctMessageHandoff.url(contact: instinctContact, message: draft) != nil
+            && InstinctMessageHandoff.url(contact: messagesHandoffContact, message: draft) != nil
     }
 
-    /// The note's id is the draft's MAIRON correlation id, so the Messages row can be recognised in the thread.
+    private func invalidateMessagesOpen() {
+        messagesOpenAttempt = nil
+        messagesOpenNotice = nil
+    }
+
     private func handOffToMessages() {
-        let id = UUID()
-        guard mutableScope(for: "instinct") != nil, selectedLaneID == "instinct",
-              let url = InstinctMessageHandoff.url(contact: instinctContact, message: draft,
-                                                   id: id.uuidString.lowercased()) else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft = ""
-        UserDefaults.standard.set("", forKey: draftKey)
-        mutateMessages(laneID: "instinct") {
-            $0.append(LaneMessage(id: id, laneID: "instinct", text: text, createdAt: Date(),
-                                  delivery: .handedOff, reply: nil, replyMedia: [],
-                                  statusNote: "Sent with Messages; replies appear here when Mairon reconnects"))
+        guard messagesOpenAttempt == nil, showsMessagesHandoff, let scope = messagesHandoffScope else { return }
+        let attempt = MessagesOpenAttempt(id: UUID(), scope: scope, draft: draft)
+        guard let url = InstinctMessageHandoff.url(contact: messagesHandoffContact, message: attempt.draft,
+                                                   id: attempt.id.uuidString.lowercased()) else { return }
+        messagesOpenNotice = nil
+        messagesOpenAttempt = attempt
+        systemOpenURL(url) { accepted in
+            Task { @MainActor in
+                #if MAIRON_UI_TEST_FIXTURES
+                if Self.handoffOpenFixture == "hold" {
+                    heldMessagesOpenCallbacks.append((attempt, accepted))
+                    return
+                }
+                #endif
+                finishMessagesOpen(attempt, accepted: accepted)
+            }
         }
-        systemOpenURL(url)
+    }
+
+    @MainActor
+    private func finishMessagesOpen(_ attempt: MessagesOpenAttempt, accepted: Bool) {
+        guard messagesOpenAttempt?.id == attempt.id, messagesHandoffScope == attempt.scope else { return }
+        messagesOpenAttempt = nil
+        if !accepted {
+            messagesOpenNotice = "Couldn’t open Messages. Your draft is still here."
+            return
+        }
+        // OS acceptance only records the handoff. Keep the editor and disk draft
+        // untouched until the user chooses what to do; native thread proof is separate.
+        mutateMessages(laneID: attempt.scope.laneID) {
+            guard !$0.contains(where: { $0.id == attempt.id }) else { return }
+            $0.append(LaneMessage(id: attempt.id, laneID: attempt.scope.laneID, text: attempt.draft,
+                                  createdAt: Date(), delivery: .handedOff, reply: nil, replyMedia: [],
+                                  revision: attempt.scope.revision, messagesOpenAccepted: true))
+        }
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 recipientHeader
+                #if MAIRON_UI_TEST_FIXTURES
+                if Self.handoffOpenFixture != nil, let fixtureOpenReceipt {
+                    Text(fixtureOpenReceipt).accessibilityIdentifier("handoff-fixture-open-result")
+                    if let fixtureOpenID {
+                        Text(fixtureOpenID).font(.caption).accessibilityIdentifier("handoff-fixture-open-id")
+                    }
+                }
+                if !heldMessagesOpenCallbacks.isEmpty {
+                    Button("Finish fixture Messages open") {
+                        let (attempt, accepted) = heldMessagesOpenCallbacks.removeFirst()
+                        finishMessagesOpen(attempt, accepted: accepted)
+                    }.accessibilityIdentifier("handoff-fixture-finish")
+                }
+                #endif
                 if let lane = selectedLane, let notice = laneNotice(lane.name) {
                     HStack(spacing: 8) {
                         Image(systemName: notice.icon)
@@ -731,7 +837,11 @@ struct LaneThreads: View {
             .sheet(item: $syncedReplySelection) { selection in
                 syncedReplySheet(selection)
             }
+            .onChange(of: messagesHandoffScope) { _, scope in
+                if let attempt = messagesOpenAttempt, attempt.scope != scope { invalidateMessagesOpen() }
+            }
             .onChange(of: observedPairingNonce) { _, pairing in
+                invalidateMessagesOpen()
                 replyLinkSession.bind(client?.currentReplyPairing)
                 if Self.usesScopedStartupCache, startupPairing != nil, startupPairing != pairing {
                     client = nil
@@ -1714,7 +1824,11 @@ struct LaneThreads: View {
         case .waiting: Text(waitingLabel(for: message)).font(.caption).foregroundStyle(.secondary)
         case .replied: EmptyView()
         case .uncertain: Text(message.statusNote ?? "Delivery unconfirmed").font(.caption).foregroundStyle(.orange)
-        case .handedOff: Text(message.statusNote ?? "Sent with Messages").font(.caption).foregroundStyle(.secondary)
+        case .handedOff:
+            Text(message.messagesOpenAccepted == true ? "Opened in Messages · delivery unconfirmed" :
+                 "Messages handoff · delivery unconfirmed")
+                .font(.caption).foregroundStyle(.secondary)
+                .accessibilityIdentifier("lane-messages-handoff-" + message.id.uuidString.lowercased())
         case .failed:
             HStack(spacing: 8) {
                 Text(message.statusNote ?? "The relay reported that this message failed.")
@@ -1763,12 +1877,17 @@ struct LaneThreads: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 20)
             }
+            if let messagesOpenNotice, messagesHandoffScope != nil {
+                Text(messagesOpenNotice).font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("lane-messages-handoff-notice")
+            }
             if showsMessagesHandoff {
                 Button { handOffToMessages() } label: {
                     Label("Open in Messages", systemImage: "arrow.up.right.message")
                         .font(.caption)
                 }
                 .accessibilityIdentifier("lane-messages-fallback")
+                .disabled(messagesOpenAttempt != nil)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.horizontal, 20).padding(.bottom, 5)
             }
@@ -1894,6 +2013,7 @@ struct LaneThreads: View {
             lanes = cache.map { [ChatLane(id: "instinct", name: "Instinct", kind: "assistant",
                                            online: false, attachments: false, revision: $0.scope.revision)] } ?? []
         } else if origin != nextOrigin {
+            invalidateMessagesOpen()
             laneDiscoveryResult = .notChecked
             lanesAwaitingDiscovery = LaneSendRefusalFence()
             origin = nextOrigin
@@ -1946,12 +2066,18 @@ struct LaneThreads: View {
                     }
                 }
                 if previous[selectedLaneID] != scopes[selectedLaneID] {
+                    invalidateMessagesOpen()
                     draft = ""
                     liveDraftScope = nil
                     replyDraft = nil
                     foregroundSubmission = nil
                 }
                 verifiedMutableScopes = scopes
+            }
+            if let attempt = messagesOpenAttempt,
+               (attempt.scope.origin != nextOrigin || attempt.scope.pairing != requestedPairing ||
+                attempt.scope.revision != available.first(where: { $0.id == attempt.scope.laneID })?.revision) {
+                invalidateMessagesOpen()
             }
             client = next
             lanes = available
@@ -1990,6 +2116,7 @@ struct LaneThreads: View {
                          attachments: $0.attachments, multipleAttachments: $0.multipleAttachments, maxAttachments: $0.maxAttachments, revision: $0.revision, attachmentKinds: $0.attachmentKinds, threadedReplies: $0.threadedReplies, appHistory: $0.appHistory,
                          accountName: $0.accountName, accountEmail: $0.accountEmail)
             }
+            if !Self.usesScopedStartupCache { invalidateMessagesOpen() }
             laneDiscoveryResult = .failed
             connectionStatus = "Couldn’t verify the relay. Messages remain queued for their selected recipient."
             if !Self.usesScopedStartupCache { persistMessages() }
@@ -2066,6 +2193,7 @@ struct LaneThreads: View {
     private func selectLane(_ laneID: String) {
         guard mutableScope(for: laneID) != nil, lanes.contains(where: { $0.id == laneID }) else { return }
         if mutableScope(for: selectedLaneID) != nil { UserDefaults.standard.set(draft, forKey: draftKey) }
+        if selectedLaneID != laneID { invalidateMessagesOpen() }
         selectedLaneID = laneID
         restoreLaneMessages()
     }

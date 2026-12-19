@@ -53,6 +53,7 @@ import {
   saveThread,
   saveTurns,
   shouldPollTurn,
+  turnDeliveryLabel,
   threadList,
   uncoveredTurns,
   withoutTurn,
@@ -1335,19 +1336,7 @@ export default function Chat({ icon }: { icon: string }) {
         <View className="chat-message__meta">
           <Text>{formatTime(turn.createdAt)}</Text>
           <Text className={"chat-state chat-state--" + turn.state}>
-            {turn.archived
-              ? "Archived"
-              : turn.state === "queued"
-              ? "Queued"
-              : turn.state === "replied"
-                ? "Sent"
-                : turn.state === "pending"
-                  ? "Sent"
-                  : turn.state === "sending"
-                    ? "Sending"
-                    : turn.state === "not_sent" || turn.state === "failed"
-                      ? "Not sent"
-                      : "Delivery unconfirmed"}
+            {turnDeliveryLabel(turn.lane, turn.state, turn.archived)}
           </Text>
           {lane?.threaded_replies === true && externalTargetsAvailable(turn, lane?.revision) && turn.messageId && (
             <Pressable

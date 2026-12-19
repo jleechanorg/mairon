@@ -1,7 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChatTurn } from "../src/chatState.ts";
-import { deliveryCause, failedDeliveryState, mergeTurn, shouldPollTurn, withoutTurn } from "../src/chatState.ts";
+import { deliveryCause, failedDeliveryState, mergeTurn, shouldPollTurn, turnDeliveryLabel, withoutTurn } from "../src/chatState.ts";
+
+test("Instinct labels distinguish relay acceptance and reply without inferring delivery", () => {
+  assert.equal(turnDeliveryLabel("instinct", "pending"), "Accepted · awaiting reply");
+  assert.equal(turnDeliveryLabel("instinct", "replied"), "Replied");
+  assert.equal(turnDeliveryLabel("instinct", "uncertain"), "Delivery unconfirmed");
+  assert.equal(turnDeliveryLabel("instinct", "failed"), "Not sent");
+  assert.equal(turnDeliveryLabel("instinct", "replied", true), "Archived");
+  assert.equal(turnDeliveryLabel("mac", "pending"), "Sent");
+  assert.equal(turnDeliveryLabel("mac", "replied"), "Sent");
+});
 
 test("a 409 on a submitted reply is not_sent only with a matching not_sent receipt", () => {
   assert.equal(failedDeliveryState(true, { status: 409 }), "uncertain");

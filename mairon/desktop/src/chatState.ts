@@ -7,6 +7,18 @@ export type TurnState =
   | "failed"
   | "replied";
 
+export function turnDeliveryLabel(lane: string, state: TurnState, archived = false): string {
+  if (archived) return "Archived";
+  switch (state) {
+    case "queued": return "Queued";
+    case "sending": return "Sending";
+    case "not_sent": case "failed": return "Not sent";
+    case "pending": return lane === "instinct" ? "Accepted · awaiting reply" : "Sent";
+    case "replied": return lane === "instinct" ? "Replied" : "Sent";
+    default: return "Delivery unconfirmed";
+  }
+}
+
 export type ChatMedia = {
   id: string;
   kind: "image" | "video" | "file";

@@ -1197,6 +1197,112 @@ final class ConversationUITests: XCTestCase {
         return app
     }
 
+    func testRejectedMessagesHandoffKeepsDraftAndDoesNotRecordSent() {
+        let draft = "handoff draft recovery"
+        let app = fixtureApp("empty", lanes: true, extraEnv: ["MAIRON_UI_HANDOFF_OPEN": "reject"])
+        defer { app.terminate() }
+        let field = app.descendants(matching: .any)["lane-composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText(draft)
+        let handoff = app.buttons["lane-messages-fallback"]
+        XCTAssertTrue(handoff.waitForExistence(timeout: 5))
+        handoff.tap()
+        let observed = app.staticTexts["handoff-fixture-open-result"]
+        XCTAssertTrue(observed.waitForExistence(timeout: 5), "the test opener did not receive the SMS URL")
+        XCTAssertEqual(observed.label, "reject")
+        snap("rejected-handoff-draft")
+        XCTAssertEqual(field.value as? String, draft, "a refused composer open must not clear the draft")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sent with Messages")).firstMatch.exists,
+                       "a refused composer open must not add a sent row")
+        XCTAssertTrue(app.staticTexts["lane-messages-handoff-notice"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts[draft].exists)
+        chooseLane(app, "Mac orchestrator")
+        chooseLane(app, "Instinct")
+        XCTAssertEqual(field.value as? String, draft, "the stored draft must also survive rejection")
+    }
+
+    func testAcceptedMessagesHandoffDoesNotClaimSentOrDelivered() {
+        let app = fixtureApp("empty", lanes: true, extraEnv: ["MAIRON_UI_HANDOFF_OPEN": "accept"])
+        defer { app.terminate() }
+        let field = app.descendants(matching: .any)["lane-composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("handoff proof only")
+        let handoff = app.buttons["lane-messages-fallback"]
+        XCTAssertTrue(handoff.waitForExistence(timeout: 5))
+        handoff.tap()
+        let observed = app.staticTexts["handoff-fixture-open-result"]
+        XCTAssertTrue(observed.waitForExistence(timeout: 5))
+        XCTAssertEqual(observed.label, "accept")
+        snap("accepted-handoff-is-not-sent")
+        let id = app.staticTexts["handoff-fixture-open-id"].label
+        XCTAssertNotNil(UUID(uuidString: id))
+        let label = app.staticTexts["lane-messages-handoff-" + id]
+        XCTAssertTrue(label.waitForExistence(timeout: 3), "the stored row must use the URL UUID")
+        XCTAssertEqual(label.label, "Opened in Messages · delivery unconfirmed")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Sent with Messages")).firstMatch.exists)
+        XCTAssertEqual(field.value as? String, "handoff proof only", "opening a composer must not clear the draft")
+    }
+
+    func testHeldMessagesHandoffCompletionDoesNotReplaceNewDraftOrPermitSecondTap() {
+        let app = fixtureApp("empty", lanes: true, extraEnv: ["MAIRON_UI_HANDOFF_OPEN": "hold"])
+        defer { app.terminate() }
+        let field = app.descendants(matching: .any)["lane-composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("first draft")
+        let handoff = app.buttons["lane-messages-fallback"]
+        XCTAssertTrue(handoff.waitForExistence(timeout: 5))
+        handoff.tap()
+        let finish = app.buttons["handoff-fixture-finish"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 3))
+        XCTAssertFalse(handoff.isEnabled, "same-scope double tap is blocked while waiting")
+        let id = app.staticTexts["handoff-fixture-open-id"].label
+        XCTAssertNotNil(UUID(uuidString: id))
+        field.tap()
+        field.typeText(" now newer")
+        finish.tap()
+        XCTAssertEqual(field.value as? String, "first draft now newer")
+        XCTAssertTrue(app.staticTexts["lane-messages-handoff-" + id].waitForExistence(timeout: 3))
+        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "Opened in Messages · delivery unconfirmed")).count, 1)
+        XCTAssertFalse(finish.exists)
+        chooseLane(app, "Mac orchestrator")
+        chooseLane(app, "Instinct")
+        XCTAssertEqual(field.value as? String, "first draft now newer", "the newer stored draft is untouched")
+    }
+
+    func testStaleMessagesHandoffCompletionCannotAffectReenteredScopeOrNewAttempt() {
+        let app = fixtureApp("empty", lanes: true, extraEnv: ["MAIRON_UI_HANDOFF_OPEN": "hold"])
+        defer { app.terminate() }
+        let field = app.descendants(matching: .any)["lane-composer"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        field.typeText("scope reentry draft")
+        let handoff = app.buttons["lane-messages-fallback"]
+        XCTAssertTrue(handoff.waitForExistence(timeout: 5))
+        handoff.tap()
+        let finish = app.buttons["handoff-fixture-finish"]
+        XCTAssertTrue(finish.waitForExistence(timeout: 3))
+        let oldID = app.staticTexts["handoff-fixture-open-id"].label
+        chooseLane(app, "Mac orchestrator")
+        chooseLane(app, "Instinct")
+        XCTAssertEqual(field.value as? String, "scope reentry draft")
+        XCTAssertTrue(handoff.isEnabled, "leaving a scope invalidates its retained request")
+        handoff.tap()
+        let newID = app.staticTexts["handoff-fixture-open-id"].label
+        XCTAssertNotEqual(oldID, newID)
+        finish.tap()
+        XCTAssertTrue(finish.exists)
+        XCTAssertFalse(handoff.isEnabled, "the old close cannot clear the new attempt")
+        XCTAssertFalse(app.staticTexts["lane-messages-handoff-" + oldID].exists)
+        XCTAssertFalse(app.staticTexts["lane-messages-handoff-notice"].exists)
+        finish.tap()
+        XCTAssertTrue(app.staticTexts["lane-messages-handoff-" + newID].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["lane-messages-handoff-" + oldID].exists)
+        XCTAssertEqual(field.value as? String, "scope reentry draft")
+    }
+
     func testKeyboardStaysUntilRelayAcceptThenDismisses() {
         let app = sendWithFixture("accept", "kb accept check")
         // Local enqueue alone must not dismiss: still up shortly after tap, before the fixture accept.

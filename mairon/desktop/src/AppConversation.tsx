@@ -42,10 +42,13 @@ export function AppConversation({revision, active, connected, refreshKey, reconn
   const generation = useRef(0);
   const scope = useMemo(() => ({lane: "instinct", revision}), [revision]);
 
-  const invalidate = useCallback(() => {
-    generation.current++;
+  const invalidateHistory = useCallback(() => {
     scanning.current?.abort(); scanning.current = null;
   }, []);
+  const invalidate = useCallback(() => {
+    generation.current++;
+    invalidateHistory();
+  }, [invalidateHistory]);
   const refresh = useCallback(async () => {
     if (!activeRef.current || operation.current || scanning.current) return;
     const controller = new AbortController(); scanning.current = controller;
@@ -77,12 +80,15 @@ export function AppConversation({revision, active, connected, refreshKey, reconn
       chat({op: "status", ...scope, id, wait_ms}, controller.signal), current)
       .then(changed => {
         if (!changed || !current()) return;
-        invalidate();
+        // This reply belongs to an already accepted turn. Invalidate only
+        // the history read, not a later send's still-live receipt fence.
+        // If a mutation is active, its finally block refreshes the history.
+        invalidateHistory();
         void refresh();
       })
       .catch(() => { /* An unavailable status cannot change a confirmed local receipt. */ })
       .finally(() => { if (following.current === controller) following.current = null; });
-  }, [scope, revision, invalidate, refresh]);
+  }, [scope, revision, invalidateHistory, refresh]);
 
   const reconcile = useCallback(async () => {
     if (!activeRef.current || !pending || operation.current) return;

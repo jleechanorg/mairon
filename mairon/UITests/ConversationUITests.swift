@@ -841,6 +841,63 @@ final class ConversationUITests: XCTestCase {
         snap("cold-start-changed-revision-isolated")
     }
 
+    func testColdRelaunchPlacesLatestAfterFirstAuthoritativeThread() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MAIRON_COLD_CACHE_RELAY_DIR"] else {
+            throw XCTSkip("Requires the paired disposable TLS simulator fixture")
+        }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        defer { app.terminate() }
+        func write(_ name: String, _ value: String = "") throws {
+            try Data(value.utf8).write(to: root.appendingPathComponent(name), options: .atomic)
+        }
+        func wait(_ marker: String, seconds: Double = 8) -> Bool {
+            let end = ProcessInfo.processInfo.systemUptime + seconds
+            let file = root.appendingPathComponent(marker).path
+            while !FileManager.default.fileExists(atPath: file), ProcessInfo.processInfo.systemUptime < end {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return FileManager.default.fileExists(atPath: file)
+        }
+        func visible(_ row: XCUIElement, in viewport: XCUIElement) -> Bool {
+            guard row.exists, row.isHittable else { return false }
+            let intersection = row.frame.intersection(viewport.frame)
+            return !intersection.isEmpty && intersection.height >= row.frame.height * 0.9
+        }
+        let cachedTail = app.staticTexts["Cached startup tail 40"]
+        let currentTail = app.staticTexts["Authoritative startup tail 52"]
+        let viewport = app.scrollViews.firstMatch
+        try write("phase", "tail-seed")
+        try write("release-tail-seed")
+        app.launch()
+        openTab(app, "Chat")
+        XCTAssertTrue(wait("thread-requested-tail-seed"))
+        XCTAssertTrue(cachedTail.waitForExistence(timeout: 8), "fixture seed did not hydrate")
+        app.terminate()
+
+        try write("phase", "tail-relaunch")
+        app.launch()
+        openTab(app, "Chat")
+        XCTAssertTrue(wait("lanes-held-tail-relaunch"))
+        XCTAssertTrue(cachedTail.waitForExistence(timeout: 5), "disk cache did not hydrate before discovery")
+        XCTAssertFalse(currentTail.exists, "the authoritative reply is still held")
+        XCTAssertFalse(app.keyboards.firstMatch.exists, "no interaction on cold startup")
+        snap("tail-01-cold-cached-before-first-read")
+        XCTAssertTrue(visible(cachedTail, in: viewport), "cold cache should be placed at its newest visible row")
+        try write("release-tail-relaunch")
+        XCTAssertTrue(wait("tail-thread-started"))
+        try write("release-tail-thread")
+        XCTAssertTrue(wait("tail-authoritative-served"))
+        let end = ProcessInfo.processInfo.systemUptime + 5
+        while !visible(currentTail, in: viewport), ProcessInfo.processInfo.systemUptime < end {
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        snap("tail-02-after-first-authoritative-page")
+        XCTAssertTrue(visible(currentTail, in: viewport), "cold open stayed in older history after authoritative first sync")
+        XCTAssertFalse(wait("unexpected-operation", seconds: 0))
+    }
+
     /// The test runner can replace the installed app container during setup.
     /// Resolve the two real paths from the signed, launch-scoped fixture app.
     private func fixtureContainerPaths(_ receipt: URL) throws -> [String] {

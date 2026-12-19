@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired", "media-seed", "media-held", "media-repaired",
-          "discovery-offline", "discovery-stale", "discovery-recovered")
+          "discovery-offline", "discovery-stale", "discovery-recovered", "tail-seed", "tail-relaunch")
 ROWS = {
     "seed": ("cold-a", "Cold launch seed row", 1_800_000_000_000, 1),
     "same": ("cold-b", "Same revision appended row", 1_800_000_001_000, 2),
@@ -115,6 +115,28 @@ def make_handler(root, bearer, replacement):
                     self.send_json(409, {"error": "thread requested before validation"})
                     return
                 (root / f"thread-requested-{phase}").touch()
+                if phase in ("tail-seed", "tail-relaunch"):
+                    n = 40 if phase == "tail-seed" else 52
+                    if phase == "tail-relaunch":
+                        (root / "tail-thread-started").touch()
+                        deadline = time.monotonic() + 12
+                        while not (root / "release-tail-thread").exists():
+                            if time.monotonic() >= deadline:
+                                self.send_json(503, {"error": "fixture tail timed out"})
+                                return
+                            time.sleep(0.04)
+                    after = req.get("after")
+                    start = 41 if after == cursor(40) else 1 if not after else n + 1
+                    replies = [{"guid": f"tail-{i}", "ts": 1_800_000_000_000 + i * 1000,
+                                "text": ("Cached startup tail 40" if i == 40 else "Authoritative startup tail 52" if i == 52
+                                         else f"Synthetic startup history {i}. " + "Line of deterministic test history. " * (1 + i % 5))}
+                               for i in range(start, n + 1)]
+                    if self.send_json(200, {"items": replies, "next_after": cursor(n), "epoch": "cold-tail"}):
+                        if phase == "tail-relaunch" and replies:
+                            (root / "tail-authoritative-served").touch()
+                        if not replies:
+                            time.sleep(0.15)
+                    return
                 latest = cursor(ROWS["seed" if phase.startswith(("mutable-", "media-"))
                                      or phase in ("discovery-offline", "discovery-stale") else phase][3])
                 after = req.get("after")

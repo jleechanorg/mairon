@@ -3,7 +3,7 @@ use super::{
     lane_cache::LaneCache,
     ledger::Ledger,
     lifecycle::{Owner, OwnerError},
-    messages,
+    messages, status,
     thread_codec::ThreadQuery,
     wire::{self, Operation},
 };
@@ -191,6 +191,23 @@ impl FixtureHttp {
                     ),
                 },
             },
+            Operation::Status
+                if action
+                    .payload
+                    .get("lane")
+                    .is_none_or(|lane| lane == "instinct") =>
+            {
+                match self
+                    .ledger
+                    .snapshot()
+                    .map_err(|_| status::Error(503, "chat destination is unavailable"))
+                    .and_then(|ledger| {
+                        status::cached(&ledger, &action.payload, &self.instinct_revision)
+                    }) {
+                    Ok(receipt) => (200, receipt),
+                    Err(status::Error(code, error)) => (code, json!({"error":error})),
+                }
+            }
             Operation::AppHistory => {
                 let revision = app_history::instinct_revision(
                     self.bearer.as_bytes(),

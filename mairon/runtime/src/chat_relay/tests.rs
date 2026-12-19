@@ -360,6 +360,12 @@ fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
     fs::rename(path.with_extension("fixture-hold"), &path).unwrap();
     relay.refresh_instinct_presence(&path, || 24);
     assert_eq!(lanes(25), (true, "online".to_owned()));
+    let unknown_status = r#"{"op":"status","id":"01234567-89ab-cdef-0123-456789abcdef"}"#;
+    let status_post = format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{unknown_status}", unknown_status.len());
+    assert_eq!(
+        serve_once(&relay, status_post, 26),
+        (404, json!({"error":"message not found"}))
+    );
     assert_eq!(
         fs::read_to_string(root.join("chat-ledger.json")).unwrap(),
         ledger
@@ -695,5 +701,58 @@ fn saved_history_cursor_rejects_tampering_and_a_changed_snapshot() {
     assert_eq!(
         read(&changed, Some(cursor)),
         Err(Error(409, "Saved history changed"))
+    );
+}
+
+#[test]
+fn cached_turn_status_never_promotes_uncertainty_or_leaks_provider_identity() {
+    use super::{
+        app_history,
+        status::{self, Error},
+    };
+    let id = "01234567-89ab-cdef-0123-456789abcdef";
+    let revision = app_history::instinct_revision(TOKEN.as_bytes(), PEER);
+    let mut turn = json!({"id":id,"lane":"instinct","state":"uncertain","text":"fixture draft",
+        "reply":null,"media":[],"lane_config":{"kind":"imessage","endpoint":null},
+        "reply_revision":revision,"timeline":{"dispatch":42},"message_guid":"private-guid",
+        "message_id":"not-an-authoritative-association"});
+    let key = format!("instinct:{id}");
+    let request = json!({"op":"status","lane":"instinct","id":id,"wait_ms":10000});
+    let observe = |turn: &serde_json::Value, request: &serde_json::Value| {
+        status::cached(
+            &serde_json::Map::from_iter([(key.clone(), turn.clone())]),
+            request,
+            &revision,
+        )
+    };
+    assert_eq!(
+        observe(&turn, &request).unwrap(),
+        json!({"id":id,"lane":"instinct","state":"uncertain",
+        "text":"fixture draft","reply":null,"media":[],"sent_at":42})
+    );
+    turn["state"] = json!("pending");
+    turn["app_history"] = json!(true);
+    turn["timeline"]["accepted"] = json!(43);
+    assert_eq!(
+        observe(&turn, &request),
+        Err(Error(409, "Destination changed"))
+    );
+    let mut matching = request.clone();
+    matching["revision"] = json!(revision);
+    assert_eq!(
+        observe(&turn, &matching).unwrap(),
+        json!({"id":id,"lane":"instinct","state":"pending",
+        "revision":revision,"message_id":id})
+    );
+    turn["state"] = json!("removed");
+    assert_eq!(
+        observe(&turn, &matching).unwrap(),
+        json!({"id":id,"lane":"instinct","state":"removed",
+        "revision":revision})
+    );
+    matching["wait_ms"] = json!(10001);
+    assert_eq!(
+        observe(&turn, &matching),
+        Err(Error(400, "invalid request"))
     );
 }

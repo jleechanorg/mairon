@@ -186,7 +186,7 @@ impl Ledger {
     }
 }
 
-fn canonical_uuid(id: &str) -> bool {
+pub(crate) fn canonical_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(index, b)| {
             if matches!(index, 8 | 13 | 18 | 23) {

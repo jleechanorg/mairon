@@ -6,6 +6,7 @@ mod lane_cache;
 mod ledger;
 mod lifecycle;
 mod messages;
+mod status;
 mod thread_codec;
 mod wire;
 

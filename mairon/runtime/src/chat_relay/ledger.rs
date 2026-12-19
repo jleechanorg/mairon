@@ -300,6 +300,25 @@ impl Ledger {
         received: f64,
         reply_guid: Option<&str>,
     ) -> Result<bool, Error> {
+        self.record_native_reply_with_media(id, revision, reply, track, received, reply_guid, &[])
+    }
+
+    pub(crate) fn record_native_reply_with_media(
+        &self,
+        id: &str,
+        revision: &str,
+        reply: &str,
+        track: Option<&str>,
+        received: f64,
+        reply_guid: Option<&str>,
+        media: &[Value],
+    ) -> Result<bool, Error> {
+        if !media.is_empty()
+            && (reply_guid.is_none()
+                || super::reply_assets::validate_descriptors(&json!(media)).is_none())
+        {
+            return Err(Error::Invalid);
+        }
         if reply_guid.is_some_and(|guid| {
             guid.trim().is_empty() || guid.len() > 128 || guid.chars().any(char::is_control)
         }) {
@@ -308,7 +327,7 @@ impl Ledger {
         if !canonical_uuid(id)
             || !received.is_finite()
             || received < 0.0
-            || reply.trim().is_empty()
+            || (reply.trim().is_empty() && media.is_empty())
             || reply.len() > 65536
         {
             return Err(Error::Invalid);
@@ -336,6 +355,9 @@ impl Ledger {
             turn["reply_guid"] = json!(guid);
         }
         let app = turn["app_history"] == true;
+        if app && !media.is_empty() {
+            return Ok(false);
+        }
         let timeline = turn
             .get_mut("timeline")
             .and_then(Value::as_object_mut)
@@ -359,6 +381,9 @@ impl Ledger {
         }
         timeline.entry("replied").or_insert_with(|| json!(received));
         turn["reply"] = json!(reply);
+        if !media.is_empty() {
+            turn["media"] = json!(media);
+        }
         if let Some(track) = track {
             turn["track"] = json!(track);
         }

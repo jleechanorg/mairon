@@ -23,6 +23,7 @@ mod native_send;
 mod native_status;
 mod production;
 mod reconciliation;
+mod reply_assets;
 mod send_receipt;
 mod staged_service;
 mod status;

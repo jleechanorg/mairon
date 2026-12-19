@@ -3,7 +3,7 @@ use super::{
     ledger::{canonical_uuid, Ledger},
     messages,
     reconciliation::track_trailer,
-    status,
+    reply_assets, status,
 };
 use rusqlite::params;
 use serde_json::{json, Value};
@@ -75,12 +75,19 @@ pub(crate) fn refresh_plain(
             }
         }
     }
-    let Some(answer) = read_paired_reply(database, peer, id, known_guid.as_deref(), dispatch)
-        .map_err(|problem| match problem {
-            ReadError::Unavailable => unavailable(),
-            ReadError::Ambiguous => status::Error(409, "reply evidence is ambiguous"),
-            ReadError::Unported => status::Error(501, "reply content is not verified"),
-        })?
+    let Some(answer) = read_paired_reply_with_media(
+        database,
+        peer,
+        id,
+        known_guid.as_deref(),
+        dispatch,
+        turn["app_history"] != true,
+    )
+    .map_err(|problem| match problem {
+        ReadError::Unavailable => unavailable(),
+        ReadError::Ambiguous => status::Error(409, "reply evidence is ambiguous"),
+        ReadError::Unported => status::Error(501, "reply content is not verified"),
+    })?
     else {
         return Ok(receipt);
     };
@@ -88,7 +95,15 @@ pub(crate) fn refresh_plain(
         return Ok(receipt);
     }
     let (body, track) = track_trailer(&answer.text);
-    match ledger.record_native_reply(id, revision, body, track, observed, Some(&answer.guid)) {
+    match ledger.record_native_reply_with_media(
+        id,
+        revision,
+        body,
+        track,
+        observed,
+        Some(&answer.guid),
+        &answer.media,
+    ) {
         Err(_) => return Err(unavailable()),
         Ok(_) => (), // Existing terminal outcomes win on a concurrent update.
     }
@@ -188,10 +203,13 @@ fn acquire_outgoing_in(
 #[derive(Debug, PartialEq)]
 struct Match {
     guid: String,
+    row: i64,
     text: String,
     timestamp: f64,
+    media: Vec<Value>,
 }
 
+#[cfg(test)]
 fn read_paired_reply(
     database: &Path,
     peer: &str,
@@ -199,13 +217,32 @@ fn read_paired_reply(
     known_guid: Option<&str>,
     dispatch: f64,
 ) -> Result<Option<Match>, ReadError> {
+    read_paired_reply_with_media(database, peer, id, known_guid, dispatch, false)
+}
+
+fn read_paired_reply_with_media(
+    database: &Path,
+    peer: &str,
+    id: &str,
+    known_guid: Option<&str>,
+    dispatch: f64,
+    allow_media: bool,
+) -> Result<Option<Match>, ReadError> {
     let mut db = messages::open_readonly(database).map_err(|_| ReadError::Unavailable)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     db.progress_handler(1024, Some(move || Instant::now() >= deadline));
     let transaction = db.transaction()?;
     let (chat, _) =
         messages::resolve_chat(&transaction, peer).map_err(|_| ReadError::Unavailable)?;
-    read_paired_reply_in(&transaction, chat, peer, id, known_guid, dispatch)
+    read_paired_reply_in(
+        &transaction,
+        chat,
+        peer,
+        id,
+        known_guid,
+        dispatch,
+        allow_media,
+    )
 }
 
 fn read_paired_reply_in(
@@ -215,6 +252,7 @@ fn read_paired_reply_in(
     id: &str,
     known_guid: Option<&str>,
     dispatch: f64,
+    allow_media: bool,
 ) -> Result<Option<Match>, ReadError> {
     let parent = if let Some(guid) = known_guid {
         let mut query = transaction.prepare(
@@ -275,7 +313,7 @@ fn read_paired_reply_in(
         };
         let (text, native) = (text.trim(), row.get::<_, Option<String>>(4)?);
         let row_id: i64 = row.get(0)?;
-        let tagged = tagged_answer(text, id);
+        let tagged = tagged_reply_body(text, id).filter(|answer| !answer.is_empty() || allow_media);
         let is_tag = text
             .split_whitespace()
             .next()
@@ -295,8 +333,24 @@ fn read_paired_reply_in(
         else {
             continue;
         };
-        if row.get::<_, i64>(5)? != 0 {
-            return Err(ReadError::Unported);
+        let media = if row.get::<_, i64>(5)? != 0 {
+            if !allow_media {
+                return Err(ReadError::Unported);
+            }
+            let entries =
+                reply_assets::entries(transaction, row_id).map_err(|_| ReadError::Unported)?;
+            if entries.is_empty() {
+                return Err(ReadError::Unported);
+            }
+            entries
+                .iter()
+                .map(reply_assets::Entry::wire)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        if answer.is_empty() && media.is_empty() {
+            continue;
         }
         if answer.len() > 65536 {
             return Err(ReadError::Unported);
@@ -310,6 +364,8 @@ fn read_paired_reply_in(
         }
         candidate = Some(Match {
             guid,
+            row: row_id,
+            media,
             text: answer.to_owned(),
             timestamp,
         });
@@ -335,7 +391,7 @@ pub(crate) fn legacy_association(
     if old_out.is_some_and(|pinned| pinned != outgoing) {
         return None;
     }
-    let inbound = read_paired_reply_in(txn, chat, peer, id, Some(&outgoing), time)
+    let inbound = read_paired_reply_in(txn, chat, peer, id, Some(&outgoing), time, false)
         .ok()
         .flatten()
         .map(|row| row.guid);
@@ -346,6 +402,10 @@ pub(crate) fn legacy_association(
 }
 
 pub(crate) fn tagged_answer<'a>(text: &'a str, id: &str) -> Option<&'a str> {
+    tagged_reply_body(text, id).filter(|body| !body.is_empty())
+}
+
+fn tagged_reply_body<'a>(text: &'a str, id: &str) -> Option<&'a str> {
     let (header, body) = text.split_once('|')?;
     if header.contains(['\r', '\n']) {
         return None;
@@ -355,9 +415,73 @@ pub(crate) fn tagged_answer<'a>(text: &'a str, id: &str) -> Option<&'a str> {
     let target = words.next()?;
     (prefix.eq_ignore_ascii_case("MAIRON")
         && target.eq_ignore_ascii_case(id)
-        && words.next().is_none()
-        && !body.trim().is_empty())
+        && words.next().is_none())
     .then(|| body.trim())
+}
+
+/// A saved descriptor is a necessary filter, never path authority. Confirm
+/// the same paired reply and attachment again before exposing file bytes.
+pub(crate) fn read_reply_media(
+    ledger: &serde_json::Map<String, Value>,
+    database: &Path,
+    home: &Path,
+    peer: &str,
+    revision: &str,
+    id: &str,
+    attachment: &str,
+) -> Result<super::native_media::Media, super::native_media::Error> {
+    use super::native_media::Error;
+    if !canonical_uuid(id) || !reply_assets::valid_id(attachment) {
+        return Err(Error::Invalid);
+    }
+    if ledger.contains_key(id) {
+        return Err(Error::Unknown);
+    }
+    let turn = ledger
+        .get(&format!("instinct:{id}"))
+        .filter(|turn| {
+            turn["id"] == id
+                && turn["lane"] == "instinct"
+                && turn["state"] == "replied"
+                && turn["app_history"] != true
+                && turn["lane_config"] == json!({"kind":"imessage","endpoint":null})
+                && turn["reply_revision"] == revision
+        })
+        .ok_or(Error::Unknown)?;
+    let media = reply_assets::validate_descriptors(&turn["media"]).ok_or(Error::Unknown)?;
+    let saved = media
+        .iter()
+        .find(|item| item["id"] == attachment)
+        .ok_or(Error::Unknown)?;
+    let guid = turn["reply_guid"]
+        .as_str()
+        .filter(|guid| valid_guid(guid))
+        .ok_or(Error::Unknown)?;
+    let dispatch = turn["timeline"]["dispatch"]
+        .as_f64()
+        .filter(|stamp| stamp.is_finite() && *stamp >= 0.0)
+        .ok_or(Error::Unknown)?;
+    let outgoing = turn["message_guid"]
+        .as_str()
+        .filter(|guid| valid_guid(guid));
+    let mut db = messages::open_readonly(database).map_err(|_| Error::Unavailable)?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    db.progress_handler(1024, Some(move || Instant::now() >= deadline));
+    let txn = db.transaction().map_err(|_| Error::Unavailable)?;
+    let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| Error::Unavailable)?;
+    let answer = read_paired_reply_in(&txn, chat, peer, id, outgoing, dispatch, true)
+        .map_err(|reason| match reason {
+            ReadError::Unavailable => Error::Unavailable,
+            _ => Error::Unknown,
+        })?
+        .filter(|answer| answer.guid == guid)
+        .ok_or(Error::Unknown)?;
+    let assets = reply_assets::entries(&txn, answer.row)?;
+    let asset = assets
+        .iter()
+        .find(|entry| entry.id() == attachment && entry.wire()["kind"] == saved["kind"])
+        .ok_or(Error::Unknown)?;
+    asset.bytes(home)
 }
 
 /// Round-robin over a small number of held exact-scope turns per tick.
@@ -512,6 +636,93 @@ mod tests {
     }
 
     #[test]
+    fn legacy_status_media_binds_saved_receipt_to_same_physical_reply_and_private_file() {
+        use super::super::native_media::Error;
+        let fixture = Fixture::new();
+        let home = &fixture.root;
+        let assets = home.join("Library/Messages/Attachments");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&assets)
+            .unwrap();
+        let file = assets.join("answer.png");
+        fs::write(&file, b"only-synthetic-asset").unwrap();
+        let _owner = Owner::acquire(home).unwrap();
+        let ledger = Ledger::new(home);
+        let Reservation::Reserved(turn) = ledger
+            .reserve(ID, "Held fixture", REV, BASE + 3.0, false)
+            .unwrap()
+        else {
+            panic!("new turn required");
+        };
+        ledger.mark_accepted(turn, BASE + 4.0).unwrap();
+        fixture.insert(1, false, 7, &format!("MAIRON {ID} |"), true);
+        let db = Connection::open(&fixture.phone).unwrap();
+        db.execute_batch("CREATE TABLE attachment(guid,filename,mime_type,total_bytes); CREATE TABLE message_attachment_join(attachment_id,message_id);").unwrap();
+        let q = json!({"op":"status","lane":"instinct","id":ID,"revision":REV});
+        assert!(matches!(
+            refresh_plain(&ledger, &q, REV, &fixture.phone, PEER, BASE + 8.0),
+            Err(status::Error(501, _))
+        ));
+        assert_eq!(
+            ledger.snapshot().unwrap()[&format!("instinct:{ID}")]["state"],
+            "pending"
+        );
+        db.execute(
+            "INSERT INTO attachment VALUES ('at_fixture_id',?1,'image/png',20)",
+            [file.to_str().unwrap()],
+        )
+        .unwrap();
+        db.execute("INSERT INTO message_attachment_join VALUES (1,1)", [])
+            .unwrap();
+        let receipt = refresh_plain(&ledger, &q, REV, &fixture.phone, PEER, BASE + 9.0).unwrap();
+        assert_eq!(receipt["state"], "replied");
+        assert_eq!(receipt["reply"], "");
+        assert_eq!(
+            receipt["media"],
+            json!([{"id":"at_fixture_id","kind":"image","label":null}])
+        );
+        let state = ledger.snapshot().unwrap();
+        let read = |revision, attachment| {
+            read_reply_media(&state, &fixture.phone, home, PEER, revision, ID, attachment)
+        };
+        assert_eq!(
+            read(REV, "at_fixture_id").unwrap().data,
+            b"only-synthetic-asset"
+        );
+        assert_eq!(
+            read("different-revision", "at_fixture_id").err(),
+            Some(Error::Unknown)
+        );
+        assert_eq!(read(REV, "other_id").err(), Some(Error::Unknown));
+        db.execute(
+            "UPDATE chat_message_join SET chat_id=2 WHERE message_id=1",
+            [],
+        )
+        .unwrap();
+        assert_eq!(read(REV, "at_fixture_id").err(), Some(Error::Unknown));
+        db.execute(
+            "UPDATE chat_message_join SET chat_id=1 WHERE message_id=1",
+            [],
+        )
+        .unwrap();
+        db.execute("UPDATE message SET date_retracted=8 WHERE ROWID=1", [])
+            .unwrap();
+        assert_eq!(read(REV, "at_fixture_id").err(), Some(Error::Unknown));
+        db.execute("UPDATE message SET date_retracted=0 WHERE ROWID=1", [])
+            .unwrap();
+        let external = home.join("external.png");
+        fs::write(&external, b"must not return").unwrap();
+        db.execute(
+            "UPDATE attachment SET filename=?1 WHERE ROWID=1",
+            [external.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(read(REV, "at_fixture_id").err(), Some(Error::Unknown));
+    }
+
+    #[test]
     fn native_status_can_get_a_text_reply_to_an_upload_without_claiming_local_acceptance() {
         let fixture = Fixture::new();
         let _owner = Owner::acquire(&fixture.root).unwrap();
@@ -648,6 +859,8 @@ mod tests {
             read_paired_reply(&fixture.phone, PEER, ID, Some("sent-native"), BASE + 3.0),
             Ok(Some(Match {
                 guid: "exact-native-edge".into(),
+                row: 4,
+                media: vec![],
                 text: "Native answer".into(),
                 timestamp: BASE + 7.0
             }))

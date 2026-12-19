@@ -253,6 +253,50 @@ impl Routes {
             )
     }
 
+    pub(crate) fn native_thread_probe(
+        &self,
+        path: &Path,
+    ) -> Result<super::thread_codec::Cursor, history::HistoryError> {
+        let peer = self
+            .peer
+            .as_deref()
+            .ok_or(history::HistoryError::Unavailable)?;
+        super::native_history::probe(path, peer)
+    }
+
+    pub(crate) fn native_thread_page(&self, path: &Path, query: &ThreadQuery) -> (u16, Value) {
+        let source = || {
+            let peer = self
+                .peer
+                .as_deref()
+                .ok_or(history::HistoryError::Unavailable)?;
+            let snapshot = self
+                .ledger
+                .snapshot()
+                .map_err(|_| history::HistoryError::Unavailable)?;
+            super::native_history::page(
+                path,
+                peer,
+                self.bearer.as_bytes(),
+                &self.instinct_revision,
+                &snapshot,
+                query,
+            )
+        };
+        match source() {
+            Ok(view) => (200, view),
+            Err(_) => (503, json!({"error":"chat unavailable"})),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_app_remove(&self, body: &Value) -> (u16, Value) {
+        match app_history::remove(&self.ledger, body, &self.instinct_revision) {
+            Ok(data) => (200, data),
+            Err(app_history::Error(code, message)) => (code, json!({"error":message})),
+        }
+    }
+
     /// Driven by the held owner only after the listener is reserved. No
     /// client is required to reopen a conversation before a reply is adopted.
     #[cfg(target_os = "macos")]

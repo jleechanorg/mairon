@@ -166,7 +166,7 @@ fn open_child(parent: &File, name: &CStr, flags: libc::c_int) -> Option<File> {
     (fd >= 0).then(|| unsafe { File::from_raw_fd(fd) })
 }
 
-fn media_type(value: Option<&str>, path: &Path) -> String {
+pub(crate) fn media_type(value: Option<&str>, path: &Path) -> String {
     if let Some(value) = value.filter(|v| !v.is_empty()) {
         if let Some((category, subtype)) = value.split_once('/') {
             if matches!(category, "image" | "video")

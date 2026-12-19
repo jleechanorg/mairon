@@ -30,6 +30,7 @@ use tokio::{
 const MARKER: &[u8] = b"mairon-isolated-relay-replay-v1\n";
 const MAX_CONNECTIONS: usize = 8;
 const MAX_MEDIA_READS: usize = 2;
+const MAX_LONG_POLLS: usize = 4;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(6);
@@ -60,6 +61,14 @@ impl Context {
             Self::Isolated(_) => false,
             #[cfg(target_os = "macos")]
             Self::Login(_) => true,
+        }
+    }
+
+    fn thread_wait_limit(&self) -> u64 {
+        match self {
+            Self::Isolated(_) => 1500,
+            #[cfg(target_os = "macos")]
+            Self::Login(_) => 10_000,
         }
     }
 
@@ -155,6 +164,7 @@ impl StagedService {
             .map_err(|_| "loopback listener unavailable")?;
         let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let media_capacity = Arc::new(Semaphore::new(MAX_MEDIA_READS));
+        let thread_capacity = Arc::new(Semaphore::new(MAX_LONG_POLLS));
         let mut workers = JoinSet::new();
         let mut reply_work = JoinSet::new();
         let mut scan = Some(super::native_status::Scan::default());
@@ -193,9 +203,10 @@ impl StagedService {
                     let routes = Arc::clone(&self.routes);
                     let context = self.context.clone();
                     let media_capacity = Arc::clone(&media_capacity);
+                    let thread_capacity = Arc::clone(&thread_capacity);
                     workers.spawn(async move {
                         let permit = Arc::new(permit);
-                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), started));
+                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), Arc::clone(&thread_capacity), started));
                         let mut protocol = http1::Builder::new();
                         protocol.timer(TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT).keep_alive(false).max_buf_size(16 * 1024);
                         let _ = timeout(connection_timeout, protocol.serve_connection(TokioIo::new(socket), handler)).await;
@@ -239,6 +250,7 @@ async fn respond(
     context: Context,
     permit: Arc<OwnedSemaphorePermit>,
     media_capacity: Arc<Semaphore>,
+    thread_capacity: Arc<Semaphore>,
     started: Instant,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = req.into_parts();
@@ -299,8 +311,20 @@ async fn respond(
             _ => reply(503, json!({"error":"media unavailable"})),
         });
     }
+    if request.operation == wire::Operation::Thread {
+        return Ok(thread_response(request, &context, routes, permit, thread_capacity).await);
+    }
     #[cfg(target_os = "macos")]
     if let Context::Login(login) = &context {
+        if request.operation == wire::Operation::AppRemove {
+            let response = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                routes.native_app_remove(&request.payload)
+            })
+            .await;
+            let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
+            return Ok(reply(code, body));
+        }
         if matches!(
             request.operation,
             wire::Operation::Send | wire::Operation::AppSend | wire::Operation::Status
@@ -315,14 +339,17 @@ async fn respond(
             return Ok(reply(code, body));
         }
     }
-    if !matches!(
-        request.operation,
-        wire::Operation::Readiness
-            | wire::Operation::Ping
-            | wire::Operation::Thread
-            | wire::Operation::Status
-            | wire::Operation::AppHistory
-    ) {
+    let login_lanes = context.scans_replies() && request.operation == wire::Operation::Lanes;
+    if !login_lanes
+        && !matches!(
+            request.operation,
+            wire::Operation::Readiness
+                | wire::Operation::Ping
+                | wire::Operation::Thread
+                | wire::Operation::Status
+                | wire::Operation::AppHistory
+        )
+    {
         return Ok(reply(
             501,
             json!({"error":"operation not implemented in fixture"}),
@@ -336,6 +363,60 @@ async fn respond(
     .await;
     let (code, body) = result.unwrap_or((503, json!({"error":"relay unavailable"})));
     Ok(reply(code, body))
+}
+
+async fn thread_response(
+    request: wire::Request,
+    context: &Context,
+    routes: Arc<Routes>,
+    permit: Arc<OwnedSemaphorePermit>,
+    thread_capacity: Arc<Semaphore>,
+) -> Response<Full<Bytes>> {
+    let query = match super::thread_codec::ThreadQuery::parse(&request.payload) {
+        Ok(q) => q,
+        Err(_) => {
+            return reply(
+                400,
+                json!({"error":"invalid thread request","code":"thread_invalid"}),
+            )
+        }
+    };
+    let possible_wait = if query.wait_ms > 0 {
+        thread_capacity.try_acquire_owned().ok()
+    } else {
+        None
+    };
+    if let (Some(_wait), Some(after)) = (possible_wait, query.after.as_ref()) {
+        let limit = query.wait_ms.min(context.thread_wait_limit());
+        let ends = tokio::time::Instant::now() + Duration::from_millis(limit);
+        while tokio::time::Instant::now() < ends {
+            let job_context = context.clone();
+            let owner = Arc::clone(&routes);
+            let work = Arc::clone(&permit);
+            let now = tokio::task::spawn_blocking(move || {
+                let _permit = work;
+                owner.native_thread_probe(job_context.database())
+            })
+            .await;
+            match now {
+                Ok(Ok(cursor)) if &cursor == after => (),
+                Ok(Ok(_)) => break,
+                _ => return reply(503, json!({"error":"chat unavailable"})),
+            }
+            tokio::time::sleep_until(
+                ends.min(tokio::time::Instant::now() + Duration::from_millis(500)),
+            )
+            .await;
+        }
+    }
+    let context = context.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        routes.native_thread_page(context.database(), &query)
+    })
+    .await;
+    let (code, body) = result.unwrap_or((503, json!({"error":"chat unavailable"})));
+    reply(code, body)
 }
 
 async fn collect(mut incoming: Incoming) -> Option<Vec<u8>> {
@@ -462,14 +543,14 @@ mod tests {
         )
         .unwrap();
         db.execute_batch("CREATE TABLE handle(id);
-            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type);
+            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type,date,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,associated_message_guid);
             CREATE TABLE chat_message_join(chat_id,message_id);
-            CREATE TABLE attachment(filename,mime_type);
+            CREATE TABLE attachment(filename,mime_type,transfer_name,total_bytes);
             CREATE TABLE message_attachment_join(attachment_id,message_id);
             INSERT INTO handle VALUES ('+12025550103');
-            INSERT INTO message VALUES ('fixture-guid',1,0,0,0);
+            INSERT INTO message VALUES ('fixture-guid',1,0,0,0,5,'Synthetic paired wire row',NULL,NULL,1,0,NULL);
             INSERT INTO chat_message_join VALUES (1,1);
-            INSERT INTO attachment VALUES ('~/Library/Messages/Attachments/fixture.png','image/png');
+            INSERT INTO attachment VALUES ('~/Library/Messages/Attachments/fixture.png','image/png','fixture.png',21);
             INSERT INTO message_attachment_join VALUES (1,1);").unwrap();
         drop(db);
         let path = fixture.0.join("Library/Messages/Attachments");
@@ -506,6 +587,24 @@ mod tests {
         assert_ready(address, &probe).await;
         let token =
             super::super::thread_codec::attachment_token(STUB_TOKEN.as_bytes(), "fixture-guid", 1);
+        let thread_body = json!({"op":"thread","lane":"instinct","limit":10}).to_string();
+        let mut thread = TcpStream::connect(address).await.unwrap();
+        thread.write_all(format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\nContent-Length: {}\r\n\r\n{thread_body}",thread_body.len()).as_bytes()).await.unwrap();
+        buffer.clear();
+        timeout(Duration::from_secs(2), thread.read_to_end(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        let thread_response = std::str::from_utf8(&buffer).unwrap();
+        assert!(
+            thread_response.starts_with("HTTP/1.1 200"),
+            "{thread_response}"
+        );
+        let (_, json_body) = thread_response.split_once("\r\n\r\n").unwrap();
+        let thread_page: Value = serde_json::from_str(json_body).unwrap();
+        assert_eq!(thread_page["items"][0]["text"], "Synthetic paired wire row");
+        assert_eq!(thread_page["items"][0]["attachments"][0]["id"], token);
+
         let body = json!({"op":"media","lane":"instinct","guid":"fixture-guid","attachment":token})
             .to_string();
         let mut media = TcpStream::connect(address).await.unwrap();

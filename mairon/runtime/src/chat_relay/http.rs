@@ -1,9 +1,9 @@
 use super::{
-    app_history, history,
+    app_history, history, imsg_process,
     lane_cache::LaneCache,
     ledger::Ledger,
     lifecycle::{Owner, OwnerError},
-    messages, status,
+    messages, send_receipt, status,
     thread_codec::ThreadQuery,
     wire::{self, Operation},
 };
@@ -15,6 +15,10 @@ use std::{
     sync::Mutex,
 };
 use tiny_http::{Header, Request, Response, Server};
+
+// This is injected only in isolated replay. The real process adapter is not wired
+// into a listening service until the remaining production contracts are ported.
+type FixtureAdapter<'a> = &'a dyn Fn(i64, &str) -> Result<Vec<u8>, imsg_process::Error>;
 
 /// Fixture-only adapter for proving request, auth and lifecycle parity without
 /// starting the incomplete replacement against any live configuration.
@@ -90,7 +94,17 @@ impl FixtureHttp {
         }
     }
 
-    pub(crate) fn reply(&self, mut req: Request, database: &Path, now: u64) {
+    pub(crate) fn reply(&self, req: Request, database: &Path, now: u64) {
+        self.reply_with_adapter(req, database, now, None);
+    }
+
+    pub(crate) fn reply_with_adapter(
+        &self,
+        mut req: Request,
+        database: &Path,
+        now: u64,
+        adapter: Option<FixtureAdapter<'_>>,
+    ) {
         let method = req.method().as_str().to_owned();
         let path = req.url().to_owned();
         // Duplicate headers are ambiguous and never authorize a request.
@@ -116,7 +130,7 @@ impl FixtureHttp {
         });
         let (status, body) = match parsed {
             Err(wire::Rejection(code, error)) => (code, json!({"error": error})),
-            Ok(action) => self.respond_to_fixture_action(action, database, now),
+            Ok(action) => self.respond_to_fixture_action(action, database, now, adapter),
         };
         let response = Response::from_string(body.to_string())
             .with_status_code(status)
@@ -130,6 +144,7 @@ impl FixtureHttp {
         action: wire::Request,
         database: &Path,
         now: u64,
+        adapter: Option<FixtureAdapter<'_>>,
     ) -> (u16, Value) {
         match action.operation {
             Operation::Readiness => {
@@ -191,6 +206,26 @@ impl FixtureHttp {
                     ),
                 },
             },
+            Operation::Send | Operation::AppSend if adapter.is_some() => {
+                let Some(chat) = self
+                    .peer
+                    .as_deref()
+                    .and_then(|peer| messages::one_to_one(database, peer).ok())
+                else {
+                    return (503, json!({"error":"chat destination is unavailable"}));
+                };
+                let Some(adapter) = adapter else {
+                    unreachable!("guarded fixture adapter")
+                };
+                send_receipt::submit_fixture(
+                    &action.payload,
+                    &self.ledger,
+                    &self.instinct_revision,
+                    action.operation == Operation::AppSend,
+                    now,
+                    |text| adapter(chat.0, text),
+                )
+            }
             Operation::Status
                 if action
                     .payload

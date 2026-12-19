@@ -53,6 +53,17 @@ impl Ledger {
         revision: &str,
         dispatch: f64,
     ) -> Result<Reservation, Error> {
+        self.reserve(id, text, revision, dispatch, false)
+    }
+
+    pub(crate) fn reserve(
+        &self,
+        id: &str,
+        text: &str,
+        revision: &str,
+        dispatch: f64,
+        app_history: bool,
+    ) -> Result<Reservation, Error> {
         if !canonical_uuid(id)
             || text.trim().is_empty()
             || text.chars().count() > 12000
@@ -76,16 +87,20 @@ impl Ledger {
                     && turn["reply_revision"] == revision
                     && turn["reply_to"].is_null()
                     && turn["upload"].is_null()
-                    && turn["app_history"] != true =>
+                    && (turn["app_history"] == true) == app_history =>
             {
                 return Ok(Reservation::Existing(turn.clone()));
             }
             (Some(_), None) => return Err(Error::Conflict),
             (None, None) => (),
         }
-        snapshot.insert(key.clone(), json!({"id":id,"lane":"instinct","text":text,"reply":null,
+        let mut turn = json!({"id":id,"lane":"instinct","text":text,"reply":null,
             "state":"uncertain","media":[],"lane_config":{"kind":"imessage","endpoint":null},
-            "reply_revision":revision,"reply_to":null,"upload":null,"timeline":{"dispatch":dispatch}}));
+            "reply_revision":revision,"reply_to":null,"upload":null,"timeline":{"dispatch":dispatch}});
+        if app_history {
+            turn["app_history"] = json!(true);
+        }
+        snapshot.insert(key.clone(), turn);
         self.publish(&snapshot)?;
         Ok(Reservation::Reserved(Dispatch {
             key,

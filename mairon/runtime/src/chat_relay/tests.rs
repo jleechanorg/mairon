@@ -948,3 +948,99 @@ fn executable_readiness_reuses_pairing_without_owning_or_rewriting_state() {
         "old decision lock"
     );
 }
+
+#[test]
+fn authenticated_http_replays_failed_app_send_and_scoped_status_without_resending() {
+    use super::{app_history, http::FixtureHttp, imsg_process};
+    use std::{
+        cell::Cell,
+        io::{Read, Write},
+        net::TcpStream,
+        time::Duration,
+    };
+    let fixture = Fixture::new();
+    let state = &fixture.0;
+    for (name, contents) in [("bearer", TOKEN), ("peer", PEER)] {
+        let path = state.join(name);
+        fs::write(&path, contents).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let db_path = state.join("chat.db");
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE chat(chat_identifier, service_name, style, guid)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 45, 'synthetic-guid')",
+        params![PEER],
+    )
+    .unwrap();
+    drop(db);
+    let id = "01234567-89ab-cdef-0123-0123456789ab";
+    let revision = app_history::instinct_revision(TOKEN.as_bytes(), PEER);
+    let payload = json!({"id":id,"op":"app_send","lane":"instinct","revision":revision,"text":"synthetic draft"});
+    let calls = Cell::new(0);
+    let adapter = |chat: i64, text: &str| {
+        assert_eq!((chat, text), (1, "synthetic draft"));
+        calls.set(calls.get() + 1);
+        Err(imsg_process::Error::Failed {
+            code: Some(7),
+            signal: None,
+            kind: imsg_process::Rejection::ChatTarget,
+        })
+    };
+    let post = |relay: &FixtureHttp, token: &str, payload: &serde_json::Value| {
+        let mut stream = TcpStream::connect(relay.server.server_addr().to_ip().unwrap()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let body = payload.to_string();
+        write!(stream,"POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        relay.reply_with_adapter(
+            relay
+                .server
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .unwrap(),
+            &db_path,
+            42,
+            Some(&adapter),
+        );
+        let mut wire = String::new();
+        stream.read_to_string(&mut wire).unwrap();
+        let (head, body) = wire.split_once("\r\n\r\n").unwrap();
+        (
+            head.split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u16>()
+                .unwrap(),
+            serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        )
+    };
+    let first = FixtureHttp::bind(state, 0).unwrap();
+    assert_eq!(post(&first, "wrong", &payload).0, 401);
+    let wrong = json!({"id":id,"op":"app_send","lane":"instinct","revision":"wrong","text":"synthetic draft"});
+    assert_eq!(post(&first, TOKEN, &wrong).0, 409);
+    let mut unsupported = payload.clone();
+    unsupported["attachment"] = json!({});
+    assert_eq!(post(&first, TOKEN, &unsupported).0, 422);
+    assert_eq!(calls.get(), 0);
+    let (status, receipt) = post(&first, TOKEN, &payload);
+    assert_eq!(status, 200);
+    assert_eq!(receipt["id"], id);
+    assert_eq!(receipt["state"], "failed");
+    assert_eq!(receipt["revision"], revision);
+    assert!(receipt.get("text").is_none());
+    assert_eq!(receipt["delivery_failure"]["kind"], "chat_target");
+    assert_eq!(receipt["delivery_failure"]["exit"], 7);
+    assert_eq!(calls.get(), 1);
+    drop(first);
+    let next = FixtureHttp::bind(state, 0).unwrap();
+    assert_eq!(post(&next, TOKEN, &payload), (200, receipt.clone()));
+    let status_query = json!({"id":id,"op":"status","lane":"instinct","revision":revision});
+    assert_eq!(post(&next, TOKEN, &status_query), (200, receipt));
+    let mut legacy = payload.clone();
+    legacy["op"] = json!("send");
+    assert_eq!(post(&next, TOKEN, &legacy).0, 409);
+    assert_eq!(calls.get(), 1);
+}

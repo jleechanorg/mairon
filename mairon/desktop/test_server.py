@@ -372,6 +372,42 @@ class MaironDesktopServerTests(unittest.TestCase):
                 self.assertNotEqual(json.loads(raw)["error"], "invalid operation")
             self.assertEqual(len(FakeChat.requests), before)
 
+    def test_external_status_and_media_revision_are_fenced_through_real_proxy(self):
+        identifier = "12345678-1234-4234-8234-123456789abc"
+        revision = "a0" * 32
+        status = {"op": "status", "lane": "dot", "id": identifier, "revision": revision}
+        media = {"op": "media", "lane": "mac", "id": identifier,
+                 "attachment": "asset-1", "revision": revision}
+        native_status = {"op": "status", "lane": "instinct", "id": identifier,
+                         "revision": "compatible-native-revision"}
+        native_direct = {"op": "media", "lane": "instinct", "guid": "G-1", "attachment": "asset-1"}
+        for payload in (status, media, native_status, native_direct):
+            with self.subTest(forward=payload):
+                before = len(FakeChat.requests)
+                code, _, body = self.request("POST", "/v1/chat", json.dumps(payload).encode())
+                self.assertEqual(code, 200)
+                self.assertEqual(len(FakeChat.requests), before + 1)
+                self.assertEqual(FakeChat.requests[-1][2], payload)
+                if payload["op"] == "media":
+                    self.assertEqual(body, FakeChat.media_content)
+        invalid = [
+            {**status, "provider_id": "unexpected"},
+            {**media, "reply_id": "unexpected"},
+            {**media, "guid": "G-1"},
+            {**media, "id": "not-a-uuid"},
+            {**media, "lane": "instinct"},
+            {**native_direct, "revision": revision},
+            {**native_direct, "lane": "dot"},
+            {**native_direct, "guid": "invalid\ncontrol"},
+        ]
+        for candidate in ("f" * 63, "F" * 64, "g" * 64, "f" * 65, 1, None, "a\nb"):
+            invalid.extend(({**status, "revision": candidate}, {**media, "revision": candidate}))
+        for payload in invalid:
+            with self.subTest(refuse=payload):
+                before = len(FakeChat.requests)
+                self.assertEqual(self.request("POST", "/v1/chat", json.dumps(payload).encode())[0], 400)
+                self.assertEqual(len(FakeChat.requests), before)
+
     def test_chat_media_is_binary_bounded_and_redirects_are_not_followed_or_relayed(
         self,
     ):

@@ -46,6 +46,7 @@ MAX_STATIC_ASSET = 32 * 1024 * 1024
 CHAT_UPSTREAM_TIMEOUT = 175
 WORK_UPSTREAM_TIMEOUT = 12
 _LANE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
+_EXTERNAL_REVISION = re.compile(r"[0-9a-f]{64}\Z")
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 _SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 _FILENAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,255}\Z")
@@ -577,9 +578,8 @@ def _validate_chat(body: dict) -> tuple[str, int]:
         ):
             raise ValueError
     elif op == "media" and "guid" in body:
-        if set(body) != {"op", "lane", "guid", "attachment"} or not (
-            _token(body["guid"], 200) and _token(body["attachment"], 256)
-        ):
+        if (lane != "instinct" or set(body) != {"op", "lane", "guid", "attachment"}
+                or not (_token(body["guid"], 200) and _token(body["attachment"], 256))):
             raise ValueError
     elif op in ("send", "status", "media"):
         allowed = {"op", "id", "lane"}
@@ -587,6 +587,8 @@ def _validate_chat(body: dict) -> tuple[str, int]:
             allowed.update(("text", "attachment", "attachments", "revision", "reply_to"))
         elif op == "media":
             allowed.add("attachment")
+            if lane != "instinct":
+                allowed.add("revision")
         if op == "status":
             allowed.update(("wait_ms", "revision"))
         if set(body) - allowed or not {"op", "id"}.issubset(body):
@@ -646,8 +648,13 @@ def _validate_chat(body: dict) -> tuple[str, int]:
                     raise ValueError
                 if attachment["kind"] == "video" and not mime.startswith("video/"):
                     raise ValueError
-        if op == "status" and "revision" in body and (lane != "instinct" or not _token(body["revision"], 256)):
-            raise ValueError
+        if op in ("status", "media") and "revision" in body:
+            revision = body["revision"]
+            if lane == "instinct":
+                if op != "status" or not _token(revision, 256):
+                    raise ValueError
+            elif not isinstance(revision, str) or not _EXTERNAL_REVISION.fullmatch(revision):
+                raise ValueError
         if op == "status" and "wait_ms" in body:
             wait_ms = body["wait_ms"]
             if (

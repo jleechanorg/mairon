@@ -15,6 +15,7 @@ url = "2.5"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 
+getrandom = "0.2"
 hmac = "0.12"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }

@@ -176,7 +176,7 @@ pub(crate) fn page(
             kept.push(item);
         }
     }
-    let legacy = legacy_view(&txn, chat, peer, revision, ledger, &kept)?;
+    let legacy = legacy_view(&txn, chat, home, peer, revision, ledger, &kept)?;
     let mut folded = std::collections::BTreeMap::new();
     let mut fold_attempts = 0usize;
     for item in &kept {
@@ -287,6 +287,7 @@ pub(crate) fn page(
 fn legacy_view(
     db: &Connection,
     chat: i64,
+    home: &Path,
     peer: &str,
     revision: &str,
     ledger: &Map<String, Value>,
@@ -331,7 +332,8 @@ fn legacy_view(
             || (!candidate["lane_config"].is_null()
                 && candidate["lane_config"] != json!({"kind":"imessage","endpoint":null}))
             || (!candidate["reply_revision"].is_null() && candidate["reply_revision"] != revision)
-            || !candidate["upload"].is_null()
+            || (!candidate["upload"].is_null()
+                && !super::chat_upload::single_signature(&candidate["upload"]))
             || !matches!(
                 candidate["state"].as_str(),
                 Some("pending" | "uncertain" | "replied" | "failed")
@@ -340,6 +342,7 @@ fn legacy_view(
             continue;
         }
         let answered = candidate["state"] == "replied";
+        let uploaded = !candidate["upload"].is_null();
         let outgoing = candidate["message_guid"]
             .as_str()
             .filter(|guid| thread_assets::valid_id(guid));
@@ -360,7 +363,7 @@ fn legacy_view(
         }
         let Some(draft) = candidate["text"]
             .as_str()
-            .filter(|text| !text.trim().is_empty() && text.chars().count() <= 12_000)
+            .filter(|text| (uploaded || !text.trim().is_empty()) && text.chars().count() <= 12_000)
         else {
             continue;
         };
@@ -378,13 +381,15 @@ fn legacy_view(
             guides.insert(guid.to_owned());
         }
         candidates.push((
-            id, key, candidate, draft, dispatch, outgoing, incoming, answered,
+            id, key, candidate, draft, dispatch, outgoing, incoming, answered, uploaded,
         ));
     }
     let rows = find_many(db, chat, peer, &guides)?;
     let mut overlays = Vec::new();
     let mut unpinned = 0;
-    for (id, key, candidate, draft, dispatch, outgoing, incoming, answered) in candidates {
+    let mut upload_attempts = 0;
+    for (id, key, candidate, draft, dispatch, outgoing, incoming, answered, uploaded) in candidates
+    {
         let direct = match (outgoing, incoming, answered) {
             (Some(out), Some(answer), true) => Some(
                 rows.get(out)
@@ -402,15 +407,25 @@ fn legacy_view(
             ),
             _ => None,
         };
-        let proof = match direct {
-            Some(evidence) => evidence,
-            None if unpinned < 16 => {
-                unpinned += 1;
-                super::native_status::legacy_association(
-                    db, chat, peer, &id, draft, dispatch, outgoing, incoming,
-                )
+        let proof = if uploaded {
+            if upload_attempts >= 4 {
+                continue;
             }
-            None => None,
+            upload_attempts += 1;
+            super::native_status::verify_historical_uploaded_association(
+                db, chat, home, peer, &id, candidate,
+            )
+        } else {
+            match direct {
+                Some(evidence) => evidence,
+                None if unpinned < 16 => {
+                    unpinned += 1;
+                    super::native_status::legacy_association(
+                        db, chat, peer, &id, draft, dispatch, outgoing, incoming,
+                    )
+                }
+                None => None,
+            }
         };
         let Some((outgoing, incoming)) = proof else {
             continue;
@@ -422,6 +437,12 @@ fn legacy_view(
         overlay["lane"] = json!("instinct");
         overlay["lane_config"] = json!({"kind":"imessage","endpoint":null});
         overlay["reply_revision"] = json!(revision);
+        if uploaded && overlay["timeline"]["dispatch"].is_null() {
+            if !overlay["timeline"].is_object() {
+                overlay["timeline"] = json!({});
+            }
+            overlay["timeline"]["dispatch"] = json!(dispatch);
+        }
         overlay["message_guid"] = json!(outgoing);
         overlay["reply_guid"] = json!(if answered { incoming } else { None });
         overlays.push((id, key, overlay));
@@ -434,12 +455,15 @@ fn legacy_view(
 }
 
 fn legacy_outgoing(row: &Item, id: &str, draft: &str, dispatch: f64) -> bool {
+    !row.has_attachments && legacy_header(row, id, draft, dispatch)
+}
+
+fn legacy_header(row: &Item, id: &str, draft: &str, dispatch: f64) -> bool {
     row.from_me
         && row.imessage
         && row.local_accept
         && !row.retracted
         && !row.edited
-        && !row.has_attachments
         && !row.projection_changed_text
         && row.legacy_time.is_some_and(|stamp| stamp >= dispatch)
         && row
@@ -579,6 +603,110 @@ fn upload_intent<'a>(
     Some(UploadIntent { name, sha256 })
 }
 
+/// A historical uploaded send can be read only from the exact pinned
+/// outgoing message and byte-for-byte attachment proof. The verifier does
+/// not add a pairing revision, logical ID, or new effect to the ledger.
+pub(crate) fn verified_legacy_upload(
+    db: &Connection,
+    chat: i64,
+    owner_home: &Path,
+    peer: &str,
+    id: &str,
+    turn: &Value,
+    dispatch: f64,
+) -> Result<Option<(String, f64)>, HistoryError> {
+    use super::native_media::{self, MAX_MEDIA};
+    let no = Ok(None);
+    if !super::chat_upload::single_signature(&turn["upload"]) {
+        return no;
+    }
+    let Some(guid) = turn["message_guid"]
+        .as_str()
+        .filter(|guid| thread_assets::valid_id(guid))
+    else {
+        return no;
+    };
+    let Some(caption) = turn["text"]
+        .as_str()
+        .filter(|text| text.chars().count() <= 12_000)
+    else {
+        return no;
+    };
+    let Some(header) = find(db, chat, peer, guid)? else {
+        return no;
+    };
+    if !legacy_header(&header, id, caption, dispatch) {
+        return no;
+    }
+    let Some(stamp) = header.legacy_time else {
+        return no;
+    };
+    let expected = &turn["upload"];
+    let linked = if header.has_attachments {
+        header.row
+    } else {
+        let query = format!("{ROW} AND m.ROWID>?2 AND NOT ({TAPBACK}) ORDER BY m.ROWID LIMIT 1");
+        let mut stmt = db.prepare(&query)?;
+        let mut nearby = stmt.query(params![chat, header.row])?;
+        let Some(raw) = nearby.next()? else {
+            return no;
+        };
+        if !paired_direction(raw, peer)? {
+            return no;
+        }
+        let child = parse(raw, peer)?;
+        if !child.from_me
+            || !child.imessage
+            || !child.local_accept
+            || child.retracted
+            || child.edited
+            || child.native_origin_present
+            || !child.has_attachments
+            || child.undecodable
+            || !child
+                .text
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty())
+            || !child
+                .legacy_time
+                .is_some_and(|when| when >= stamp && when - stamp <= 10.0)
+        {
+            return no;
+        }
+        child.row
+    };
+    let mut stmt=db.prepare("SELECT a.transfer_name,a.filename,a.total_bytes FROM attachment a JOIN message_attachment_join j
+        ON j.attachment_id=a.ROWID WHERE j.message_id=?1 LIMIT 2")?;
+    let mut items = stmt.query([linked])?;
+    let Some(row) = items.next()? else {
+        return no;
+    };
+    let saved_name: Option<String> = row.get(0)?;
+    let saved_path: Option<String> = row.get(1)?;
+    let saved_size: Option<i64> = row.get(2)?;
+    if items.next()?.is_some()
+        || saved_name.as_deref() != expected[0].as_str()
+        || saved_size.is_some_and(|len| len < 0 || len > MAX_MEDIA as i64)
+    {
+        return no;
+    }
+    let Some(saved_path) = saved_path else {
+        return no;
+    };
+    let base = owner_home.join("Library/Messages/Attachments");
+    let file = saved_path.strip_prefix("~/").map_or_else(
+        || std::path::PathBuf::from(&saved_path),
+        |relative| owner_home.join(relative),
+    );
+    let Some(bytes) = native_media::read_under(owner_home, &base, &file) else {
+        return no;
+    };
+    if expected[2] != format!("{:x}", Sha256::digest(&bytes)) {
+        return no;
+    }
+    Ok(Some((guid.to_owned(), stamp)))
+}
+
 fn previous(
     db: &Connection,
     chat: i64,
@@ -676,6 +804,22 @@ pub(crate) fn folded_media(
     let head = find(&txn, chat, peer, head)
         .map_err(|_| Error::Unavailable)?
         .ok_or(Error::Unknown)?;
+    let historical;
+    let ledger = if upload_intent(&head, ledger, revision).is_some() {
+        ledger
+    } else {
+        historical = legacy_view(
+            &txn,
+            chat,
+            home,
+            peer,
+            revision,
+            ledger,
+            std::slice::from_ref(&head),
+        )
+        .map_err(|_| Error::Unavailable)?;
+        &historical
+    };
     folded_attachment(
         &txn,
         chat,
@@ -1025,6 +1169,85 @@ mod tests {
             .data,
             payload
         );
+        let mut historical = ledger.clone();
+        let key = format!("instinct:{TURN}");
+        let row = historical.get_mut(&key).unwrap().as_object_mut().unwrap();
+        row.remove("reply_revision");
+        row.remove("timeline");
+        row.insert("sent_at".into(), json!(978307201));
+        let _owner = super::super::lifecycle::Owner::acquire(&fixture.0).unwrap();
+        let snapshot = fixture.0.join("chat-ledger.json");
+        fs::write(&snapshot, serde_json::to_vec(&historical).unwrap()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o600)).unwrap();
+        let saved = fs::read(&snapshot).unwrap();
+        let checkout = super::super::ledger::Ledger::new(&fixture.0);
+        let status = || {
+            super::super::native_status::refresh_owned(
+                &checkout,
+                &json!({"op":"status","lane":"instinct","id":TURN}),
+                REV,
+                &fixture.path(),
+                Some(&fixture.0),
+                PEER,
+                978307220.0,
+            )
+        };
+        let receipt = status().unwrap();
+        assert_eq!(receipt["state"], "pending");
+        assert!(receipt.get("message_id").is_none());
+        let historic_page = || {
+            page(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                &historical,
+                &delta,
+            )
+            .unwrap()
+        };
+        assert_eq!(historic_page()["items"][0]["attachments"][0]["id"], token);
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                &historical,
+                "physical-header",
+                &token
+            )
+            .unwrap()
+            .data,
+            payload
+        );
+        assert_eq!(fs::read(&snapshot).unwrap(), saved);
+        // Some Messages versions attach the saved object directly to the
+        // caption row. That row still needs exactly the same byte proof.
+        db.execute(
+            "UPDATE message SET cache_has_attachments=1 WHERE ROWID=2",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE message_attachment_join SET message_id=2 WHERE attachment_id=2",
+            [],
+        )
+        .unwrap();
+        assert_eq!(status().unwrap()["state"], "pending");
+        db.execute(
+            "UPDATE message SET cache_has_attachments=0 WHERE ROWID=2",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE message_attachment_join SET message_id=3 WHERE attachment_id=2",
+            [],
+        )
+        .unwrap();
         fs::write(&file, b"different file data").unwrap();
         assert_eq!(
             folded_media(
@@ -1041,6 +1264,23 @@ mod tests {
             Some(super::super::native_media::Error::Unknown)
         );
         assert_eq!(read()["items"][0]["guid"], "headerless-file");
+        assert_eq!(historic_page()["items"][0]["guid"], "headerless-file");
+        assert!(matches!(status(), Err(super::super::status::Error(409, _))));
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                &historical,
+                "physical-header",
+                &token
+            )
+            .err(),
+            Some(super::super::native_media::Error::Unknown)
+        );
+
         use super::super::native_media::Error;
         fs::write(&file, payload).unwrap();
         assert_eq!(

@@ -59,13 +59,13 @@ impl Failure {
     pub(crate) fn definitive(self) -> bool {
         // All are verified before the Messages command can execute. An unknown
         // process exit or AppleScript failure after invocation is NOT proof.
+        // An attachment error cannot prove the caption did not already send.
         matches!(
             self.kind,
             Cause::InvalidAdapter
                 | Cause::AdapterNotStarted
                 | Cause::ChatTarget
                 | Cause::DatabaseAccess
-                | Cause::AttachmentMissing
         )
     }
 
@@ -145,8 +145,32 @@ pub(crate) fn dispatch_with_parent(
     clock: impl Fn() -> f64,
     adapter: impl FnOnce() -> Result<Vec<u8>, ProcessError>,
 ) -> Result<(), Error> {
+    dispatch_native(
+        ledger,
+        id,
+        text,
+        revision,
+        app,
+        parent,
+        &Value::Null,
+        clock,
+        adapter,
+    )
+}
+
+pub(crate) fn dispatch_native(
+    ledger: &Ledger,
+    id: &str,
+    text: &str,
+    revision: &str,
+    app: bool,
+    parent: Option<&super::app_parent::Parent>,
+    upload: &Value,
+    clock: impl Fn() -> f64,
+    adapter: impl FnOnce() -> Result<Vec<u8>, ProcessError>,
+) -> Result<(), Error> {
     let started = clock();
-    match ledger.reserve_with_parent(id, text, revision, started, app, parent)? {
+    match ledger.reserve_native(id, text, revision, started, app, parent, upload)? {
         Reservation::Existing(_) => Ok(()),
         Reservation::Reserved(dispatch) => {
             let result = outcome(adapter());

@@ -1,0 +1,255 @@
+//! Incumbent chat attachment payload and owner-private staging rules.
+use base64::{
+    alphabet,
+    engine::{
+        general_purpose::{GeneralPurpose, GeneralPurposeConfig},
+        DecodePaddingMode,
+    },
+    Engine,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, DirBuilder, OpenOptions},
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+pub(crate) const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ENCODED: usize = 4 * MAX_BYTES.div_ceil(3);
+const MAX_ATTACHMENTS: usize = 20;
+const STANDARD: GeneralPurpose = GeneralPurpose::new(
+    &alphabet::STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
+);
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Error {
+    Invalid,
+    Unavailable,
+}
+
+// Do not implement Debug: the held bytes are not a diagnostic.
+pub(crate) struct Upload<'a> {
+    name: &'a str,
+    kind: &'a str,
+    data: Vec<u8>,
+}
+
+pub(crate) fn parse(body: &Value) -> Result<Vec<Upload<'_>>, Error> {
+    let mut list = match (body.get("attachment"), body.get("attachments")) {
+        (None, None) => return Ok(Vec::new()),
+        (Some(one), None) => vec![one],
+        (None, Some(many)) => many
+            .as_array()
+            .filter(|items| (1..=MAX_ATTACHMENTS).contains(&items.len()))
+            .ok_or(Error::Invalid)?
+            .iter()
+            .collect(),
+        _ => return Err(Error::Invalid),
+    };
+    let mut total = 0;
+    list.drain(..)
+        .map(|value| {
+            let name = value["name"]
+                .as_str()
+                .filter(|name| {
+                    !name.is_empty()
+                        && name.chars().count() <= 255
+                        && name.len() <= 255
+                        && !name.ends_with([' ', '.'])
+                        && !name
+                            .bytes()
+                            .any(|b| b <= 31 || b == 127 || matches!(b, b'/' | b'\\'))
+                })
+                .ok_or(Error::Invalid)?;
+            let kind = value["kind"]
+                .as_str()
+                .filter(|kind| matches!(*kind, "file" | "image" | "video"))
+                .ok_or(Error::Invalid)?;
+            if kind != "file" && kind != filename_kind(name) {
+                return Err(Error::Invalid);
+            }
+            let encoded = value["data"]
+                .as_str()
+                .filter(|encoded| {
+                    !encoded.is_empty() && encoded.len() <= MAX_ENCODED && encoded.is_ascii()
+                })
+                .ok_or(Error::Invalid)?;
+            let data = STANDARD.decode(encoded).map_err(|_| Error::Invalid)?;
+            total += data.len();
+            if data.is_empty() || total > MAX_BYTES {
+                return Err(Error::Invalid);
+            }
+            Ok(Upload { name, kind, data })
+        })
+        .collect()
+}
+
+fn filename_kind(name: &str) -> &'static str {
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|part| part.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some(
+            "avif" | "bmp" | "emf" | "gif" | "heic" | "heif" | "ico" | "jpe" | "jpeg" | "jpg"
+            | "jxl" | "pbm" | "pgm" | "png" | "pnm" | "ppm" | "svg" | "svgz" | "tif" | "tiff"
+            | "webp" | "wmf" | "xbm" | "xpm",
+        ) => "image",
+        Some(
+            "3g2" | "3gp" | "avi" | "flv" | "m1v" | "m2v" | "m4v" | "mkv" | "mov" | "movie" | "mp4"
+            | "mpe" | "mpeg" | "mpg" | "ogv" | "qt" | "ts" | "webm" | "wmv",
+        ) => "video",
+        _ => "file",
+    }
+}
+
+impl Upload<'_> {
+    pub(crate) fn signature(&self) -> Value {
+        json!([
+            self.name,
+            self.kind,
+            format!("{:x}", Sha256::digest(&self.data))
+        ])
+    }
+}
+
+pub(crate) fn signature(uploads: &[Upload<'_>]) -> Value {
+    match uploads {
+        [] => Value::Null,
+        [one] => one.signature(),
+        _ => Value::Array(uploads.iter().map(Upload::signature).collect()),
+    }
+}
+
+pub(crate) fn single_signature(value: &Value) -> bool {
+    value.as_array().is_some_and(|fields| {
+        fields.len() == 3
+            && fields[0].as_str().is_some_and(|name| !name.is_empty())
+            && fields[1]
+                .as_str()
+                .is_some_and(|kind| matches!(kind, "file" | "image" | "video"))
+            && fields[2].as_str().is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
+    })
+}
+
+pub(crate) struct Staged {
+    directory: PathBuf,
+    file: PathBuf,
+    created: bool,
+}
+impl Staged {
+    pub(crate) fn path(&self) -> &Path {
+        &self.file
+    }
+}
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if self.created {
+            let _ = fs::remove_file(&self.file);
+        }
+        let _ = fs::remove_dir(&self.directory);
+    }
+}
+
+/// Even for the Messages subprocess the bytes exist only while the staging
+/// handle is retained. An owner-only directory and O_NOFOLLOW/O_EXCL prevent
+/// accidental writes to earlier paths. A failed stage never starts an adapter.
+pub(crate) fn stage(state: &Path, upload: &Upload<'_>) -> Result<Staged, Error> {
+    let owner = fs::symlink_metadata(state).map_err(|_| Error::Unavailable)?;
+    if !state.is_absolute()
+        || !owner.is_dir()
+        || owner.uid() != unsafe { libc::getuid() }
+        || owner.mode() & 0o077 != 0
+    {
+        return Err(Error::Unavailable);
+    }
+    let mut nonce = [0u8; 16];
+    getrandom::getrandom(&mut nonce).map_err(|_| Error::Unavailable)?;
+    let directory = state.join(format!(
+        ".mairon-upload-{:032x}",
+        u128::from_be_bytes(nonce)
+    ));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .map_err(|_| Error::Unavailable)?;
+    let mut staged = Staged {
+        file: directory.join(upload.name),
+        directory,
+        created: false,
+    };
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&staged.file)
+        .map_err(|_| Error::Unavailable)?;
+    staged.created = true;
+    file.write_all(&upload.data)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| Error::Unavailable)?;
+    Ok(staged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parses_legacy_single_and_ordered_shapes_without_accepting_unsafe_filenames() {
+        let item = json!({"name":"Fixture file.png","kind":"image","data":"aGk="});
+        let one = json!({"attachment":item});
+        let uploads = parse(&one).unwrap();
+        let expected = json!([
+            "Fixture file.png",
+            "image",
+            format!("{:x}", Sha256::digest(b"hi"))
+        ]);
+        assert_eq!(signature(&uploads), expected);
+        let ordered =
+            json!({"attachments":[item, {"name":"Other.mov","kind":"video","data":"aGk="}]});
+        assert_eq!(signature(&parse(&ordered).unwrap())[0], expected);
+        assert_eq!(signature(&parse(&ordered).unwrap())[1][0], "Other.mov");
+        for bad in [
+            json!({"attachment":item,"attachments":[]}),
+            json!({"attachments":[]}),
+            json!({"attachment":{"name":"../Fixture.png","kind":"image","data":"aGk="}}),
+            json!({"attachment":{"name":"Fixture.png","kind":"video","data":"aGk="}}),
+            json!({"attachment":{"name":"Fixture.png","kind":"image","data":"aGk"}}),
+        ] {
+            assert!(matches!(parse(&bad), Err(Error::Invalid)));
+        }
+    }
+    #[test]
+    fn staging_keeps_the_original_basename_and_cleans_up_on_return() {
+        let fixture = crate::chat_relay::tests::fixture_temp_root()
+            .join(format!("mairon-upload-stage-{}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&fixture).unwrap();
+        let body =
+            json!({"attachment":{"name":"synthetic photo.png","kind":"image","data":"aGk="}});
+        let uploads = parse(&body).unwrap();
+        let staged = stage(&fixture, &uploads[0]).unwrap();
+        let path = staged.path().to_owned();
+        assert_eq!(path.file_name().unwrap(), "synthetic photo.png");
+        assert_eq!(fs::read(&path).unwrap(), b"hi");
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
+            0o700
+        );
+        drop(staged);
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&fixture).unwrap().count(), 0);
+        fs::remove_dir(fixture).unwrap();
+    }
+}

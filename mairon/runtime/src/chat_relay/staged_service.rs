@@ -5,7 +5,7 @@ use super::{
 };
 use http_body_util::{BodyExt, Full};
 use hyper::{
-    body::{Bytes, Incoming},
+    body::{Body, Bytes, Incoming},
     header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
     server::conn::http1,
     service::service_fn,
@@ -33,11 +33,12 @@ const MAX_MEDIA_READS: usize = 2;
 const MAX_LONG_POLLS: usize = 4;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 const BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const UPLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(6);
 #[cfg(target_os = "macos")]
 const LOGIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
-// This service cannot accept uploads or other writes. Keep its small read
-// request budget separate from the eventual production attachment budget.
+// Keep the isolated replay deliberately read-only and small. Login requests
+// may cross this threshold only under the single large-body permit.
 const READ_ONLY_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone)]
@@ -173,6 +174,7 @@ impl StagedService {
         let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let media_capacity = Arc::new(Semaphore::new(MAX_MEDIA_READS));
         let thread_capacity = Arc::new(Semaphore::new(MAX_LONG_POLLS));
+        let large_body_capacity = Arc::new(Semaphore::new(1));
         let mut workers = JoinSet::new();
         let mut reply_work = JoinSet::new();
         let mut scan = Some(super::native_status::Scan::default());
@@ -212,9 +214,10 @@ impl StagedService {
                     let context = self.context.clone();
                     let media_capacity = Arc::clone(&media_capacity);
                     let thread_capacity = Arc::clone(&thread_capacity);
+                    let large_body_capacity = Arc::clone(&large_body_capacity);
                     workers.spawn(async move {
                         let permit = Arc::new(permit);
-                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), Arc::clone(&thread_capacity), started));
+                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), Arc::clone(&thread_capacity), Arc::clone(&large_body_capacity), started));
                         let mut protocol = http1::Builder::new();
                         protocol.timer(TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT).keep_alive(false).max_buf_size(16 * 1024);
                         let _ = timeout(connection_timeout, protocol.serve_connection(TokioIo::new(socket), handler)).await;
@@ -259,6 +262,7 @@ async fn respond(
     permit: Arc<OwnedSemaphorePermit>,
     media_capacity: Arc<Semaphore>,
     thread_capacity: Arc<Semaphore>,
+    large_body_capacity: Arc<Semaphore>,
     started: Instant,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = req.into_parts();
@@ -283,15 +287,51 @@ async fn respond(
         Ok(value) => value,
         Err(wire::Rejection(code, reason)) => return Ok(reply(code, json!({"error":reason}))),
     };
-    let bytes = if readiness {
-        Some(Vec::new())
+    let login = context.scans_replies();
+    let body_and_permit = if readiness {
+        Ok((Vec::new(), None))
     } else {
-        timeout(BODY_TIMEOUT, collect(body)).await.ok().flatten()
+        let time = if login {
+            UPLOAD_BODY_TIMEOUT
+        } else {
+            BODY_TIMEOUT
+        };
+        timeout(time, collect(body, login.then_some(large_body_capacity)))
+            .await
+            .unwrap_or(Err(wire::Rejection(400, "invalid request")))
     };
-    let request = match wire::decode(method, path, bearer, routes.bearer(), |_| bytes) {
+    let (bytes, body_permit) = match body_and_permit {
+        Ok(body) => body,
+        Err(wire::Rejection(code, reason)) => return Ok(reply(code, json!({"error":reason}))),
+    };
+    // Hold the single large-body permit through parse and write or rejection;
+    // dropping a disconnected client's task must not free capacity while its
+    // detached blocking worker still owns the payload.
+    let body_permit = body_permit.map(Arc::new);
+    let request = if let Some(large) = body_permit.as_ref() {
+        let large = Arc::clone(large);
+        let path = path.to_owned();
+        let method = method.to_owned();
+        let bearer = bearer.map(str::to_owned);
+        let routes = Arc::clone(&routes);
+        tokio::task::spawn_blocking(move || {
+            let _large = large;
+            wire::decode(&method, &path, bearer.as_deref(), routes.bearer(), |_| {
+                Some(bytes)
+            })
+        })
+        .await
+        .unwrap_or(Err(wire::Rejection(503, "relay unavailable")))
+    } else {
+        wire::decode(method, path, bearer, routes.bearer(), |_| Some(bytes))
+    };
+    let request = match request {
         Ok(request) => request,
         Err(wire::Rejection(code, reason)) => return Ok(reply(code, json!({"error":reason}))),
     };
+    if body_permit.is_some() && request.operation != wire::Operation::Send {
+        return Ok(reply(400, json!({"error":"invalid request"})));
+    }
     if request.operation == wire::Operation::Media {
         let Ok(media_permit) = media_capacity.try_acquire_owned() else {
             return Ok(reply(503, json!({"error":"media temporarily unavailable"})));
@@ -340,6 +380,7 @@ async fn respond(
             let login = Arc::clone(login);
             let response = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
+                let _body_permit = body_permit;
                 routes.respond_native_plain(request, &login)
             })
             .await;
@@ -431,19 +472,36 @@ async fn thread_response(
     reply(code, body)
 }
 
-async fn collect(mut incoming: Incoming) -> Option<Vec<u8>> {
+async fn collect<B: Body<Data = Bytes> + Unpin>(
+    mut incoming: B,
+    large_capacity: Option<Arc<Semaphore>>,
+) -> Result<(Vec<u8>, Option<OwnedSemaphorePermit>), wire::Rejection> {
+    let invalid = || wire::Rejection(400, "invalid request");
+    let mut large = None;
     let mut bytes = Vec::new();
     while let Some(frame) = incoming.frame().await {
-        let frame = frame.ok()?;
-        let Ok(data) = frame.into_data() else {
-            return None;
-        };
-        if data.len() > READ_ONLY_LIMIT.saturating_sub(bytes.len()) {
-            return None;
+        let data = frame
+            .map_err(|_| invalid())?
+            .into_data()
+            .map_err(|_| invalid())?;
+        let received = bytes.len() + data.len();
+        if received > wire::MAX_BODY {
+            return Err(invalid());
+        }
+        if received > READ_ONLY_LIMIT && large.is_none() {
+            let capacity = large_capacity.as_ref().ok_or_else(invalid)?;
+            large = Some(
+                Arc::clone(capacity)
+                    .try_acquire_owned()
+                    .map_err(|_| wire::Rejection(503, "another upload is being read"))?,
+            );
+            bytes
+                .try_reserve_exact(wire::MAX_BODY - bytes.len())
+                .map_err(|_| wire::Rejection(503, "upload temporarily unavailable"))?;
         }
         bytes.extend_from_slice(&data);
     }
-    Some(bytes)
+    Ok((bytes, large))
 }
 
 struct AssetBody {
@@ -540,6 +598,33 @@ mod tests {
         std::os::unix::fs::symlink("other", profile.0.join("synthetic-fixture")).unwrap();
         assert!(StagedService::prepare(&profile.0).is_err());
         assert!(!profile.0.join(".relay-owner.lock").exists());
+    }
+
+    #[tokio::test]
+    async fn only_one_login_request_can_hold_a_large_upload_body() {
+        let capacity = Arc::new(Semaphore::new(1));
+        let input = || Full::new(Bytes::from(vec![b'x'; READ_ONLY_LIMIT + 1]));
+        let (first, held) = collect(input(), Some(Arc::clone(&capacity))).await.unwrap();
+        assert_eq!(first.len(), READ_ONLY_LIMIT + 1);
+        assert!(held.is_some());
+        assert_eq!(
+            collect(input(), Some(Arc::clone(&capacity))).await.err(),
+            Some(wire::Rejection(503, "another upload is being read"))
+        );
+        assert_eq!(
+            collect(input(), None).await.err(),
+            Some(wire::Rejection(400, "invalid request"))
+        );
+        let (small, no_permit) = collect(
+            Full::new(Bytes::from_static(b"{}")),
+            Some(Arc::clone(&capacity)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(small, b"{}");
+        assert!(no_permit.is_none());
+        drop((first, held));
+        assert!(collect(input(), Some(capacity)).await.is_ok());
     }
 
     #[tokio::test]

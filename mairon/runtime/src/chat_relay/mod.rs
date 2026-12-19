@@ -1,6 +1,7 @@
 mod app_history;
 mod app_parent;
 mod automation;
+mod chat_upload;
 mod destinations;
 mod dot_lane;
 mod dot_reply;

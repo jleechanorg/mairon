@@ -186,11 +186,19 @@ impl Routes {
             return reject(501, "operation not implemented");
         }
         let from_app = action.operation == Operation::AppSend;
-        let (id, draft, parent) =
-            match super::native_send::plain_shape(&body, from_app, &self.instinct_revision) {
-                Ok(turn) => turn,
+        let (id, draft, parent, upload) = if !from_app
+            && (body.get("attachment").is_some() || body.get("attachments").is_some())
+        {
+            match super::native_send::upload_shape(&body, &self.instinct_revision) {
+                Ok((id, draft, upload)) => (id, draft, None, Some(upload)),
                 Err(status::Error(code, message)) => return reject(code, message),
-            };
+            }
+        } else {
+            match super::native_send::plain_shape(&body, from_app, &self.instinct_revision) {
+                Ok((id, draft, parent)) => (id, draft, parent, None),
+                Err(status::Error(code, message)) => return reject(code, message),
+            }
+        };
         // Do not block unrelated status reads or claim any held ID was unsent
         // while another request might have its adapter in flight.
         let Ok(_send_in_progress) = self.native_send_lock.try_lock() else {
@@ -211,7 +219,10 @@ impl Routes {
                     != parent
                         .as_ref()
                         .map_or(Value::Null, super::app_parent::Parent::wire)
-                || !prior["upload"].is_null()
+                || prior["upload"]
+                    != upload
+                        .as_ref()
+                        .map_or(Value::Null, super::chat_upload::Upload::signature)
                 || prior["reply_revision"] != self.instinct_revision
             {
                 return reject(409, "message ID is already bound to another turn");
@@ -221,16 +232,29 @@ impl Routes {
                 Err(status::Error(code, message)) => reject(code, message),
             };
         }
-        let Some(prepared) = super::native_send::Prepared::for_installed_plain_turn(
-            self._owner.profile(),
-            &login.database,
-            peer,
-            &self.instinct_revision,
-            id,
-            draft,
-            from_app,
-        )
-        .ok() else {
+        let profile = self._owner.profile();
+        let preflight = match &upload {
+            Some(upload) => super::native_send::Prepared::for_installed_upload(
+                profile,
+                &login.database,
+                &login.state,
+                peer,
+                &self.instinct_revision,
+                id,
+                draft,
+                upload,
+            ),
+            None => super::native_send::Prepared::for_installed_plain_turn(
+                profile,
+                &login.database,
+                peer,
+                &self.instinct_revision,
+                id,
+                draft,
+                from_app,
+            ),
+        };
+        let Ok(prepared) = preflight else {
             return (
                 503,
                 json!({"error":"Messages send preflight unavailable","id":id,"lane":"instinct","not_sent":true}),

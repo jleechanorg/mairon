@@ -216,7 +216,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let home = std::env::temp_dir().join(format!(
+            let home = crate::chat_relay::tests::fixture_temp_root().join(format!(
                 "mairon-media-{}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()

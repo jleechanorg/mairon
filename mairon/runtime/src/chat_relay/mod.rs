@@ -12,6 +12,7 @@ mod imsg_process;
 mod lane_cache;
 mod ledger;
 mod lifecycle;
+mod login;
 mod messages;
 mod native_media;
 mod native_send;
@@ -29,11 +30,8 @@ mod tests;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn verify_current_profile(state: &std::path::Path) -> Result<i32, String> {
-    let home = std::env::home_dir()
-        .filter(|p| p.is_absolute())
-        .ok_or("The login home is unavailable")?;
-    let db = home.join("Library/Messages/chat.db");
-    let (code, payload) = verification::profile_readiness(state, &db);
+    let login = login::LoginProfile::current().map_err(|_| "The login home is unavailable")?;
+    let (code, payload) = verification::profile_readiness(state, &login.database);
     println!("{payload}");
     Ok(if code == 200 { 0 } else { 1 })
 }
@@ -72,4 +70,26 @@ pub(crate) fn serve_isolated_replay(state: &std::path::Path) -> Result<i32, Stri
 #[cfg(target_os = "macos")]
 pub(crate) fn verify_automation() -> Result<i32, String> {
     automation::probe_in_responsible_process()
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_login_profile() -> Result<i32, String> {
+    let login = login::LoginProfile::current().map_err(|_| "The login home is unavailable")?;
+    if let Err(problem) = login.existing() {
+        let state = if problem == login::Error::Registry {
+            "destination_configuration_invalid"
+        } else {
+            "existing_pairing_unavailable"
+        };
+        println!(
+            "{}",
+            serde_json::json!({"listener":"not_started","messages":state})
+        );
+        return Ok(1);
+    }
+    let (status, mut payload) = verification::profile_readiness(&login.state, &login.database);
+    payload["expected_loopback_port"] = serde_json::json!(login::LOOPBACK_PORT);
+    payload["expected_private_serve_port"] = serde_json::json!(login::PRIVATE_SERVE_PORT);
+    println!("{payload}");
+    Ok(i32::from(status != 200))
 }

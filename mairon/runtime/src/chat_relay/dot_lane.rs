@@ -17,6 +17,7 @@ pub(crate) enum Error {
     Unavailable,
     Busy,
     InvalidReply,
+    UnpinnedDestination,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -31,6 +32,7 @@ pub(crate) enum Presence {
 struct Identity {
     account: String,
     digest: String,
+    destination: Option<String>,
 }
 
 pub(crate) struct DotLane {
@@ -40,6 +42,42 @@ pub(crate) struct DotLane {
     alias: String,
     lane: String,
     configuration_hash: [u8; 32],
+}
+
+pub(crate) struct PreparedSend {
+    lane: DotLane,
+    draft: super::chat_upload::Staged,
+}
+
+impl PreparedSend {
+    pub(crate) fn commit(self, verify: impl FnOnce() -> bool) -> Result<(), Error> {
+        let expected = self
+            .lane
+            .identity
+            .destination
+            .as_deref()
+            .ok_or(Error::UnpinnedDestination)?;
+        self.lane.require_same_config()?;
+        let args: Vec<OsString> = vec![
+            "--account".into(),
+            self.lane.identity.account.as_str().into(),
+            "--url".into(),
+            expected.into(),
+            "send-prepared".into(),
+            self.draft.path().as_os_str().to_owned(),
+            "--exact-destination".into(),
+            self.lane.identity.digest.as_str().into(),
+        ];
+        imsg_process::run_prepared_dot(
+            &self.lane.program,
+            &args,
+            &self.lane.config,
+            Duration::from_secs(65),
+            || self.lane.require_same_config().is_ok() && verify(),
+        )
+        .map_err(|_| Error::Unavailable)?;
+        self.lane.require_same_config()
+    }
 }
 
 impl DotLane {
@@ -77,6 +115,34 @@ impl DotLane {
             lane: lane.id().to_owned(),
             configuration_hash: Sha256::digest(&bytes).into(),
         })
+    }
+
+    pub(crate) fn prepare_send(
+        self,
+        state: &Path,
+        turn: &dot_reply::Turn<'_>,
+    ) -> Result<PreparedSend, Error> {
+        if self.identity.destination.is_none() {
+            return Err(Error::UnpinnedDestination);
+        }
+        if turn.lane != self.lane
+            || !ledger::canonical_uuid(turn.id)
+            || turn.text.trim().is_empty()
+            || turn.text.chars().count() > 12_000
+            || turn.text.contains('\0')
+        {
+            return Err(Error::Scope);
+        }
+        self.require_same_config()?;
+        match self.probe() {
+            Presence::Available => (),
+            Presence::Busy => return Err(Error::Busy),
+            Presence::Unverified => return Err(Error::Unavailable),
+        }
+        self.require_same_config()?;
+        let draft = super::chat_upload::stage_dot_draft(state, &turn.outbound())
+            .map_err(|_| Error::Unavailable)?;
+        Ok(PreparedSend { lane: self, draft })
     }
 
     /// Readiness only. A recognized account alias and a successful exit alone
@@ -207,7 +273,28 @@ fn resolve(bytes: &[u8], alias: &str) -> Result<Identity, Error> {
     Ok(Identity {
         account: account.to_owned(),
         digest,
+        destination: accounts[account]["url"]
+            .as_str()
+            .filter(|url| pinned_chat(url))
+            .map(str::to_owned),
     })
+}
+
+fn pinned_chat(raw: &str) -> bool {
+    let Some(path) = raw.strip_prefix("https://chatgpt.com/") else {
+        return false;
+    };
+    let parts = path.split('/').collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["c", id] => ledger::canonical_uuid(id),
+        ["g", gpt, "c", id] => {
+            gpt.starts_with("g-")
+                && gpt.len() > 2
+                && gpt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && ledger::canonical_uuid(id)
+        }
+        _ => false,
+    }
 }
 
 fn structured_capability(stdout: &[u8], stderr: &[u8]) -> bool {
@@ -251,6 +338,94 @@ mod tests {
     use super::*;
     use crate::chat_relay::{destinations::Destination, lifecycle::Profile};
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn prepared_dot_is_fail_closed_unless_the_same_exact_destination_is_approved() {
+        let root = crate::chat_relay::tests::fixture_temp_root()
+            .join(format!("mairon-dot-prepared-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let scripts = root.join(".claude/skills/dot/scripts");
+        let config = root.join(".config/dot");
+        fs::create_dir_all(&scripts).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let settings = config.join("config.json");
+        let registry = root.join("destinations.json");
+        let exact = "https://chatgpt.com/c/3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        let write_config = |url: &str| {
+            fs::write(&settings,serde_json::json!({"accounts":{"fixture-account":{"url":url}},"aliases":{"configured":"fixture-account","probe@example.invalid":"fixture-account"}}).to_string()).unwrap();
+            fs::set_permissions(&settings, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        write_config("https://chatgpt.com/");
+        fs::write(
+            &registry,
+            br#"{"dot-fixture":{"kind":"dot","name":"Dot Fixture","account":"configured"}}"#,
+        )
+        .unwrap();
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o600)).unwrap();
+        let script = scripts.join("dot.sh");
+        fs::write(&script,r#"#!/bin/sh
+set -eu
+[ "$1" = --account ] && [ "$2" = fixture-account ] && [ "$DOT_ROTATE_ON_LIMIT" = 0 ] && [ "$DOT_NO_REMOTE" = 1 ]
+if [ "$#" -eq 2 ]; then
+ printf '%s\n' 'read-structured <nonce>' 'DOT_READ_MESSAGES <nonce> '
+ exit 0
+fi
+if [ "$3" = probe ] && [ "$#" -eq 4 ] && [ "${#4}" -eq 64 ]; then
+ printf '%s\n' 'DOT_SESSION_PROBE {"status":"authenticated","identity_match":true,"composer_available":true}'
+ exit 0
+fi
+[ "$#" -eq 8 ] && [ "$3" = --url ] && [ "$4" = 'https://chatgpt.com/c/3fa85f64-5717-4562-b3fc-2c963f66afa6' ]
+[ "$5" = send-prepared ] && [ "$7" = --exact-destination ] && [ "${#8}" -eq 64 ]
+[ "$(head -1 "$6")" = 'MAIRON-DIRECT lane=dot-fixture id=3fa85f64-5717-4562-b3fc-2c963f66afa6' ]
+marker=0123456789abcdef0123456789abcdef
+printf 'prepared-exact %s\n' "$marker"
+read -r received
+case "$received" in
+ "abort $marker") printf 'aborted %s\n' "$marker" ;;
+ "commit $marker") printf '%s\n' DOT_SENT_VERIFIED ;;
+ *) exit 42;;
+esac
+"#).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = Profile::open(&root).unwrap();
+        let lane = Destination::read(&profile).unwrap().pop().unwrap();
+        let pairing = b"fixture-pairing-only";
+        let revision = lane.revision(pairing);
+        let turn = dot_reply::Turn {
+            lane: lane.id(),
+            id: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+            text: "Harmless fabricated Dot draft",
+        };
+        let prepare = || {
+            DotLane::from_registry(&lane, pairing, &revision, &root)
+                .unwrap()
+                .prepare_send(&root, &turn)
+        };
+        assert!(matches!(prepare(), Err(Error::UnpinnedDestination)));
+        write_config(exact);
+        let held = prepare().unwrap();
+        let stage = held.draft.path().to_owned();
+        assert_eq!(held.commit(|| false), Err(Error::Unavailable));
+        assert!(!stage.exists());
+        let held = prepare().unwrap();
+        let stage = held.draft.path().to_owned();
+        assert_eq!(held.commit(|| true), Ok(()));
+        assert!(!stage.exists());
+        let typed = prepare().unwrap();
+        write_config("https://chatgpt.com/");
+        assert_eq!(
+            typed.commit(|| panic!("stale config must refuse before asking for commit")),
+            Err(Error::Scope)
+        );
+    }
 
     #[test]
     fn exact_dot_binding_calls_only_the_configured_cli_probe_and_disables_rotation() {

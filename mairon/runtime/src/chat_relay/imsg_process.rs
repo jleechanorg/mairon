@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::AsRawFd,
         unix::process::{CommandExt, ExitStatusExt},
@@ -164,19 +164,12 @@ pub(crate) fn run_dot(
     capture(program, argv, timeout, limit, Some(config))
 }
 
-fn capture(
+fn adapter_command(
     program: &Path,
     argv: &[OsString],
-    timeout: Duration,
-    limit: usize,
     dot_config: Option<&Path>,
-) -> Result<DotCapture, Error> {
-    if !program.is_absolute() || timeout.is_zero() || limit == 0 {
-        return Err(Error::InvalidProgram);
-    }
-    let expires = Instant::now()
-        .checked_add(timeout)
-        .ok_or(Error::InvalidProgram)?;
+    interactive: bool,
+) -> Command {
     let mut command = Command::new(program);
     command
         .args(argv)
@@ -184,7 +177,11 @@ fn capture(
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(Stdio::null())
+        .stdin(if interactive {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -205,7 +202,138 @@ fn capture(
                 "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
             );
     }
-    let child = command.spawn().map_err(|_| Error::NotStarted)?;
+    command
+}
+
+/// The installed exact-destination helper pauses after checking the account,
+/// page and complete draft. Only its one fresh framed nonce can be committed.
+/// Never invoke a second process if this attempt is interrupted or ambiguous.
+pub(crate) fn run_prepared_dot(
+    program: &Path,
+    argv: &[OsString],
+    config: &Path,
+    budget: Duration,
+    verify: impl FnOnce() -> bool,
+) -> Result<(), Error> {
+    if !program.is_absolute() || !config.is_absolute() || budget.is_zero() {
+        return Err(Error::InvalidProgram);
+    }
+    let mut expires = Instant::now()
+        .checked_add(budget)
+        .ok_or(Error::InvalidProgram)?;
+    let mut invocation = Invocation {
+        child: adapter_command(program, argv, Some(config), true)
+            .spawn()
+            .map_err(|_| Error::NotStarted)?,
+        reaped: false,
+    };
+    let mut stdin = invocation.child.stdin.take();
+    let mut stdout = invocation.child.stdout.take().ok_or(Error::Unavailable)?;
+    let mut stderr = invocation.child.stderr.take().ok_or(Error::Unavailable)?;
+    set_nonblocking(&stdout)?;
+    set_nonblocking(&stderr)?;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (mut out_done, mut err_done) = (false, false);
+    let mut exited = None;
+    let mut verify = Some(verify);
+    let mut decision = None;
+    loop {
+        if !out_done {
+            out_done = drain(&mut stdout, &mut out, 65536, expires)?;
+        }
+        if !err_done {
+            err_done = drain(&mut stderr, &mut err, 16384, expires)?;
+        }
+        let prepared = prepared_nonce(&out)?;
+        if decision.is_none() {
+            if let Some(nonce) = prepared {
+                let allowed =
+                    verify.take().is_some_and(|check| check()) && Instant::now() < expires;
+                let mut control = stdin.take().ok_or(Error::Unavailable)?;
+                let action = if allowed { "commit" } else { "abort" };
+                writeln!(control, "{action} {nonce}").map_err(|_| Error::Unavailable)?;
+                decision = Some(allowed);
+                if !allowed {
+                    expires = expires.min(Instant::now() + Duration::from_secs(5));
+                }
+            }
+        }
+        if exited.is_none() {
+            exited = invocation
+                .child
+                .try_wait()
+                .map_err(|_| Error::Unavailable)?;
+            invocation.reaped = exited.is_some();
+        }
+        if let Some(exit) = exited {
+            if out_done && err_done {
+                let stable = std::str::from_utf8(&out).ok().is_some_and(|text| {
+                    text.lines()
+                        .filter(|line| *line == "DOT_SENT_VERIFIED")
+                        .count()
+                        == 1
+                        && !text.lines().any(|line| {
+                            line.starts_with("aborted ")
+                                || line.starts_with("DOT_PRECOMMIT_NO_SEND ")
+                        })
+                });
+                return if decision == Some(true) && exit.success() && stable {
+                    Ok(())
+                } else {
+                    Err(Error::Unavailable)
+                };
+            }
+        }
+        let remaining = expires.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Deadline);
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
+fn prepared_nonce(bytes: &[u8]) -> Result<Option<&str>, Error> {
+    let mut nonce = None;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        let Some(line) = line.strip_suffix(b"\n") else {
+            continue;
+        };
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.starts_with(b"prepared ") {
+            return Err(Error::Unavailable);
+        }
+        let Some(raw) = line.strip_prefix(b"prepared-exact ") else {
+            continue;
+        };
+        if nonce.is_some()
+            || raw.len() != 32
+            || !raw
+                .iter()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        {
+            return Err(Error::Unavailable);
+        }
+        nonce = Some(std::str::from_utf8(raw).map_err(|_| Error::Unavailable)?);
+    }
+    Ok(nonce)
+}
+
+fn capture(
+    program: &Path,
+    argv: &[OsString],
+    timeout: Duration,
+    limit: usize,
+    dot_config: Option<&Path>,
+) -> Result<DotCapture, Error> {
+    if !program.is_absolute() || timeout.is_zero() || limit == 0 {
+        return Err(Error::InvalidProgram);
+    }
+    let expires = Instant::now()
+        .checked_add(timeout)
+        .ok_or(Error::InvalidProgram)?;
+    let child = adapter_command(program, argv, dot_config, false)
+        .spawn()
+        .map_err(|_| Error::NotStarted)?;
     let mut invocation = Invocation {
         child,
         reaped: false,

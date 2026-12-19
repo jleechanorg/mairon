@@ -180,6 +180,17 @@ impl Drop for Staged {
 /// handle is retained. An owner-only directory and O_NOFOLLOW/O_EXCL prevent
 /// accidental writes to earlier paths. A failed stage never starts an adapter.
 pub(crate) fn stage(state: &Path, upload: &Upload<'_>) -> Result<Staged, Error> {
+    stage_bytes(state, upload.name, &upload.data)
+}
+
+pub(crate) fn stage_dot_draft(state: &Path, data: &str) -> Result<Staged, Error> {
+    if data.is_empty() || data.len() > 64 * 1024 {
+        return Err(Error::Invalid);
+    }
+    stage_bytes(state, "message.txt", data.as_bytes())
+}
+
+fn stage_bytes(state: &Path, name: &str, bytes: &[u8]) -> Result<Staged, Error> {
     let owner = fs::symlink_metadata(state).map_err(|_| Error::Unavailable)?;
     if !state.is_absolute()
         || !owner.is_dir()
@@ -199,7 +210,7 @@ pub(crate) fn stage(state: &Path, upload: &Upload<'_>) -> Result<Staged, Error> 
         .create(&directory)
         .map_err(|_| Error::Unavailable)?;
     let mut staged = Staged {
-        file: directory.join(upload.name),
+        file: directory.join(name),
         directory,
         created: false,
     };
@@ -211,7 +222,7 @@ pub(crate) fn stage(state: &Path, upload: &Upload<'_>) -> Result<Staged, Error> 
         .open(&staged.file)
         .map_err(|_| Error::Unavailable)?;
     staged.created = true;
-    file.write_all(&upload.data)
+    file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|_| Error::Unavailable)?;
     Ok(staged)

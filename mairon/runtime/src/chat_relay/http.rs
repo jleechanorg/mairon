@@ -213,7 +213,22 @@ impl Routes {
                     now,
                 )
             }
-            Operation::Send => return reject(501, "Dot send not ready"),
+            Operation::Send => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(f64::NAN, |elapsed| elapsed.as_secs_f64());
+                super::external_send::dot_text(
+                    lane,
+                    profile,
+                    &self.ledger,
+                    pairing,
+                    &revision,
+                    &body,
+                    &login.home,
+                    &login.state,
+                    now,
+                )
+            }
             Operation::Status => super::external_read::poll(
                 lane,
                 profile,

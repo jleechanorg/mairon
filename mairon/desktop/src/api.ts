@@ -122,8 +122,9 @@ export async function media(
   lane: string,
   id: string,
   attachment: string,
+  revision?: string,
 ): Promise<Blob> {
-  return (await post("/v1/chat", { op: "media", lane, id, attachment })).blob();
+  return (await post("/v1/chat", { op: "media", lane, id, attachment, ...(revision ? { revision } : {}) })).blob();
 }
 export async function threadMedia(
   lane: string,

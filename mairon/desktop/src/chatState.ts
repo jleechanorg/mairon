@@ -34,7 +34,9 @@ export type ChatTurn = {
   replyId?: string;
   revision?: string;
   archived?: true;
-  externalHistory?: "unchecked" | "verified" | "unavailable";
+  externalHistory?: "unchecked" | "outside-limit" | "session";
+  externalHistoryCohort?: true;
+  externalHistoryRevision?: string;
 };
 
 export type ChatReplyTarget = {
@@ -52,6 +54,7 @@ export type LaneDraft = {
   text: string;
   replyTo?: ReplyQuote | null;
   sendingTurnId?: string;
+  requiresNewSend?: true;
 };
 
 const HISTORY_KEY = "mairon.desktop.chat.v1";
@@ -83,11 +86,14 @@ export function loadComposer(turns: Record<string, ChatTurn[]>): ComposerState {
       }
     }
     for (const [lane, quote] of Object.entries(quotes)) {
-      if (quote && blockedExternalReplyTarget(turns, quote)) quotes[lane] = null;
+      if (quote && blockedExternalReplyTarget(turns, quote)) {
+        quotes[lane] = null;
+        drafts[lane] = { ...drafts[lane], text: drafts[lane]?.text ?? "", replyTo: null, requiresNewSend: true };
+      }
     }
     for (const [lane, draft] of Object.entries(drafts)) {
       if (draft?.replyTo && blockedExternalReplyTarget(turns, draft.replyTo)) {
-        drafts[lane] = { ...draft, replyTo: null };
+        drafts[lane] = { ...draft, replyTo: null, requiresNewSend: true };
       }
     }
     return { drafts, quotes };
@@ -123,25 +129,30 @@ export function loadTurns(): Record<string, ChatTurn[]> {
     const result: Record<string, ChatTurn[]> = {};
     for (const [lane, turns] of Object.entries(value)) {
       if (!Array.isArray(turns)) continue;
-      result[lane] = turns
-        .filter((turn): turn is ChatTurn =>
-          Boolean(
-            turn &&
-              typeof turn === "object" &&
-              typeof turn.id === "string" &&
-              turn.lane === lane &&
-              typeof turn.text === "string" &&
-              turn.state in STATES,
-          ),
-        )
-        .map((turn) =>
-          turn.state === "sending"
-            ? { ...turn, state: "uncertain" as const }
-            : turn.state === "replied" && turn.lane !== "instinct" && !turn.archived &&
-                turn.externalHistory !== "verified" && turn.externalHistory !== "unavailable"
-              ? { ...turn, externalHistory: "unchecked" as const }
-              : turn,
-        );
+      const valid = turns.filter((turn): turn is ChatTurn => Boolean(
+        turn && typeof turn === "object" && typeof turn.id === "string" && turn.lane === lane &&
+        typeof turn.text === "string" && turn.state in STATES,
+      ));
+      // Select once from the initial legacy rows. Checked/archived cohort rows
+      // still occupy their original slot; reopening cannot walk older rows.
+      const limit = Math.max(0, 16 - valid.filter((turn) => turn.externalHistoryCohort === true).length);
+      const admitted = lane === "instinct" || !limit ? new Set<string>() : new Set(
+        valid.filter((turn) => turn.state === "replied" && !turn.archived &&
+          !turn.externalHistoryCohort && turn.externalHistory !== "outside-limit")
+          .sort((a, b) => b.createdAt - a.createdAt).slice(0, limit).map((turn) => turn.id),
+      );
+      result[lane] = valid.map((turn) => {
+        if (lane === "instinct") return turn.state === "sending" ? { ...turn, state: "uncertain" } : turn;
+        const current = { ...turn, externalHistoryRevision: undefined };
+        if (current.state === "sending") current.state = "uncertain";
+        if (!current.archived && current.state === "replied") {
+          if (current.externalHistoryCohort || admitted.has(turn.id)) {
+            current.externalHistoryCohort = true;
+            current.externalHistory = "unchecked";
+          } else current.externalHistory = "outside-limit";
+        } else current.externalHistory = undefined;
+        return current;
+      });
     }
     return result;
   } catch {
@@ -204,15 +215,19 @@ export function withoutTurn(
   return { ...turns, [lane]: (turns[lane] ?? []).filter((turn) => turn.id !== id) };
 }
 
-export function externalTargetsAvailable(turn: ChatTurn): boolean {
-  return !turn.archived && turn.externalHistory !== "unchecked" && turn.externalHistory !== "unavailable";
+export function externalTargetsAvailable(turn: ChatTurn, revision?: string): boolean {
+  if (turn.archived) return false;
+  if (turn.lane === "instinct") return true;
+  // A compatible destination revision is a route version, not proof about
+  // older credentials. Never turn a saved status response into native targets.
+  return Boolean(revision && turn.externalHistory === "session" && turn.externalHistoryRevision === revision);
 }
 
 export function blockedExternalReplyTarget(
-  turns: Record<string, ChatTurn[]>, target: ChatReplyTarget,
+  turns: Record<string, ChatTurn[]>, target: ChatReplyTarget, revision?: string,
 ): boolean {
   if (target.lane === "instinct") return false;
-  return (turns[target.lane] ?? []).some((turn) => !externalTargetsAvailable(turn) &&
+  return (turns[target.lane] ?? []).some((turn) => !externalTargetsAvailable(turn, revision) &&
     target.id === (target.kind === "reply_id" ? turn.replyId : turn.messageId));
 }
 
@@ -229,6 +244,7 @@ export function mergeTurn(
     return {
       id: previous.id, lane: previous.lane, text: previous.text, createdAt: previous.createdAt,
       archived: true, state: next.state ?? previous.state,
+      ...(previous.externalHistoryCohort ? { externalHistoryCohort: true } : {}),
       reply: next.state === "replied" ? next.reply : null,
     };
   }
@@ -238,10 +254,8 @@ export function mergeTurn(
   if (STATES[nextState] < priorRank) return previous;
   if (previous.state === "replied") {
     merged.state = "replied";
-    if (!(previous.externalHistory === "unchecked" && next.externalHistory === "verified")) {
-      merged.reply = previous.reply;
-      merged.media = previous.media;
-    }
+    merged.reply = previous.reply;
+    merged.media = previous.media;
   }
   return merged;
 }

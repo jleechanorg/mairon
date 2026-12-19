@@ -12,6 +12,7 @@ export type Lane = {
   attachment_kinds?: string[];
   threaded_replies?: boolean;
   app_history?: boolean;
+  external_history_verification?: "archive-aware-v1";
   account_name?: string;
   account_email?: string;
   transcript_scope?: NegotiatedReadback["scope"] & { contract: string };
@@ -31,6 +32,8 @@ function validLane(lane: unknown): lane is Lane {
       typeof lane.name !== "string" || !lane.name.trim() || typeof lane.online !== "boolean" ||
       (lane.id === "instinct" ? lane.kind !== "imessage" : lane.kind !== "https" && lane.kind !== "dot")) return false;
   if (optionalBooleans.some(key => lane[key] !== undefined && typeof lane[key] !== "boolean")) return false;
+  if (lane.external_history_verification !== undefined &&
+      (lane.id === "instinct" || lane.external_history_verification !== "archive-aware-v1")) return false;
   const revision = lane.revision;
   if (revision !== undefined && (typeof revision !== "string" || !revisionToken.test(revision))) return false;
   const max = lane.max_attachments;

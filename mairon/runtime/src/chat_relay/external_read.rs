@@ -121,6 +121,9 @@ pub(crate) fn lane_wire(
     let mut wire = lane.unverified(pairing);
     if let Some(revision) = revision {
         wire["revision"] = json!(revision);
+        // This capability promises the local archive classification only.
+        // A positive legacy/account binding is deliberately not advertised.
+        wire["external_history_verification"] = json!("archive-aware-v1");
     }
 
     let Some(caps) = probe.filter(|caps| caps["ok"] == true) else {
@@ -158,7 +161,14 @@ pub(crate) fn attachment(
     }
     if request["op"] != "media"
         || request["lane"] != lane.id()
-        || request.as_object().is_none_or(|obj| obj.len() != 4)
+        || request.as_object().is_none_or(|obj| {
+            obj.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "op" | "lane" | "id" | "attachment" | "revision"
+                )
+            })
+        })
     {
         return Err(Error::Invalid);
     }
@@ -171,6 +181,12 @@ pub(crate) fn attachment(
         .filter(|id| super::external_status::valid_attachment_id(id))
         .ok_or(Error::Invalid)?;
     let revision = lane.revision(pairing);
+    if request
+        .get("revision")
+        .is_some_and(|given| given != &revision)
+    {
+        return Err(Error::Unknown);
+    }
     let status = json!({"op":"status","lane":lane.id(),"id":id,"revision":revision});
     let held =
         Held::from_status(ledger, &status, lane, &revision).map_err(|error| match error.0 {

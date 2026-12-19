@@ -338,6 +338,7 @@ function formatTime(timestamp: number): string {
 
 export default function Chat({ icon }: { icon: string }) {
   const [lanes, setLanes] = useState<Lane[]>([]);
+  const currentLanes = useRef<Lane[]>([]);
   const [selectedLane, setSelectedLane] = useState("instinct");
   const [savedSelected, setSavedSelected] = useState(false);
   const [appRefresh, setAppRefresh] = useState(0);
@@ -352,6 +353,8 @@ export default function Chat({ icon }: { icon: string }) {
   const [quotes, setQuotes] = useState<Record<string, ReplyQuote | null>>(
     () => loadComposer(turns).quotes,
   );
+  const quotesRef = useRef(quotes);
+  quotesRef.current = quotes;
   const [uploads, setUploads] = useState<Record<string, Upload[]>>({});
   const [mediaUrls, setMediaUrls] = useState<Record<string, string>>({});
   const [filePreviews, setFilePreviews] = useState<Record<string, FilePreview>>({});
@@ -526,8 +529,10 @@ export default function Chat({ icon }: { icon: string }) {
         ]
           .filter(Boolean)
           .join(" ");
-  const replyLimitError = quote
-    ? lane?.threaded_replies !== true
+  const newSendRequired = drafts[selectedLane]?.requiresNewSend === true;
+  const replyLimitError = newSendRequired
+    ? "The saved reply target is unavailable. The draft has not been sent."
+    : quote ? lane?.threaded_replies !== true
       ? "This destination cannot send a native threaded reply. Cancel the reply to start a new message."
       : quote.lane !== selectedLane
         ? "The reply belongs to another conversation. Cancel it before sending."
@@ -745,7 +750,19 @@ export default function Chat({ icon }: { icon: string }) {
     try {
       const result = await chat<unknown>({ op: "lanes" }, request.signal);
       if (!flight.owns(request)) return;
-      setLanes(decodeLanes(result));
+      const next = decodeLanes(result);
+      const changed = new Set(currentLanes.current.filter((old) => old.id !== THREAD_LANE &&
+        old.revision !== next.find((entry) => entry.id === old.id)?.revision).map((old) => old.id));
+      currentLanes.current = next;
+      if (changed.size) commitTurns((current) => {
+        const revised = { ...current };
+        for (const id of changed) if (revised[id]) revised[id] = revised[id].map((turn) =>
+          turn.externalHistory === "session"
+            ? { ...turn, externalHistory: "outside-limit", externalHistoryRevision: undefined }
+            : turn);
+        return revised;
+      });
+      setLanes(next);
       setRelayReachable(true);
       setLaneError("");
     } catch {
@@ -762,7 +779,7 @@ export default function Chat({ icon }: { icon: string }) {
       }
       flight.finish(request);
     }
-  }, []);
+  }, [commitTurns]);
 
   useEffect(() => {
     void refreshLanes();
@@ -786,9 +803,14 @@ export default function Chat({ icon }: { icon: string }) {
     [commitTurns],
   );
   const applyReceipt = useCallback(
-    (laneId: string, id: string, result: TurnResponse) => {
-      const { delivery_failure: diagnostic, verification, ...receipt } = result;
-      const change: Partial<ChatTurn> = { ...receipt };
+    (laneId: string, id: string, result: TurnResponse, expectedRevision?: string, freshSend = false) => {
+      const { delivery_failure: diagnostic, verification } = result;
+      const change: Partial<ChatTurn> = { state: result.state, reply: result.reply, media: result.media };
+      const previous = turnsRef.current[laneId]?.find((turn) => turn.id === id);
+      const external = laneId !== THREAD_LANE;
+      const session = external && Boolean(expectedRevision &&
+        currentLanes.current.find((lane) => lane.id === laneId)?.revision === expectedRevision &&
+        (freshSend || previous?.externalHistory === "session" && previous.externalHistoryRevision === expectedRevision));
       if (laneId !== THREAD_LANE && (verification === "archived" || result.state === "replied")) {
         if (verification === "archived") change.archived = true;
         const old = turnsRef.current[laneId]?.find((turn) => turn.id === id);
@@ -799,6 +821,11 @@ export default function Chat({ icon }: { icon: string }) {
             const checkedId = target.kind === "reply_id" ? result.reply_id : result.message_id;
             return target.id === previousId && (change.archived || target.id !== checkedId);
           };
+          if (lostTarget(quotesRef.current[laneId])) {
+            setDrafts((current) => ({ ...current, [laneId]: {
+              ...current[laneId], text: current[laneId]?.text ?? "", replyTo: null, requiresNewSend: true,
+            } }));
+          }
           setQuotes((current) => lostTarget(current[laneId]) ? { ...current, [laneId]: null } : current);
           commitTurns((current) => {
             const turns = current[laneId] ?? [];
@@ -816,13 +843,13 @@ export default function Chat({ icon }: { icon: string }) {
       } else {
         change.error = undefined;
       }
-      if (typeof result.message_id === "string") change.messageId = result.message_id;
-      if (typeof result.reply_id === "string") change.replyId = result.reply_id;
-      if (laneId !== THREAD_LANE && result.state === "replied" && verification !== "archived") {
-        change.externalHistory = "verified";
-        change.messageId = typeof result.message_id === "string" ? result.message_id : undefined;
-        change.replyId = typeof result.reply_id === "string" ? result.reply_id : undefined;
-        change.media = Array.isArray(result.media) ? result.media : [];
+      if (!external || session) {
+        if (typeof result.message_id === "string") change.messageId = result.message_id;
+        if (typeof result.reply_id === "string") change.replyId = result.reply_id;
+      } else change.media = [];
+      if (session && !change.archived) {
+        change.externalHistory = "session";
+        change.externalHistoryRevision = expectedRevision;
       }
       updateTurn(laneId, id, change);
     },
@@ -852,7 +879,7 @@ export default function Chat({ icon }: { icon: string }) {
               op: "status",
               lane,
               id,
-              ...(lane === "instinct" ? { wait_ms: 6000 } : {}),
+              ...(lane === THREAD_LANE ? { wait_ms: 6000 } : { revision: turn.revision }),
             });
             if (
               result.id !== id ||
@@ -861,7 +888,7 @@ export default function Chat({ icon }: { icon: string }) {
             )
               throw Error("Mismatched receipt");
             if (stopped) break;
-            applyReceipt(lane, id, result);
+            applyReceipt(lane, id, result, turn.revision);
             if ((lane !== "instinct" && result.verification === "archived") || result.state === "replied" || result.state === "failed") break;
             delay = lane === "instinct" ? POLL_MIN : 2200;
           } catch {
@@ -885,45 +912,52 @@ export default function Chat({ icon }: { icon: string }) {
     };
   }, [applyReceipt]);
 
-  // Older desktop versions saved settled external replies without the archive
-  // receipt. Check the newest cached rows once, serially, only for the open
-  // destination. No send, provider target, or cached attachment is needed.
+  // One durable migration cohort, with one pass per capability/revision in
+  // this session. A Python-shaped response never consumes archive eligibility;
+  // discovery of the archive-aware relay triggers a pass even at the same revision.
+  const historyAttempts = useRef(new Set<string>());
   useEffect(() => {
     const revision = lane?.revision;
+    const capability = lane?.external_history_verification;
     if (!revision || selectedLane === THREAD_LANE) return;
     const stop = new AbortController();
     const check = async () => {
-      const candidates = (turnsRef.current[selectedLane] ?? [])
-        .filter((turn) => turn.externalHistory === "unchecked")
+      const matches = (turnsRef.current[selectedLane] ?? [])
+        .filter((turn) => turn.externalHistoryCohort && turn.externalHistory === "unchecked" && !turn.archived)
         .slice(-16).reverse();
-      for (const { id, text } of candidates) {
+      for (const { id, text } of matches) {
         if (stop.signal.aborted) return;
+        const key = JSON.stringify([selectedLane, revision, capability, id]);
+        if (historyAttempts.current.has(key)) continue;
         try {
           const receipt = await chat<TurnResponse>({ op: "status", lane: selectedLane, id, revision },
             AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]));
           if (stop.signal.aborted) return;
-          if (receipt.id !== id || receipt.lane !== selectedLane || receipt.text !== text ||
-              (receipt.verification !== "archived" && receipt.state !== "replied")) {
-            throw Error("Unverified cached reply");
+          const latest = currentLanes.current.find((entry) => entry.id === selectedLane);
+          if (latest?.revision !== revision || latest.external_history_verification !== capability) return;
+          if (receipt.id === id && receipt.lane === selectedLane && receipt.text === text &&
+              receipt.verification === "archived" && (receipt.state === "replied" || receipt.state === "pending" || receipt.state === "uncertain")) {
+            applyReceipt(selectedLane, id, receipt, revision);
           }
-          applyReceipt(selectedLane, id, receipt);
         } catch {
-          if (stop.signal.aborted) return;
-          updateTurn(selectedLane, id, { externalHistory: "unavailable" });
+          // Cached text stays readable. A future archive-aware session can recheck.
+        } finally {
+          if (!stop.signal.aborted) historyAttempts.current.add(key);
         }
       }
     };
     void check();
     return () => stop.abort();
-  }, [selectedLane, lane?.revision, applyReceipt, updateTurn]);
+  }, [selectedLane, lane?.revision, lane?.external_history_verification, applyReceipt]);
 
   useEffect(() => {
     for (const [laneId, items] of Object.entries(turns)) {
       if (laneId !== selectedLane) continue;
       for (const turn of items) {
-        if (turn.state !== "replied" || !externalTargetsAvailable(turn)) continue;
+        const revision = lane?.revision;
+        if (turn.state !== "replied" || !externalTargetsAvailable(turn, revision)) continue;
         for (const item of turn.media ?? []) {
-          const key = laneId + ":" + turn.id + ":" + item.id;
+          const key = JSON.stringify([laneId, laneId === THREAD_LANE ? null : revision, turn.id, item.id]);
           if (
             mediaUrlsRef.current[key] ||
             filePreviewsRef.current[key] ||
@@ -932,9 +966,13 @@ export default function Chat({ icon }: { icon: string }) {
           )
             continue;
           mediaInflightRef.current.add(key);
-          void media(laneId, turn.id, item.id)
+          const current = () => mountedRef.current && (laneId === THREAD_LANE ||
+            externalTargetsAvailable(turnsRef.current[laneId]?.find((entry) => entry.id === turn.id) ?? turn,
+              currentLanes.current.find((entry) => entry.id === laneId)?.revision));
+          void media(laneId, turn.id, item.id,
+            laneId !== THREAD_LANE && lane?.external_history_verification ? revision : undefined)
             .then(async (blob) => {
-              if (!mountedRef.current) return;
+              if (!current()) return;
               if (item.kind === "file") {
                 const preview = await inspectTextFile(blob);
                 if (!mountedRef.current) return;
@@ -969,7 +1007,7 @@ export default function Chat({ icon }: { icon: string }) {
         }
       }
     }
-  }, [turns, mediaErrors, selectedLane]);
+  }, [turns, mediaErrors, selectedLane, lane?.revision, lane?.external_history_verification]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -985,6 +1023,7 @@ export default function Chat({ icon }: { icon: string }) {
     setDrafts((all) => ({
       ...all,
       [selectedLane]: {
+        ...all[selectedLane],
         text: value,
         replyTo: all[selectedLane]?.replyTo ?? null,
       },
@@ -1066,7 +1105,7 @@ export default function Chat({ icon }: { icon: string }) {
       (!destination ||
         destination.threaded_replies !== true ||
         turn.replyTo.lane !== laneId ||
-        blockedExternalReplyTarget(turnsRef.current, turn.replyTo) ||
+        blockedExternalReplyTarget(turnsRef.current, turn.replyTo, destination.revision) ||
         turn.replyRevision !== destination.revision)
     ) {
       updateTurn(laneId, id, {
@@ -1146,7 +1185,7 @@ export default function Chat({ icon }: { icon: string }) {
         (result.lane && result.lane !== laneId)
       )
         throw Error("Receipt mismatch");
-      applyReceipt(laneId, id, result);
+      applyReceipt(laneId, id, result, turn.revision, true);
     } catch (error) {
       const failure = error as DeliveryError & { status?: number };
       updateTurn(laneId, id, {
@@ -1236,10 +1275,13 @@ export default function Chat({ icon }: { icon: string }) {
   };
 
   const quoteReply = (turn: ChatTurn, kind: "reply_id" | "message_id") => {
-    if (!externalTargetsAvailable(turn) || lane?.threaded_replies !== true) return;
+    if (!externalTargetsAvailable(turn, lane?.revision) || lane?.threaded_replies !== true) return;
     const id = kind === "reply_id" ? turn.replyId : turn.messageId;
     const quoted = kind === "reply_id" ? turn.reply : turn.text;
     if (!id || !quoted || turn.lane !== selectedLane) return;
+    if (newSendRequired) setDrafts((all) => ({ ...all, [selectedLane]: {
+      ...all[selectedLane], requiresNewSend: undefined,
+    } }));
     setQuotes((all) => ({
       ...all,
       [selectedLane]: {
@@ -1307,7 +1349,7 @@ export default function Chat({ icon }: { icon: string }) {
                       ? "Not sent"
                       : "Delivery unconfirmed"}
           </Text>
-          {lane?.threaded_replies === true && externalTargetsAvailable(turn) && turn.messageId && (
+          {lane?.threaded_replies === true && externalTargetsAvailable(turn, lane?.revision) && turn.messageId && (
             <Pressable
               className="chat-reply"
               accessibilityLabel="Reply to sent message"
@@ -1334,9 +1376,8 @@ export default function Chat({ icon }: { icon: string }) {
             <Text>{lane?.name ?? "Reply"}</Text>
           </View>
           <Text className="chat-message__text"><ChatLinkText text={turn.reply} /></Text>
-          {(externalTargetsAvailable(turn) ? turn.media ?? [] : []).map((item) => {
-            const key =
-              selectedLane + ":" + turn.id + ":" + item.id;
+          {(externalTargetsAvailable(turn, lane?.revision) ? turn.media ?? [] : []).map((item) => {
+            const key = JSON.stringify([turn.lane, turn.lane === THREAD_LANE ? null : lane?.revision, turn.id, item.id]);
             const url = mediaUrls[key];
             const filePreview = filePreviews[key];
             const fileName =
@@ -1441,7 +1482,7 @@ export default function Chat({ icon }: { icon: string }) {
           })}
           <View className="chat-message__footer">
             <Text className="chat-message__meta-text">{formatTime(turn.createdAt)}</Text>
-            {lane?.threaded_replies === true && externalTargetsAvailable(turn) && turn.replyId && (
+            {lane?.threaded_replies === true && externalTargetsAvailable(turn, lane?.revision) && turn.replyId && (
               <Pressable
                 className="chat-reply"
                 accessibilityLabel="Reply to received message"
@@ -1469,7 +1510,7 @@ export default function Chat({ icon }: { icon: string }) {
           <button onClick={() => cancelQueued(turn)}>Cancel</button>
         </div>
       )}
-      {!turn.archived && turn.state === "replied" && !externalTargetsAvailable(turn) && (
+      {!turn.archived && turn.state === "replied" && !externalTargetsAvailable(turn, lane?.revision) && (
         <View className="chat-delivery-note">
           <Clock3 size={14} />
           <Text>Saved reply. Reply targets and attachments are not verified.</Text>
@@ -1814,6 +1855,11 @@ export default function Chat({ icon }: { icon: string }) {
           <Text className="chat-composer__notice" role="status" data-testid="chat-attachment-limit">
             {uploadLimitError}
           </Text>
+        )}
+        {newSendRequired && (
+          <button type="button" onClick={() => setDrafts((all) => ({ ...all, [selectedLane]: {
+            ...all[selectedLane], replyTo: null, requiresNewSend: undefined,
+          } }))}>Use draft as a new message</button>
         )}
         {replyLimitError && (
           <Text className="chat-composer__notice" role="status" data-testid="chat-reply-limit">

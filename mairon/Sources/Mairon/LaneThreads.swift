@@ -714,10 +714,11 @@ struct LaneThreads: View {
                 Button("Browser shortcuts…") { showWebShortcuts = true }
             }
             .sheet(isPresented: $showWebShortcuts) { BrowserShortcutsSheet() }
-            .task {
-                await refreshLanes()
-                await reconnectLanesWhenNeeded()
-            }
+            .task { await refreshLanes() }
+            // Keep discovery retry lifetime separate from the initial probe.
+            // Scene changes restart the clock; the policy still decides whether
+            // idle recovery or the existing outbox warrants a request.
+            .task(id: scenePhase) { await reconnectLanesWhenNeeded() }
             .refreshable { await refreshLanes() }
             #if MAIRON_UI_TEST_FIXTURES
             .onChange(of: draft) { _, _ in runEditorFixtureIfReady() }

@@ -195,6 +195,7 @@ struct LaneThreads: View {
     }
     @State private var refreshing = false
     @State private var laneDiscoveryResult: LaneDiscoveryResult = .notChecked
+    @State private var lanesAwaitingDiscovery = LaneSendRefusalFence()
     @State private var sendingIDs = Set<UUID>()
     @State private var importing = Set<AttachmentScope>()
     @State private var attachmentTasks: [UUID: Task<Void, Never>] = [:]
@@ -489,12 +490,16 @@ struct LaneThreads: View {
     }
 
     private var selectedLane: ChatLane? { lanes.first { $0.id == selectedLaneID } }
-    private var lanePresentation: LaneDiscoveryPresentation {
-        .resolve(result: laneDiscoveryResult, refreshing: refreshing, selectedOnline: selectedLane?.online)
+    private func discoveryResult(for laneID: String) -> LaneDiscoveryResult {
+        laneDiscoveryResult.forLane(refusedSend: lanesAwaitingDiscovery.contains(laneID))
     }
 
-    private func laneStatusLabel(for online: Bool) -> String {
-        switch LaneDiscoveryPresentation.resolve(result: laneDiscoveryResult, refreshing: refreshing, selectedOnline: online) {
+    private var lanePresentation: LaneDiscoveryPresentation {
+        .resolve(result: discoveryResult(for: selectedLaneID), refreshing: refreshing, selectedOnline: selectedLane?.online)
+    }
+
+    private func laneStatusLabel(for lane: ChatLane) -> String {
+        switch LaneDiscoveryPresentation.resolve(result: discoveryResult(for: lane.id), refreshing: refreshing, selectedOnline: lane.online) {
         case .checking: return "checking"
         case .stale: return "status unverified"
         case .offline: return "offline"
@@ -509,7 +514,9 @@ struct LaneThreads: View {
             return (startupReadOnly ? "Showing cached messages while checking the relay." : "Checking the relay…",
                     "arrow.clockwise", "lane-checking")
         case .stale:
-            return ("Couldn’t confirm \(name)’s status. Messages stay queued here.",
+            return (startupReadOnly
+                    ? "Couldn’t verify the relay. Cached messages are read-only."
+                    : "Couldn’t confirm \(name)’s status. Messages stay queued here.",
                     "exclamationmark.circle", "lane-stale")
         case .offline:
             return ("\(name) is offline. Messages stay queued here.", "wifi.slash", "lane-offline")
@@ -698,7 +705,7 @@ struct LaneThreads: View {
                     Button {
                         selectLane(lane.id)
                     } label: {
-                        Text([lane.name, lane.accountLabel, laneStatusLabel(for: lane.online)]
+                        Text([lane.name, lane.accountLabel, laneStatusLabel(for: lane)]
                             .compactMap { $0 }.joined(separator: " · "))
                             .lineLimit(1).truncationMode(.tail)
                     }
@@ -1259,7 +1266,7 @@ struct LaneThreads: View {
                             .lineLimit(1).truncationMode(.tail)
                             .accessibilityIdentifier("lane-account")
                     }
-                    Text(selectedLane.map { "\($0.kind) · \(laneStatusLabel(for: $0.online))" } ?? connectionStatus)
+                    Text(selectedLane.map { "\($0.kind) · \(laneStatusLabel(for: $0))" } ?? connectionStatus)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1567,7 +1574,7 @@ struct LaneThreads: View {
         switch message.delivery {
         case .queued:
             HStack(spacing: 12) {
-                Text(message.statusNote ?? "Queued for \(selectedLane?.name ?? "recipient")")
+                Text(LaneQueueCopy.renderedNote(message.statusNote, recipient: selectedLane?.name ?? "recipient"))
                 Button("Cancel") { cancelQueued(message.id) }
                     .accessibilityIdentifier("lane-cancel-\(message.id.uuidString)")
             }
@@ -1728,6 +1735,7 @@ struct LaneThreads: View {
             }
             lanes = fixture
             laneDiscoveryResult = .verified
+            lanesAwaitingDiscovery = LaneSendRefusalFence()
             connectionStatus = "Fixture destinations · local only"
             return
         }
@@ -1743,6 +1751,7 @@ struct LaneThreads: View {
             replyLinkSession.bind(nil)
             lanes = []
             laneDiscoveryResult = .unpaired
+            lanesAwaitingDiscovery = LaneSendRefusalFence()
             connectionStatus = "Pair this device to see available assistants."
             return
         }
@@ -1751,6 +1760,7 @@ struct LaneThreads: View {
         replyLinkSession.bind(next.currentReplyPairing)
         if Self.usesScopedStartupCache, origin != nextOrigin || startupPairing != requestedPairing {
             laneDiscoveryResult = .notChecked
+            lanesAwaitingDiscovery = LaneSendRefusalFence()
             origin = nextOrigin
             startupPairing = requestedPairing
             client = nil
@@ -1763,6 +1773,7 @@ struct LaneThreads: View {
                                            online: false, attachments: false, revision: $0.scope.revision)] } ?? []
         } else if origin != nextOrigin {
             laneDiscoveryResult = .notChecked
+            lanesAwaitingDiscovery = LaneSendRefusalFence()
             origin = nextOrigin
             messagesByLane = [:]
             threadStore = ThreadStore()
@@ -1783,6 +1794,7 @@ struct LaneThreads: View {
         #endif
         do {
             if Self.usesScopedStartupCache && requestedPairing == nil { throw InstinctClientError.missingCredential }
+            let refusalStamp = lanesAwaitingDiscovery.stamp
             let available = try await next.lanes(expectedPairing: Self.usesScopedStartupCache ? requestedPairing : nil)
             guard laneDiscoveryGeneration == generation, !Task.isCancelled,
                   InstinctChatClient.paired()?.origin == nextOrigin, next.currentReplyPairing == requestedPairing else { return }
@@ -1822,6 +1834,10 @@ struct LaneThreads: View {
             client = next
             lanes = available
             laneDiscoveryResult = .verified
+            lanesAwaitingDiscovery.acceptDiscovery(startedAt: refusalStamp)
+            for lane in available where lanesAwaitingDiscovery.contains(lane.id) {
+                setLaneOnline(laneID: lane.id, online: false)
+            }
             #if MAIRON_UI_TEST_FIXTURES
             auditMutableFixture("verified")
             #endif
@@ -1918,7 +1934,7 @@ struct LaneThreads: View {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
             let hasQueue = messagesByLane.values.contains { $0.contains { $0.delivery == .queued } }
-            guard LaneDiscoveryPresentation.shouldRetry(result: laneDiscoveryResult, refreshing: refreshing,
+            guard LaneDiscoveryPresentation.shouldRetry(result: discoveryResult(for: selectedLaneID), refreshing: refreshing,
                 foreground: scenePhase == .active, selectedOnline: selectedLane?.online,
                 hasQueuedMessage: hasQueue) else { continue }
             await refreshLanes()
@@ -2085,7 +2101,7 @@ struct LaneThreads: View {
         let message = LaneMessage(id: UUID(), laneID: lane.id, text: text,
                                   createdAt: Date(), delivery: .queued,
                                   reply: nil, replyMedia: [],
-                                  statusNote: lane.online ? nil : "Queued · \(lane.name) is offline",
+                                  statusNote: lane.online ? nil : LaneQueueCopy.waiting,
                                   attachment: attachment, revision: lane.revision,
                                   additionalAttachments: Array(draftAttachments.dropFirst()), inReplyTo: replyDraft)
         #if os(iOS)
@@ -2201,13 +2217,13 @@ struct LaneThreads: View {
                     $0.delivery = .sending
                     $0.statusNote = nil
                 }
-                send(item, using: client, ownership: scope, laneName: lane.name)
+                send(item, using: client, ownership: scope)
             }
         }
     }
 
     private func send(_ item: LaneMessage, using client: InstinctChatClient?,
-                      ownership: AttachmentScope, laneName: String) {
+                      ownership: AttachmentScope) {
         let expectedOrigin = ownership.origin
         let task = Task {
             defer {
@@ -2300,13 +2316,14 @@ struct LaneThreads: View {
             } catch InstinctClientError.notSent {
                 guard retainsOwnership(ownership) else { return }
                 if ownsForegroundComposer(item, origin: expectedOrigin) {
-                    markForegroundFailure(item, origin: expectedOrigin, note: "Nothing was sent. \(laneName) is offline.")
+                    markForegroundFailure(item, origin: expectedOrigin, note: LaneQueueCopy.notSent)
                 } else {
                     update(item.id, laneID: item.laneID) {
                         $0.delivery = .queued
-                        $0.statusNote = "Queued · \(laneName) is offline"
+                        $0.statusNote = LaneQueueCopy.waiting
                     }
                 }
+                lanesAwaitingDiscovery.refuse(item.laneID)
                 setLaneOnline(laneID: item.laneID, online: false)
             } catch InstinctClientError.server(422) {
                 guard retainsOwnership(ownership) else { return }

@@ -1,5 +1,9 @@
 public enum LaneDiscoveryResult: Equatable, Sendable {
     case notChecked, unpaired, verified, failed
+
+    public func forLane(refusedSend: Bool) -> Self {
+        self == .verified && refusedSend ? .failed : self
+    }
 }
 
 public enum LaneDiscoveryPresentation: Equatable, Sendable {
@@ -27,4 +31,35 @@ public enum LaneDiscoveryPresentation: Equatable, Sendable {
         guard foreground else { return false }
         return result == .failed || result == .notChecked || (result == .verified && selectedOnline == false)
     }
+}
+
+public enum LaneQueueCopy {
+    public static let waiting = "Queued · waiting to reconnect"
+    public static let notSent = "Nothing was sent. Mairon will check the connection again."
+
+    public static func renderedNote(_ saved: String?, recipient: String) -> String {
+        guard let saved else { return "Queued for \(recipient)" }
+        // Old app versions stored capability assertions on individual drafts.
+        // Preserve those drafts on disk, but do not render an old claim as live status.
+        if saved.hasPrefix("Queued · "), saved.hasSuffix(" is offline") { return waiting }
+        return saved
+    }
+}
+
+public struct LaneSendRefusalFence: Sendable {
+    public private(set) var stamp: UInt64 = 0
+    private var pending: [String: UInt64] = [:]
+
+    public init() {}
+
+    public mutating func refuse(_ lane: String) {
+        stamp &+= 1
+        pending[lane] = stamp
+    }
+
+    public mutating func acceptDiscovery(startedAt: UInt64) {
+        pending = pending.filter { $0.value > startedAt }
+    }
+
+    public func contains(_ lane: String) -> Bool { pending[lane] != nil }
 }

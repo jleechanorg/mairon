@@ -228,6 +228,7 @@ struct LaneThreads: View {
     @State private var foregroundSubmission: ForegroundSubmission?
     #if os(iOS)
     @State private var transcriptViewport = ConversationViewportPolicy()
+    @State private var initialThreadAuthorityVisit: String?
     #endif
 
     private struct ForegroundSubmission {
@@ -789,10 +790,15 @@ struct LaneThreads: View {
     private struct ViewportSnapshot: Equatable {
         let visit: String
         let tail: ConversationViewportPolicy.Tail?
+        let authoritative: Bool
+        let canPlace: Bool
+    }
+
+    private var viewportVisit: String {
+        "\(origin)|\(observedPairingNonce)|\(selectedLaneID)|\(selectedLane?.revision ?? "")"
     }
 
     private var viewportSnapshot: ViewportSnapshot {
-        let visit = "\(origin)|\(observedPairingNonce)|\(selectedLaneID)|\(selectedLane?.revision ?? "")"
         let fallback = (showsThread ? localTurns : messages).last.map {
             ConversationViewportPolicy.Tail(id: "local:" + $0.id.uuidString,
                                             time: $0.createdAt.timeIntervalSince1970 * 1_000)
@@ -801,7 +807,9 @@ struct LaneThreads: View {
             ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
         } : nil
         let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
-        return .init(visit: visit, tail: latest)
+        let authoritative = !showsThread || initialThreadAuthorityVisit == viewportVisit
+        return .init(visit: viewportVisit, tail: latest, authoritative: authoritative,
+                     canPlace: scenePhase == .active && !composerFocused)
     }
     #endif
 
@@ -1144,6 +1152,9 @@ struct LaneThreads: View {
         let expectedOrigin = origin
         let expectedPairing = client?.currentReplyPairing
         let expectedStartupScope = startupScope
+        #if os(iOS)
+        let expectedViewportVisit = viewportVisit
+        #endif
         restoreThread()
         var backoff = ThreadBackoff()
         while !Task.isCancelled, origin == expectedOrigin, scenePhase == .active,
@@ -1184,6 +1195,15 @@ struct LaneThreads: View {
                 let timelineKind: ThreadPageKind = request.kind == .newest && threadStore.after != nil && threadStore.epoch == page.epoch
                     ? .anchor : request.kind
                 applyThread(page, kind: timelineKind)
+                #if os(iOS)
+                // A proof-only anchor, stale page or a reset cannot finish initial
+                // hydration. Wait until the exact live cursor catches up.
+                if (timelineKind == .newest || timelineKind == .after), !page.stale, !page.reset,
+                   !page.hasMore, threadStore.epoch == page.epoch, viewportVisit == expectedViewportVisit,
+                   initialThreadAuthorityVisit != expectedViewportVisit {
+                    initialThreadAuthorityVisit = expectedViewportVisit
+                }
+                #endif
                 if let proofTimelineRead { syncedReplySession.acceptTimeline(page, requested: proofTimelineRead) }
                 threadSyncFailing = false
                 backoff.succeeded(empty: page.items.isEmpty && !page.hasMore)
@@ -1281,44 +1301,58 @@ struct LaneThreads: View {
         .accessibilityIdentifier("lane-recipient-header")
     }
 
+    @ViewBuilder
+    private func transcriptRows(_ proxy: ScrollViewProxy) -> some View {
+        if selectedLane != nil && messages.isEmpty && !showsThread {
+            VStack(spacing: 10) {
+                Image("MaironPortrait").resizable().scaledToFill()
+                    .frame(width: 56, height: 56).clipShape(Circle())
+                Text("Message \(selectedLane?.name ?? "your assistant")")
+                    .font(.title3.weight(.semibold))
+                Text("Your message goes directly to this recipient.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 340)
+            .accessibilityIdentifier("lane-empty-thread")
+        }
+        if showsThread {
+            threadRows(proxy)
+        } else {
+            ForEach(threadLayout(messages), id: \.message.id) { entry in
+                threadedRow(entry).id(entry.message.id)
+            }
+        }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
+                #if os(iOS)
+                VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
+                        .padding(.horizontal, 16).padding(.vertical, 18)
+                    // This target exists even while most conversation rows
+                    // are not materialized by the lazy stack.
+                    Color.clear.frame(height: 1).id("lane-bottom")
+                }
+                #else
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    if selectedLane != nil && messages.isEmpty && !showsThread {
-                        VStack(spacing: 10) {
-                            Image("MaironPortrait").resizable().scaledToFill()
-                                .frame(width: 56, height: 56).clipShape(Circle())
-                            Text("Message \(selectedLane?.name ?? "your assistant")")
-                                .font(.title3.weight(.semibold))
-                            Text("Your message goes directly to this recipient.")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 340)
-                        .accessibilityIdentifier("lane-empty-thread")
-                    }
-                    if showsThread {
-                        threadRows(proxy)
-                    } else {
-                        ForEach(threadLayout(messages), id: \.message.id) { entry in
-                            threadedRow(entry)
-                                .id(entry.message.id)
-                        }
-                    }
+                    transcriptRows(proxy)
                     Color.clear.frame(height: 1).id("lane-bottom")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 18)
+                #endif
             }
             #if os(iOS)
             .onChange(of: viewportSnapshot, initial: true) { _, snapshot in
-                guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail) else { return }
+                guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
+                    authoritative: snapshot.authoritative, active: snapshot.canPlace) else { return }
                 Task { @MainActor in
                     await Task.yield()
-                    guard !composerFocused, scenePhase == .active,
-                          viewportSnapshot.visit == snapshot.visit,
+                    guard snapshot.canPlace, viewportSnapshot == snapshot,
                           transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
-                    transcriptViewport.completeInitialPlacement()
                     proxy.scrollTo("lane-bottom", anchor: .bottom)
+                    transcriptViewport.completeInitialPlacement()
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in

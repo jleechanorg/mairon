@@ -182,6 +182,10 @@ operation is exposed.
 
 ### Pair chat from the Mac
 
+For a signed native Mac build with the supervised relay, use the [Mac relay
+packaging and consent guide](relay/mac/README.md). The terminal steps below are
+for the legacy manual relay; do not run them alongside the supervised relay.
+
 Use the Mac account that already has the one-to-one Instinct iMessage thread.
 The account needs Messages access in the launching terminal, an existing
 `~/.config/instinct/config.json` with one `imsg_contact`, and `imsg` on PATH.

@@ -186,18 +186,14 @@ impl Routes {
             return reject(501, "operation not implemented");
         }
         let from_app = action.operation == Operation::AppSend;
-        let (id, draft, parent, upload) = if !from_app
-            && (body.get("attachment").is_some() || body.get("attachments").is_some())
-        {
-            match super::native_send::upload_shape(&body, &self.instinct_revision) {
-                Ok((id, draft, upload)) => (id, draft, None, Some(upload)),
-                Err(status::Error(code, message)) => return reject(code, message),
-            }
+        let (id, draft, parent, upload) = match if from_app {
+            super::native_send::plain_shape(&body, true, &self.instinct_revision)
+                .map(|(id, text, parent)| (id, text, parent, None))
         } else {
-            match super::native_send::plain_shape(&body, from_app, &self.instinct_revision) {
-                Ok((id, draft, parent)) => (id, draft, parent, None),
-                Err(status::Error(code, message)) => return reject(code, message),
-            }
+            super::native_send::legacy_shape(&body, &self.instinct_revision)
+        } {
+            Ok(turn) => turn,
+            Err(status::Error(code, message)) => return reject(code, message),
         };
         // Do not block unrelated status reads or claim any held ID was unsent
         // while another request might have its adapter in flight.

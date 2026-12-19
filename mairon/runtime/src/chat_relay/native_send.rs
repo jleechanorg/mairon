@@ -285,12 +285,20 @@ pub(crate) fn plain_shape<'a>(
     Ok((id, draft, parent))
 }
 
-/// Validate the legacy one-file request without changing app_send or silently
-/// dropping a second attachment or a parent we cannot yet resolve.
-pub(crate) fn upload_shape<'a>(
+/// Validate a legacy send, with or without one upload. Both servers accept
+/// logical Instinct parents, but neither claims to create an Apple reply edge.
+pub(crate) fn legacy_shape<'a>(
     body: &'a serde_json::Value,
     revision: &str,
-) -> Result<(&'a str, &'a str, chat_upload::Upload<'a>), super::status::Error> {
+) -> Result<
+    (
+        &'a str,
+        &'a str,
+        Option<super::app_parent::Parent>,
+        Option<chat_upload::Upload<'a>>,
+    ),
+    super::status::Error,
+> {
     use super::status::Error;
     let fields = body.as_object().ok_or(Error(400, "invalid request"))?;
     let id = body["id"]
@@ -322,9 +330,16 @@ pub(crate) fn upload_shape<'a>(
     if body.get("revision").is_some_and(|sent| sent != revision) {
         return Err(Error(409, "Destination changed"));
     }
-    if !body["reply_to"].is_null() {
-        return Err(Error(422, "attachment reply target is not implemented"));
-    }
+    let parent = if body["reply_to"].is_null() {
+        None
+    } else {
+        Some(
+            super::app_parent::Parent::parse(&body["reply_to"]).ok_or(Error(
+                409,
+                "Reply target is invalid or belongs to another lane",
+            ))?,
+        )
+    };
     let mut uploads = chat_upload::parse(body).map_err(|_| Error(400, "invalid request"))?;
     if uploads.len() > 1 {
         return Err(Error(
@@ -332,8 +347,10 @@ pub(crate) fn upload_shape<'a>(
             "The current Mac sender accepts only one attachment per message.",
         ));
     }
-    let one = uploads.pop().ok_or(Error(400, "invalid request"))?;
-    Ok((id, draft, one))
+    if uploads.is_empty() && draft.trim().is_empty() {
+        return Err(Error(400, "invalid request"));
+    }
+    Ok((id, draft, parent, uploads.pop()))
 }
 
 fn inspect_program(path: &Path) -> Result<(), Error> {
@@ -603,11 +620,13 @@ exit 73
         let item = json!({"name":"Synthetic image.png","kind":"image","data":"Zmlyc3Q="});
         let draft =
             json!({"op":"send","id":id,"lane":"instinct","revision":revision,"attachment":item});
-        let (held, caption, upload) = upload_shape(&draft, &revision).unwrap();
+        let (held, caption, parent, upload) = legacy_shape(&draft, &revision).unwrap();
+        assert!(parent.is_none());
+        let upload = upload.unwrap();
         assert_eq!((held, caption), (id, ""));
         let invalid = json!({"op":"send","id":id,"attachments":[item,item]});
         assert!(matches!(
-            upload_shape(&invalid, &revision),
+            legacy_shape(&invalid, &revision),
             Err(super::super::status::Error(422, _))
         ));
         {
@@ -649,7 +668,7 @@ exit 73
         .commit(&ledger)
         .unwrap();
         let changed = json!({"op":"send","id":id,"attachment":{"name":"Synthetic image.png","kind":"image","data":"c2Vjb25k"}});
-        let changed = upload_shape(&changed, &revision).unwrap().2;
+        let changed = legacy_shape(&changed, &revision).unwrap().3.unwrap();
         assert_eq!(
             Prepared::bind_native(
                 owner.profile(),

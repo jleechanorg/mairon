@@ -45,6 +45,17 @@ impl Parent {
         revision: &str,
         dispatch: f64,
     ) -> bool {
+        self.matches_scope(rows, child, revision, dispatch, true)
+    }
+
+    pub(crate) fn matches_scope(
+        &self,
+        rows: &Map<String, Value>,
+        child: &str,
+        revision: &str,
+        dispatch: f64,
+        app_only: bool,
+    ) -> bool {
         if self.id == child || rows.contains_key(&self.id) {
             return false;
         }
@@ -53,7 +64,7 @@ impl Parent {
         };
         if parent["id"] != self.id
             || parent["lane"] != "instinct"
-            || parent["app_history"] != true
+            || (app_only && parent["app_history"] != true)
             || parent["reply_revision"] != revision
             || parent["lane_config"] != json!({"kind":"imessage","endpoint":null})
             || !matches!(parent["state"].as_str(), Some("pending" | "replied"))
@@ -157,5 +168,17 @@ mod tests {
             ledger.reserve_with_parent(PARENT, "new", REV, 5.0, true, Some(&message)),
             Err(Error::Conflict)
         );
+    }
+    #[test]
+    fn legacy_parent_cannot_expand_the_native_app_parent_scope() {
+        let old = json!({"id":PARENT,"lane":"instinct","lane_config":{"kind":"imessage","endpoint":null},"state":"pending","reply_revision":REV,"timeline":{"accepted":2}});
+        let parent =
+            Parent::parse(&json!({"lane":"instinct","kind":"message_id","id":PARENT})).unwrap();
+        let mut holds = Map::new();
+        holds.insert(format!("instinct:{PARENT}"), old);
+        assert!(parent.matches_scope(&holds, CHILD, REV, 4.0, false));
+        assert!(!parent.matches(&holds, CHILD, REV, 4.0));
+        assert!(!parent.matches_scope(&holds, CHILD, "old revision", 4.0, false));
+        assert!(!parent.matches_scope(&holds, PARENT, REV, 4.0, false));
     }
 }

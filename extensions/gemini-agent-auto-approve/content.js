@@ -8,7 +8,7 @@
     // Allow hot-upgrade over v1 injected script
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  const VERSION = "1.1.1";
+  const VERSION = "1.2.0";
   window.__geminiAgentAutoApproveVersion = VERSION;
   const MARKER = "gemini-agent-auto-approve";
   const SCAN_MS = 1500;

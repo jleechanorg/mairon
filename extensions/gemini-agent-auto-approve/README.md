@@ -12,8 +12,41 @@ Commands matching any denylist pattern are left unclicked (`held: <reason>`) for
 - `DROP`/`TRUNCATE` SQL, `gcloud delete|destroy`, `kubectl delete`
 - `shutdown`, `reboot`, `curl|wget ... | sh`, `chmod -R 777 /`, `security find|dump-`, `logout`/`sign out`
 
-## Install / Reload (Chromium / Aside)
+## Files
 
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select `extensions/gemini-agent-auto-approve` from this repo (or your synced local copy).
-3. After pulling updates, click the **Reload** icon on the extension card and refresh `https://gemini.google.com/agent`.
+- `manifest.json`: MV3 manifest (icons, toolbar action icon, storage permission, content script).
+- `content.js`: auto-approve logic, denylist, and status badge.
+- `icons/`: `icon16.png`, `icon48.png`, `icon128.png`.
+- `package.sh`: builds a clean zip for distribution.
+- `test/extension.test.js`: `node --test` checks for the manifest, icons, and behavior.
+
+## Install locally (unpacked, Google Chrome / Chromium)
+
+1. Get this folder, either by cloning the repo or by unzipping a packaged `gemini-agent-auto-approve-<version>.zip`.
+2. Open `chrome://extensions` in Chrome (or `chrome://extensions` in another Chromium browser).
+3. Turn on **Developer mode** (toggle in the top-right corner).
+4. Click **Load unpacked**.
+5. Select the `extensions/gemini-agent-auto-approve` folder (the one that contains `manifest.json`), or the unzipped package folder.
+6. The extension appears with its check-mark icon. Pin it from the puzzle-piece menu if you want it in the toolbar.
+7. Open or refresh `https://gemini.google.com/agent`. The `Gemini auto-approve: ON · 0` badge appears at the bottom right; click it to toggle auto-approve off or on.
+
+To update after pulling changes, click the **Reload** (circular arrow) icon on the extension card, then refresh the Gemini tab.
+
+## Package
+
+```bash
+cd extensions/gemini-agent-auto-approve
+./package.sh            # writes dist/gemini-agent-auto-approve-<version>.zip (or /tmp/gemini-agent-auto-approve-dist if dist/ is not writable)
+./package.sh /some/dir  # writes the zip to a custom directory
+```
+
+The zip contains only runtime files (`manifest.json`, `content.js`, `icons/`, `README.md`) under a single top-level `gemini-agent-auto-approve-<version>/` folder; tests and repo metadata are excluded. Builds are deterministic (sorted entries, fixed timestamps). To install from the zip, unzip it and load the inner folder as unpacked (steps above).
+
+## Test
+
+```bash
+cd extensions/gemini-agent-auto-approve
+node --test
+```
+
+The tests check the manifest and PNG icon dimensions, that `content.js` parses, and run `content.js` in headless Chrome against mock approval cards to verify auto-approve clicks, denylist holds, and the badge toggle. The browser tests are skipped if no Chrome/Chromium binary is found (override with `CHROME_BIN=/path/to/chrome`).

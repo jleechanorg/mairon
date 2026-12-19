@@ -5,7 +5,7 @@
 Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md). Keep that file at or below 200 lines.
 
 ## Delivery
-- Use pull requests for `jleechanorg/mairon`. Do not push directly to `main`.
+- **Direct-to-`origin/main` (Jeffrey, 2026-12-18 5:06 PM PT): PRs are not required** for the pre-launch repos `jleechanorg/ai_pet`, `jleechanorg/worldai_2d`, and `jleechanorg/mairon`. Work in a local worktree, run the tests and proof, run `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push. If the push is rejected because `main` moved, rebase, re-run tests, and push again. If a change breaks `main`, revert it with `git revert`. Existing open PRs may still be merged normally.
 - Run the checks in `.github/workflows/standalone-checks.yml` (desktop/runtime tests and the iPhone simulator tests) before calling a change verified.
 
 ## Standing Merge & Deploy Approval (Jeffrey, 2026-12-18)
@@ -18,3 +18,4 @@ Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md). Keep that file
 
 - **Static subagent self-review is authorized** to satisfy the independent review gate on `jleechanorg/ai_pet`, `jleechanorg/worldai_2d`, and `jleechanorg/mairon`. It is a cold-prompt independent subagent review: a fresh subagent context that did not write the change, given only the PR, the full diff, and the proof, which records its actual verdict for the exact head it reviewed. PRs on these repos do not wait on external bot rate limits (CodeRabbit, Codex).
 - **`worldai_2d` Godot runs:** cloud agents run Godot imports, tests, and rendered captures on the operator's Mac or Linux host over the configured Tailscale `POST /exec` gateway, not GitHub Actions CI. Godot CI was turned off and removed from `worldai_2d`. An exact-head Mac/Linux Tailscale Godot pass satisfies verification.
+- **Standing TestFlight approval (Jeffrey, 2026-12-18 5:06 PM PT).** TestFlight builds and uploads for `jleechanorg/ai_pet` and `jleechanorg/mairon` have standing approval and need no per-upload approval. WorldAI App Store/TestFlight distribution remains gated.

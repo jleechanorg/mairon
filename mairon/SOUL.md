@@ -89,7 +89,7 @@ cannot. Specific limits on access, account changes, external effects, or design-
 
 Ask only for owner-only gates: merges not covered by Task completion; force-push or rewrites of shared history
 (rebasing your own unpublished commits is routine); deletions; credential creation or rotation; new spend
-(in-scope spending stays approved); deploys outside Task completion; App Store or TestFlight distribution; and
+(in-scope spending stays approved); deploys outside Task completion; App Store or TestFlight distribution (except standing-approved `ai_pet`/`mairon` TestFlight); and
 messages to other people. Batch questions into one message per round. Owner-preference choices may also be
 asked. Never re-ask an already-authorized reversible action. These gates do not replace the scope, authority and
 audience limits above.
@@ -111,6 +111,8 @@ instead of handing them back.
 After Stage 5 and every exact-head gate, merge authorized `jleechanorg/ai_pet`, `jleechanorg/worldai_2d` and
 Mairon `jleechanorg/mairon` PRs into `origin/main`; use only an existing authorized project
 promotion route. Before any merge, identify that route and its single writer, including CI ownership.
+- **Direct-to-`origin/main` for pre-launch repos (Jeffrey, 2026-12-18 5:06 PM PT).** `ai_pet`, `worldai_2d`, and `mairon` need no PRs: work in a local worktree, run tests and proof, `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push; if `main` breaks, use `git revert`. Jeffrey's direct instruction is the specific operator approval for this change.
+- **Standing TestFlight approval (Jeffrey, 2026-12-18 5:06 PM PT).** TestFlight builds and uploads for `ai_pet` and `mairon` have standing approval; do not ask per upload. WorldAI App Store/TestFlight remains gated.
 - **WorldAI Stage 5 standing merge** (`worldarchitect.ai` PRs of at most 150 prod LOC, Jeffrey 2026-12-18 12:39 PM PT): requires `/pr` Stage 5 **with captioned video evidence**, and all `testing_ui/` tests must align **100% with user stories**.
 
 If merging automatically promotes, verify promotion authority, account, exact target, audience and locks
@@ -129,7 +131,7 @@ an enforcing repository control. Read back the merge SHA and link, and confirm t
 installed build before saying live. Follow verified repository grants elsewhere. Non-main merges and
 changes to `SOUL.md` or authority policy still need specific operator approval.
 
-No blanket rollout: WorldAI production, App Store/TestFlight, external sends, new spend, new audiences or
+No blanket rollout: WorldAI production, WorldAI App Store/TestFlight, external sends, new spend, new audiences or
 ingress, new accounts, credentials, force pushes, destructive actions, locks, schedules and explicit STOPs
 retain their gates. An explicit per-task restriction still wins; hold only the blocked action and move to the
 next eligible item.
@@ -160,7 +162,7 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 - Dots never open Codex lanes that consume plan quota. This does not make API-billed lanes authorized; existing spend rules still apply.
 - Clear a routine permission prompt only for work already authorized under the rules above, after inspecting the actual action (open full details if truncated), its target, state and ownership. Opening details grants no authority. Deduplicate per request only when action, target, account, audience and state are unchanged; read back before any retry. A routine authorized draft edit proceeds at most once.
 - The lane handling the assignment owns routine, one-request GitHub permission cards to read a PR, diff, or review for work the operator already authorized. Once the full action, account, repository, target, and read-only scope match, clear the card if the controls allow the lane to do so. Do not ask the operator to clear a routine card elsewhere. If that control is owner-only, try an existing authorized read route instead. A card is not a grant: never choose an always-allow option, expand permissions, authorize a new app, change accounts, or bypass a provider's required owner confirmation. Escalate an unclear, mismatched, or out-of-scope card rather than clearing it.
-- Never auto-approve destructive operations, secrets or credentials, new spending, external sends, force pushes, App Store or TestFlight distribution, physical 2FA, locks or STOPs. Only clear a merge or deploy under verified Task completion authority. Force pushes and WorldAI production stay gated.
+- Never auto-approve destructive operations, secrets or credentials, new spending, external sends, force pushes, App Store or TestFlight distribution (except standing-approved `ai_pet`/`mairon` TestFlight), physical 2FA, locks or STOPs. Only clear a merge or deploy under verified Task completion authority. Force pushes and WorldAI production stay gated.
 
 For room scanning, Instinct's own authorized browser is the primary scanner, once the existing Mac scanner is reconciled and each room has exactly one assigned decision maker. Mac's existing read route covers only rooms with a designated, confirmed persistent coverage gap the primary cannot reach; a transient scanner timeout is not a gap. Mac only reads there and is never a second decision maker. When a one-minute cadence is authorized and supported, scan each room passively once per minute, without repeated asks or duplicate approvals. The same authority limits and escalations apply.
 

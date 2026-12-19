@@ -254,7 +254,7 @@ fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
         FixtureHttp::bind(root, 0).err(),
         Some(BindError::Owner(OwnerError::AlreadyOwned))
     );
-    let serve_once = |relay: &FixtureHttp, request: String| {
+    let serve_once = |relay: &FixtureHttp, request: String, now: u64| {
         let addr = relay.server.server_addr().to_ip().unwrap();
         assert!(addr.ip().is_loopback());
         let mut client = TcpStream::connect(addr).unwrap();
@@ -269,6 +269,7 @@ fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
                 .unwrap()
                 .unwrap(),
             &path,
+            now,
         );
         let mut wire = String::new();
         client.read_to_string(&mut wire).unwrap();
@@ -289,7 +290,7 @@ fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
         format!("GET /v1/readiness HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\n\r\n")
     };
     assert_eq!(
-        serve_once(&relay, ready_get()),
+        serve_once(&relay, ready_get(), 0),
         (
             503,
             json!({"listener":"ready", "messages":"messages_store_missing"})
@@ -307,12 +308,58 @@ fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
     drop(db);
     let relay = FixtureHttp::bind(root, 0).unwrap();
     assert_eq!(
-        serve_once(&relay, ready_get()),
+        serve_once(&relay, ready_get(), 0),
         (200, json!({"listener":"ready", "messages":"ready"}))
     );
     let body = r#"{"op":"ping","lane":"instinct"}"#;
     let post = format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
-    assert_eq!(serve_once(&relay, post), (200, json!({"ok":true})));
+    assert_eq!(serve_once(&relay, post, 0), (200, json!({"ok":true})));
+    let lanes = |now| {
+        let payload = r#"{"op":"lanes"}"#;
+        let request = format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{payload}",payload.len());
+        let (status, body) = serve_once(&relay, request, now);
+        assert_eq!(status, 200);
+        assert_eq!(body["lanes"][0]["id"], "instinct");
+        assert_eq!(body["lanes"][0]["threaded_replies"], true);
+        assert_eq!(body["lanes"][0]["app_history"], true);
+        let lane = &body["lanes"][0];
+        (
+            lane["online"].as_bool().unwrap(),
+            lane["presence_state"].as_str().unwrap().to_owned(),
+        )
+    };
+    // A ready database does not get queried by the request path.
+    assert_eq!(lanes(0), (false, "unverified".to_owned()));
+    // Even when a configured background probe is blocked before its result,
+    // the authenticated HTTP lane read delivers a cold snapshot immediately.
+    std::thread::scope(|scope| {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+        let refresh = scope.spawn(|| {
+            relay.refresh_instinct_with(
+                || 1,
+                move || {
+                    started_tx.send(()).unwrap();
+                    finish_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    super::messages::Readiness::Ready
+                },
+            );
+        });
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let cold = lanes(1);
+        finish_tx.send(()).unwrap();
+        refresh.join().unwrap();
+        assert_eq!(cold, (false, "unverified".to_owned()));
+    });
+    assert_eq!(lanes(2), (true, "online".to_owned()));
+    fs::rename(&path, path.with_extension("fixture-hold")).unwrap();
+    assert_eq!(lanes(3), (true, "online".to_owned()));
+    assert_eq!(lanes(17), (false, "unverified".to_owned()));
+    relay.refresh_instinct_presence(&path, || 18);
+    assert_eq!(lanes(19), (false, "offline".to_owned()));
+    fs::rename(path.with_extension("fixture-hold"), &path).unwrap();
+    relay.refresh_instinct_presence(&path, || 24);
+    assert_eq!(lanes(25), (true, "online".to_owned()));
     assert_eq!(
         fs::read_to_string(root.join("chat-ledger.json")).unwrap(),
         ledger
@@ -605,4 +652,48 @@ fn timed_out_lane_probe_can_be_reissued_without_accepting_late_result() {
     assert_eq!(cache.peek("instinct", "revision", 21), None);
     assert!(cache.finish(current, 22, false));
     assert_eq!(cache.peek("instinct", "revision", 22), Some(&false));
+}
+
+#[test]
+fn saved_history_cursor_rejects_tampering_and_a_changed_snapshot() {
+    use super::app_history::{self, Error};
+    let revision = app_history::instinct_revision(TOKEN.as_bytes(), PEER);
+    let mut ledger = serde_json::Map::new();
+    let text = "🧪".repeat(11000); // ASCII-escaped wire form is deliberately large.
+    for index in 0..16 {
+        let id = format!("test-{index:02}");
+        ledger.insert(format!("instinct:{id}"), json!({
+            "id":id, "lane":"instinct", "reply_revision":revision, "app_history":true,
+            "state":"replied", "text":text, "reply":"readback", "timeline":{"accepted":1800000000 + index}
+        }));
+    }
+    let read = |rows, cursor: Option<&str>| {
+        let mut body = json!({"op":"app_history","lane":"instinct","revision":revision});
+        if let Some(cursor) = cursor {
+            body["cursor"] = json!(cursor);
+        }
+        app_history::read(rows, &body, &revision, TOKEN.as_bytes())
+    };
+    let first = read(&ledger, None).unwrap();
+    let cursor = first["next"].as_str().unwrap();
+    let second = read(&ledger, Some(cursor)).unwrap();
+    assert_eq!(second["snapshot"], first["snapshot"]);
+    assert_ne!(first["entries"][0]["id"], second["entries"][0]["id"]);
+    assert_eq!(
+        first["entries"].as_array().unwrap().len() + second["entries"].as_array().unwrap().len(),
+        16
+    );
+    let mut tampered = cursor.to_owned();
+    let last = tampered.pop().unwrap();
+    tampered.push(if last == 'a' { 'b' } else { 'a' });
+    assert_eq!(
+        read(&ledger, Some(&tampered)),
+        Err(Error(409, "Saved history changed"))
+    );
+    let mut changed = ledger.clone();
+    changed.get_mut("instinct:test-00").unwrap()["reply"] = json!("changed after paging");
+    assert_eq!(
+        read(&changed, Some(cursor)),
+        Err(Error(409, "Saved history changed"))
+    );
 }

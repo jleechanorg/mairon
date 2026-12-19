@@ -2,6 +2,7 @@ mod app_history;
 mod history;
 mod http;
 mod imsg_contract;
+mod imsg_process;
 mod lane_cache;
 mod ledger;
 mod lifecycle;

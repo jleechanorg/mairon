@@ -66,6 +66,11 @@ public struct ConversationViewportPolicy: Sendable {
         self.visit != visit || (!readerChoseHistory && !hasNewContent)
     }
 
+    /// Once a reader owns the viewport, ignore per-frame bottom changes.
+    public func needsPlacementGeometry(visit: String) -> Bool {
+        self.visit != visit || (!readerChoseHistory && (initialPending || !placedInitial || !authoritativeReached))
+    }
+
     /// A gesture beats a scheduled initial placement, and never clears a new-content notice.
     public var shouldRecordDrag: Bool { !readerChoseHistory || initialPending }
     public var canRealignForKeyboard: Bool { placedInitial && !readerChoseHistory && !hasNewContent }

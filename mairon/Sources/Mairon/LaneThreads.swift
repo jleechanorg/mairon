@@ -1358,6 +1358,21 @@ struct LaneThreads: View {
     }
 
     #if os(iOS)
+    @available(iOS 18.0, *)
+    private struct InitialTranscriptOffset<Content: View>: View {
+        let content: Content
+        @State private var anchor: UnitPoint?
+
+        init(content: Content, anchor: UnitPoint?) {
+            self.content = content
+            self._anchor = State(initialValue: anchor)
+        }
+
+        var body: some View {
+            content.defaultScrollAnchor(anchor, for: .initialOffset)
+        }
+    }
+
     @ViewBuilder private func initialTranscriptAnchor<Content: View>(_ content: Content) -> some View {
         let snapshot = viewportSnapshot
         let mount = ViewportMount(visit: snapshot.visit, populated: snapshot.tail != nil)
@@ -1367,7 +1382,9 @@ struct LaneThreads: View {
         // fresh populated scroll view once so SwiftUI applies its initial offset
         // after layout, instead of relying solely on an imperative jump.
         if #available(iOS 18.0, *) {
-            content.defaultScrollAnchor(initialAnchor, for: .initialOffset).id(mount)
+            // Pin the mount-time value. Focus or a drag must not rewrite the
+            // scroll view's initial offset modifier under the reader.
+            InitialTranscriptOffset(content: content, anchor: initialAnchor).id(mount)
         } else {
             // iOS 17 has no initial-offset role. Fall back to observed geometry
             // rather than letting a permanent default anchor move a reading view.
@@ -1391,7 +1408,11 @@ struct LaneThreads: View {
                             .onGeometryChange(for: ViewportBottom.self) { geometry in
                                 .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
                                       frame: geometry.frame(in: .named("lane-transcript")))
-                            } action: { transcriptBottom = $0 }
+                            } action: { measured in
+                                guard transcriptViewport.needsPlacementGeometry(visit: measured.visit),
+                                      transcriptBottom != measured else { return }
+                                transcriptBottom = measured
+                            }
                     }
                 })
                 .coordinateSpace(name: "lane-transcript")

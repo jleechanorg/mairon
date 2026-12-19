@@ -197,11 +197,19 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(app.buttons["lane-recipient-header"].waitForExistence(timeout: 5))
         snap("chat-first-launch")
         openTab(app, "Queue")
-        XCTAssertTrue(tabs["Queue"].isSelected)
+        // Wait for the destination UI and accessibility selection to settle
+        // after the single real tap. A stalled tab transition still fails.
+        XCTAssertTrue(app.buttons["new-work"].waitForExistence(timeout: 8),
+                      "Queue did not open after tapping its tab")
+        let queueSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tabs["Queue"].isSelected }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [queueSelected], timeout: 5), .completed,
+                       "Queue became visible, but its tab was not marked selected")
         app.terminate()
         app.launch()
-        XCTAssertTrue(tabs["Chat"].waitForExistence(timeout: 10))
-        XCTAssertTrue(tabs["Chat"].isSelected)
+        XCTAssertTrue(app.buttons["lane-recipient-header"].waitForExistence(timeout: 10))
+        let chatSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tabs["Chat"].isSelected }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [chatSelected], timeout: 5), .completed,
+                       "A fresh launch did not select Chat")
     }
 
     func testQueueCountsOnlyExplicitHumanDecisions() {

@@ -1,4 +1,5 @@
 mod app_history;
+mod app_parent;
 mod automation;
 mod destinations;
 mod dot_lane;

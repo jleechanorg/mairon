@@ -5,7 +5,7 @@ use super::{
     lane_cache::LaneCache,
     ledger::Ledger,
     lifecycle::{Owner, OwnerError},
-    messages, send_receipt, status,
+    messages, native_media, send_receipt, status,
     thread_codec::ThreadQuery,
     wire::{self, Operation},
 };
@@ -145,6 +145,37 @@ impl Routes {
 
     pub(crate) fn bearer(&self) -> &str {
         &self.bearer
+    }
+
+    pub(crate) fn direct_fixture_media(
+        &self,
+        body: &Value,
+        fixture_database: &Path,
+    ) -> Result<native_media::Media, native_media::Error> {
+        let valid = body.as_object().is_some_and(|fields| fields.len() == 4)
+            && body["op"] == "media"
+            && body["lane"] == "instinct";
+        let (Some(guid), Some(token)) = (body["guid"].as_str(), body["attachment"].as_str()) else {
+            return Err(native_media::Error::Invalid);
+        };
+        if !valid {
+            return Err(native_media::Error::Invalid);
+        }
+        let home = fixture_database
+            .parent()
+            .ok_or(native_media::Error::Unavailable)?;
+        let peer = self
+            .peer
+            .as_deref()
+            .ok_or(native_media::Error::Unavailable)?;
+        native_media::read_direct(
+            fixture_database,
+            home,
+            peer,
+            self.bearer.as_bytes(),
+            guid,
+            token,
+        )
     }
 
     /// Explicit fixture background tick. No request handler calls this method.

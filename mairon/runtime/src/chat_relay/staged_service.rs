@@ -1,7 +1,7 @@
 use super::{
     http::Routes,
     lifecycle::{Owner, Profile},
-    wire,
+    native_media, wire,
 };
 use http_body_util::{BodyExt, Full};
 use hyper::{
@@ -29,6 +29,7 @@ use tokio::{
 
 const MARKER: &[u8] = b"mairon-isolated-relay-replay-v1\n";
 const MAX_CONNECTIONS: usize = 8;
+const MAX_MEDIA_READS: usize = 2;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(6);
@@ -89,6 +90,7 @@ impl StagedService {
         let listener = tokio::net::TcpListener::from_std(self.listener)
             .map_err(|_| "loopback listener unavailable")?;
         let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let media_capacity = Arc::new(Semaphore::new(MAX_MEDIA_READS));
         let mut workers = JoinSet::new();
         let started = Instant::now();
         let address = listener
@@ -106,9 +108,10 @@ impl StagedService {
                     let Ok(permit) = Arc::clone(&capacity).try_acquire_owned() else { drop(socket); continue; };
                     let routes = Arc::clone(&self.routes);
                     let database = Arc::clone(&self.database);
+                    let media_capacity = Arc::clone(&media_capacity);
                     workers.spawn(async move {
                         let permit = Arc::new(permit);
-                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), Arc::clone(&database), Arc::clone(&permit), started));
+                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), Arc::clone(&database), Arc::clone(&permit), Arc::clone(&media_capacity), started));
                         let mut protocol = http1::Builder::new();
                         protocol.timer(TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT).keep_alive(false).max_buf_size(16 * 1024);
                         let _ = timeout(CONNECTION_TIMEOUT, protocol.serve_connection(TokioIo::new(socket), handler)).await;
@@ -147,6 +150,7 @@ async fn respond(
     routes: Arc<Routes>,
     database: Arc<PathBuf>,
     permit: Arc<OwnedSemaphorePermit>,
+    media_capacity: Arc<Semaphore>,
     started: Instant,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
     let (parts, body) = req.into_parts();
@@ -180,6 +184,27 @@ async fn respond(
         Ok(request) => request,
         Err(wire::Rejection(code, reason)) => return Ok(reply(code, json!({"error":reason}))),
     };
+    if request.operation == wire::Operation::Media {
+        let Ok(media_permit) = media_capacity.try_acquire_owned() else {
+            return Ok(reply(503, json!({"error":"media temporarily unavailable"})));
+        };
+        let result = tokio::task::spawn_blocking(move || {
+            let _work_permit = permit;
+            let result = routes.direct_fixture_media(&request.payload, &database);
+            (result, media_permit)
+        })
+        .await;
+        return Ok(match result {
+            Ok((Ok(media), media_permit)) => binary(media, media_permit),
+            Ok((Err(native_media::Error::Invalid), _)) => {
+                reply(400, json!({"error":"invalid request"}))
+            }
+            Ok((Err(native_media::Error::Unknown), _)) => {
+                reply(404, json!({"error":"attachment not found"}))
+            }
+            _ => reply(503, json!({"error":"media unavailable"})),
+        });
+    }
     if !matches!(
         request.operation,
         wire::Operation::Readiness
@@ -216,6 +241,32 @@ async fn collect(mut incoming: Incoming) -> Option<Vec<u8>> {
         bytes.extend_from_slice(&data);
     }
     Some(bytes)
+}
+
+struct AssetBody {
+    data: Vec<u8>,
+    _permit: OwnedSemaphorePermit,
+}
+impl AsRef<[u8]> for AssetBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+fn binary(media: native_media::Media, permit: OwnedSemaphorePermit) -> Response<Full<Bytes>> {
+    // Retain the media memory permit through response transmission, not only
+    // the file read. No slow or disconnected client can multiply the budget.
+    let payload = Bytes::from_owner(AssetBody {
+        data: media.data,
+        _permit: permit,
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, media.mime)
+        .header(CACHE_CONTROL, "no-store")
+        .header("x-content-type-options", "nosniff")
+        .body(Full::new(payload))
+        .unwrap()
 }
 
 fn reply(code: u16, body: Value) -> Response<Full<Bytes>> {
@@ -300,7 +351,20 @@ mod tests {
             INSERT INTO chat VALUES ('+12025550103','iMessage',45,'iMessage;-;+12025550103');",
         )
         .unwrap();
+        db.execute_batch("CREATE TABLE handle(id);
+            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type);
+            CREATE TABLE chat_message_join(chat_id,message_id);
+            CREATE TABLE attachment(filename,mime_type);
+            CREATE TABLE message_attachment_join(attachment_id,message_id);
+            INSERT INTO handle VALUES ('+12025550103');
+            INSERT INTO message VALUES ('fixture-guid',1,0,0,0);
+            INSERT INTO chat_message_join VALUES (1,1);
+            INSERT INTO attachment VALUES ('~/Library/Messages/Attachments/fixture.png','image/png');
+            INSERT INTO message_attachment_join VALUES (1,1);").unwrap();
         drop(db);
+        let path = fixture.0.join("Library/Messages/Attachments");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("fixture.png"), b"fixture image payload").unwrap();
         let service = StagedService::prepare(&fixture.0).unwrap();
         assert!(StagedService::prepare(&fixture.0).is_err());
         let (ready, listen) = oneshot::channel();
@@ -330,6 +394,22 @@ mod tests {
         assert!(buffer.starts_with(b"HTTP/1.1 401"));
         let probe = format!("GET /v1/readiness HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\n\r\n");
         assert_ready(address, &probe).await;
+        let token =
+            super::super::thread_codec::attachment_token(STUB_TOKEN.as_bytes(), "fixture-guid", 1);
+        let body = json!({"op":"media","lane":"instinct","guid":"fixture-guid","attachment":token})
+            .to_string();
+        let mut media = TcpStream::connect(address).await.unwrap();
+        media.write_all(format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        buffer.clear();
+        timeout(Duration::from_secs(1), media.read_to_end(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        let response = std::str::from_utf8(&buffer).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(response.contains("content-type: image/png\r\n"));
+        assert!(response.contains("cache-control: no-store\r\n"));
+        assert!(response.ends_with("\r\n\r\nfixture image payload"));
         buffer.clear();
         let body = r#"{"op":"app_send"}"#;
         let mut denied_write = TcpStream::connect(address).await.unwrap();

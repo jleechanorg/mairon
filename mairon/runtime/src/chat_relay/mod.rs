@@ -12,6 +12,7 @@ mod lane_cache;
 mod ledger;
 mod lifecycle;
 mod messages;
+mod native_media;
 mod reconciliation;
 mod send_receipt;
 mod staged_service;

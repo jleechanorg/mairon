@@ -34,6 +34,8 @@ pub(crate) struct Routes {
     peer: Option<String>,
     ledger: Ledger,
     instinct_presence: Mutex<LaneCache<messages::Readiness>>,
+    external_presence: Mutex<LaneCache<Option<Value>>>,
+    external_refresh: tokio::sync::Notify,
     instinct_revision: String,
     #[cfg(target_os = "macos")]
     native_send_lock: Mutex<()>,
@@ -140,6 +142,8 @@ impl Routes {
             peer,
             ledger: Ledger::new(state),
             instinct_presence: Mutex::new(LaneCache::new(5, 15, 30)),
+            external_presence: Mutex::new(LaneCache::new(3600, 3660, 55)),
+            external_refresh: tokio::sync::Notify::new(),
             instinct_revision,
             #[cfg(target_os = "macos")]
             native_send_lock: Mutex::new(()),
@@ -532,6 +536,107 @@ impl Routes {
         )
     }
 
+    pub(crate) async fn external_refresh_requested(&self) {
+        self.external_refresh.notified().await;
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn probe_external_presence(&self, home: &Path, clock: impl Fn() -> u64 + Sync) {
+        let profile = self._owner.profile();
+        let pairing = self.bearer.as_bytes();
+        if !profile
+            .token()
+            .is_ok_and(|token| token.as_bytes() == pairing)
+        {
+            return;
+        }
+        let Ok(configured) = Destination::read(profile) else {
+            return;
+        };
+        let rows: Vec<_> = configured
+            .iter()
+            .map(|lane| (lane.id().to_owned(), lane.revision(pairing)))
+            .collect();
+        let tickets = {
+            let Ok(mut stored) = self.external_presence.lock() else {
+                return;
+            };
+            stored.prepare_limit(&rows, clock(), 8)
+        };
+        std::thread::scope(|threads| {
+            for ticket in tickets {
+                let Some(lane) = configured.iter().find(|lane| lane.id() == ticket.id()) else {
+                    continue;
+                };
+                let clock = &clock;
+                threads.spawn(move || {
+                    let result =
+                        super::external_read::ping(lane, profile, pairing, ticket.revision(), home)
+                            .ok();
+                    if !profile
+                        .token()
+                        .is_ok_and(|token| token.as_bytes() == pairing)
+                        || !Destination::read(profile).is_ok_and(|routes| {
+                            routes.iter().any(|candidate| {
+                                candidate.id() == ticket.id()
+                                    && candidate.revision(pairing) == ticket.revision()
+                            })
+                        })
+                    {
+                        return;
+                    }
+                    if let Ok(mut stored) = self.external_presence.lock() {
+                        stored.finish(ticket, clock(), result);
+                    }
+                });
+            }
+        });
+    }
+
+    pub(crate) fn lane_snapshot(&self, now: u64, login: bool) -> (u16, Value) {
+        let Ok(cache) = self.instinct_presence.lock() else {
+            return (503, json!({"error":"chat unavailable"}));
+        };
+        let (online, presence) = match cache.peek("instinct", &self.instinct_revision, now) {
+            Some(messages::Readiness::Ready) => (true, "online"),
+            Some(_) => (false, "offline"),
+            None => (false, "unverified"),
+        };
+        drop(cache);
+        let Ok(configured) = Destination::read(self._owner.profile()) else {
+            return (
+                503,
+                json!({"error":"destination configuration is unavailable"}),
+            );
+        };
+        let mut lanes = vec![
+            json!({"id":"instinct","name":"Instinct","kind":"imessage","online":online,"presence_state":presence,"busy":false,
+            "revision":self.instinct_revision,"attachments":true,"multiple_attachments":false,"max_attachments":1,"attachment_kinds":["image","video","file"],"threaded_replies":true,"app_history":true}),
+        ];
+        let pairing = self.bearer.as_bytes();
+        if login {
+            // Return the fast local lane before a remote probe finishes. A
+            // read only signals demand; the bounded owned worker does I/O.
+            self.external_refresh.notify_one();
+            if let Ok(cache) = self.external_presence.lock() {
+                lanes.extend(configured.iter().map(|lane| {
+                    super::external_read::lane_wire(
+                        lane,
+                        pairing,
+                        cache
+                            .peek(lane.id(), &lane.revision(pairing), now)
+                            .and_then(Option::as_ref),
+                    )
+                }));
+            } else {
+                lanes.extend(configured.iter().map(|lane| lane.unverified(pairing)));
+            }
+        } else {
+            lanes.extend(configured.iter().map(|lane| lane.unverified(pairing)));
+        }
+        (200, json!({"lanes":lanes}))
+    }
+
     /// Explicit fixture background tick. No request handler calls this method.
     pub(crate) fn refresh_instinct_presence(&self, database: &Path, clock: impl Fn() -> u64) {
         self.refresh_instinct_with(clock, || {
@@ -585,39 +690,7 @@ impl Routes {
                     (503, json!({"error": "chat destination is unavailable"}))
                 }
             }
-            Operation::Lanes => {
-                let Ok(cache) = self.instinct_presence.lock() else {
-                    return (503, json!({"error": "chat unavailable"}));
-                };
-                let (online, presence) = match cache.peek("instinct", &self.instinct_revision, now)
-                {
-                    Some(messages::Readiness::Ready) => (true, "online"),
-                    Some(_) => (false, "offline"),
-                    None => (false, "unverified"),
-                };
-                drop(cache);
-                let Ok(configured) = Destination::read(self._owner.profile()) else {
-                    return (
-                        503,
-                        json!({"error":"destination configuration is unavailable"}),
-                    );
-                };
-                let mut lanes = vec![
-                    json!({"id":"instinct", "name":"Instinct", "kind":"imessage",
-                    "online":online, "presence_state":presence, "busy":false,
-                    "revision":self.instinct_revision, "attachments":true, "multiple_attachments":false,
-                    "max_attachments":1, "attachment_kinds":["image","video","file"],
-                    "threaded_replies":true, "app_history":true}),
-                ];
-                // A configured route is not online or writable without the exact
-                // fresh authenticated probe. The fixture never contacts these routes.
-                lanes.extend(
-                    configured
-                        .iter()
-                        .map(|lane| lane.unverified(self.bearer.as_bytes())),
-                );
-                (200, json!({"lanes":lanes}))
-            }
+            Operation::Lanes => self.lane_snapshot(now, false),
             Operation::Thread => match ThreadQuery::parse(&action.payload) {
                 Err(_) => (
                     400,

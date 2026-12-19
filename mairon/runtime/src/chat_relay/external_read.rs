@@ -88,6 +88,34 @@ pub(crate) fn poll(
     })
 }
 
+pub(crate) fn lane_wire(lane: &Destination, pairing: &[u8], probe: Option<&Value>) -> Value {
+    let mut wire = lane.unverified(pairing);
+    let Some(caps) = probe.filter(|caps| caps["ok"] == true) else {
+        return wire;
+    };
+    wire["online"] = json!(true);
+    wire["presence_state"] = json!("online");
+    wire["busy"] = json!(caps["busy"] == true);
+    if caps["attachments"] == true {
+        let limit = if caps["multiple_attachments"] == true {
+            caps.get("max_attachments").map_or(10, |max| {
+                max.as_u64().filter(|n| (1..=20).contains(n)).unwrap_or(1)
+            })
+        } else {
+            1
+        };
+        wire["attachments"] = json!(true);
+        wire["multiple_attachments"] = json!(limit > 1);
+        wire["max_attachments"] = json!(limit);
+        wire["attachment_kinds"] = caps
+            .get("attachment_kinds")
+            .cloned()
+            .unwrap_or(json!(["image", "video", "file"]));
+    }
+    wire["threaded_replies"] = json!(caps["threaded_replies"] == true);
+    wire
+}
+
 pub(crate) fn attachment(
     lane: &Destination,
     profile: &Profile,

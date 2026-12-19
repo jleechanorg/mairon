@@ -196,6 +196,7 @@ fn capture(
     if let Some(config) = dot_config {
         command
             .env("DOT_ROTATE_ON_LIMIT", "0")
+            .env("DOT_NO_REMOTE", "1")
             .env("DOT_CONFIG_FILE", config)
             .env(
                 "PATH",

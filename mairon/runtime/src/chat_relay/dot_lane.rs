@@ -290,7 +290,7 @@ mod tests {
         let script = scripts.join("dot.sh");
         fs::write(&script, r#"#!/bin/sh
 set -eu
-[ "$1" = --account ] && [ "$2" = fixture-account ] && [ "$DOT_ROTATE_ON_LIMIT" = 0 ]
+[ "$1" = --account ] && [ "$2" = fixture-account ] && [ "$DOT_ROTATE_ON_LIMIT" = 0 ] && [ "$DOT_NO_REMOTE" = 1 ]
 case "$DOT_CONFIG_FILE" in */.config/dot/config.json) ;; *) exit 15;; esac
 if [ "$#" -eq 2 ]; then
  printf '%s\n' 'read-structured <nonce>' 'DOT_READ_MESSAGES <nonce> ' >&2

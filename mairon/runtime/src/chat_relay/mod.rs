@@ -18,6 +18,7 @@ mod messages;
 mod native_media;
 mod native_send;
 mod native_status;
+mod production;
 mod reconciliation;
 mod send_receipt;
 mod staged_service;
@@ -41,11 +42,38 @@ pub(crate) fn verify_current_profile(state: &std::path::Path) -> Result<i32, Str
 #[cfg(target_os = "macos")]
 pub(crate) fn serve_isolated_replay(state: &std::path::Path) -> Result<i32, String> {
     let relay = staged_service::StagedService::prepare(state)?;
+    run_bounded_relay(relay, "isolated-replay")
+}
+
+/// A login-job command, not a developer shortcut. Refuse before opening the
+/// account profile while the complete wire and deployment gates are open.
+#[cfg(target_os = "macos")]
+pub(crate) fn serve_login() -> Result<i32, String> {
+    let permit = match production::require() {
+        Ok(permit) => permit,
+        Err(missing) => {
+            println!(
+                "{}",
+                serde_json::json!({"listener":"not_started","reason":"wire_parity_incomplete","missing":missing})
+            );
+            return Ok(1);
+        }
+    };
+    let login = login::LoginProfile::current().map_err(|_| "The login home is unavailable")?;
+    let relay = staged_service::StagedService::prepare_login(permit, login)?;
+    run_bounded_relay(relay, "login-service")
+}
+
+#[cfg(target_os = "macos")]
+fn run_bounded_relay(
+    relay: staged_service::StagedService,
+    mode: &'static str,
+) -> Result<i32, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(8)
         .build()
-        .map_err(|_| "isolated replay runtime unavailable")?;
+        .map_err(|_| "relay runtime unavailable")?;
     runtime.block_on(async {
         use tokio::signal::unix::{signal, SignalKind};
         let mut term = signal(SignalKind::terminate()).map_err(|_| "signal registration failed")?;
@@ -56,7 +84,7 @@ pub(crate) fn serve_isolated_replay(state: &std::path::Path) -> Result<i32, Stri
                 |address| {
                     println!(
                         "{}",
-                        serde_json::json!({"mode":"isolated-replay","listener":address.to_string()})
+                        serde_json::json!({"mode":mode,"listener":address.to_string()})
                     )
                 },
                 async {

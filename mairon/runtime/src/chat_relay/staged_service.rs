@@ -33,14 +33,49 @@ const MAX_MEDIA_READS: usize = 2;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(6);
+#[cfg(target_os = "macos")]
+const LOGIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 // This service cannot accept uploads or other writes. Keep its small read
 // request budget separate from the eventual production attachment budget.
 const READ_ONLY_LIMIT: usize = 64 * 1024;
 
+#[derive(Clone)]
+enum Context {
+    Isolated(Arc<PathBuf>),
+    #[cfg(target_os = "macos")]
+    Login(Arc<super::login::LoginProfile>),
+}
+
+impl Context {
+    fn database(&self) -> &Path {
+        match self {
+            Self::Isolated(path) => path,
+            #[cfg(target_os = "macos")]
+            Self::Login(login) => &login.database,
+        }
+    }
+
+    fn scans_replies(&self) -> bool {
+        match self {
+            Self::Isolated(_) => false,
+            #[cfg(target_os = "macos")]
+            Self::Login(_) => true,
+        }
+    }
+
+    fn timeout(&self) -> Duration {
+        match self {
+            Self::Isolated(_) => CONNECTION_TIMEOUT,
+            #[cfg(target_os = "macos")]
+            Self::Login(_) => LOGIN_CONNECTION_TIMEOUT,
+        }
+    }
+}
+
 pub(crate) struct StagedService {
     listener: TcpListener,
     routes: Arc<Routes>,
-    database: Arc<PathBuf>,
+    context: Context,
 }
 
 impl StagedService {
@@ -76,7 +111,36 @@ impl StagedService {
         Ok(Self {
             listener,
             routes: Arc::new(routes),
-            database: Arc::new(state.join("fixture-messages.sqlite")),
+            context: Context::Isolated(Arc::new(state.join("fixture-messages.sqlite"))),
+        })
+    }
+
+    /// No first-run provisioning, fallback state or listener address override.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn prepare_login(
+        _: super::production::WirePermit,
+        login: super::login::LoginProfile,
+    ) -> Result<Self, &'static str> {
+        login
+            .existing()
+            .map_err(|_| "existing login profile unavailable")?;
+        let readiness = super::verification::profile_readiness(&login.state, &login.database);
+        if readiness.0 != 200 {
+            return Err("login-context Messages access unavailable");
+        }
+        let owner = Owner::acquire(&login.state)
+            .map_err(|_| "login relay already owned or state unavailable")?;
+        let routes = Routes::from_owner(owner, &login.state)
+            .map_err(|_| "login relay configuration unavailable")?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, super::login::LOOPBACK_PORT))
+            .map_err(|_| "login relay listener occupied or unavailable")?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "loopback listener unavailable")?;
+        Ok(Self {
+            listener,
+            routes: Arc::new(routes),
+            context: Context::Login(Arc::new(login)),
         })
     }
 
@@ -92,6 +156,12 @@ impl StagedService {
         let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let media_capacity = Arc::new(Semaphore::new(MAX_MEDIA_READS));
         let mut workers = JoinSet::new();
+        let mut reply_work = JoinSet::new();
+        let mut scan = Some(super::native_status::Scan::default());
+        let mut reply_tick = tokio::time::interval(Duration::from_secs(15));
+        reply_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let reply_scan_enabled = self.context.scans_replies();
+        let connection_timeout = self.context.timeout();
         let started = Instant::now();
         let address = listener
             .local_addr()
@@ -103,18 +173,32 @@ impl StagedService {
                 biased;
                 _ = &mut stop => break Ok(()),
                 _ = workers.join_next(), if !workers.is_empty() => {},
+                completed = reply_work.join_next(), if !reply_work.is_empty() => {
+                    scan = Some(completed.and_then(Result::ok).unwrap_or_default());
+                }
+                _ = reply_tick.tick(), if reply_scan_enabled && scan.is_some() => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(mut batch) = scan.take() {
+                        let routes = Arc::clone(&self.routes);
+                        let context = self.context.clone();
+                        reply_work.spawn_blocking(move || {
+                            routes.scan_login_replies(&mut batch, context.database());
+                            batch
+                        });
+                    }
+                }
                 accepted = listener.accept() => {
                     let Ok((socket, _)) = accepted else { break Err("loopback listener unavailable"); };
                     let Ok(permit) = Arc::clone(&capacity).try_acquire_owned() else { drop(socket); continue; };
                     let routes = Arc::clone(&self.routes);
-                    let database = Arc::clone(&self.database);
+                    let context = self.context.clone();
                     let media_capacity = Arc::clone(&media_capacity);
                     workers.spawn(async move {
                         let permit = Arc::new(permit);
-                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), Arc::clone(&database), Arc::clone(&permit), Arc::clone(&media_capacity), started));
+                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), started));
                         let mut protocol = http1::Builder::new();
                         protocol.timer(TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT).keep_alive(false).max_buf_size(16 * 1024);
-                        let _ = timeout(CONNECTION_TIMEOUT, protocol.serve_connection(TokioIo::new(socket), handler)).await;
+                        let _ = timeout(connection_timeout, protocol.serve_connection(TokioIo::new(socket), handler)).await;
                     });
                 }
             }
@@ -122,11 +206,15 @@ impl StagedService {
         drop(listener);
         // Requests may already have reached the bounded local read pool. Drain
         // them before releasing this process's top-level ownership reference.
-        let _ = timeout(CONNECTION_TIMEOUT, async {
-            while workers.join_next().await.is_some() {}
+        let _ = timeout(connection_timeout, async {
+            tokio::join!(
+                async { while workers.join_next().await.is_some() {} },
+                async { while reply_work.join_next().await.is_some() {} },
+            );
         })
         .await;
         workers.abort_all();
+        reply_work.abort_all();
         result
     }
 }
@@ -148,7 +236,7 @@ fn check_marker(profile: &Profile) -> Result<(), &'static str> {
 async fn respond(
     req: Request<Incoming>,
     routes: Arc<Routes>,
-    database: Arc<PathBuf>,
+    context: Context,
     permit: Arc<OwnedSemaphorePermit>,
     media_capacity: Arc<Semaphore>,
     started: Instant,
@@ -190,7 +278,13 @@ async fn respond(
         };
         let result = tokio::task::spawn_blocking(move || {
             let _work_permit = permit;
-            let result = routes.direct_fixture_media(&request.payload, &database);
+            let result = match &context {
+                Context::Isolated(path) => routes.direct_fixture_media(&request.payload, path),
+                #[cfg(target_os = "macos")]
+                Context::Login(login) => {
+                    routes.direct_media(&request.payload, &login.database, &login.home)
+                }
+            };
             (result, media_permit)
         })
         .await;
@@ -204,6 +298,22 @@ async fn respond(
             }
             _ => reply(503, json!({"error":"media unavailable"})),
         });
+    }
+    #[cfg(target_os = "macos")]
+    if let Context::Login(login) = &context {
+        if matches!(
+            request.operation,
+            wire::Operation::Send | wire::Operation::AppSend | wire::Operation::Status
+        ) {
+            let login = Arc::clone(login);
+            let response = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                routes.respond_native_plain(request, &login)
+            })
+            .await;
+            let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
+            return Ok(reply(code, body));
+        }
     }
     if !matches!(
         request.operation,
@@ -221,7 +331,7 @@ async fn respond(
     let now = started.elapsed().as_secs();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        routes.respond_to_fixture_action(request, &database, now, None)
+        routes.respond_to_fixture_action(request, context.database(), now, None)
     })
     .await;
     let (code, body) = result.unwrap_or((503, json!({"error":"relay unavailable"})));

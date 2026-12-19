@@ -253,10 +253,35 @@ impl Routes {
             )
     }
 
+    /// Driven by the held owner only after the listener is reserved. No
+    /// client is required to reopen a conversation before a reply is adopted.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn scan_login_replies(&self, scan: &mut super::native_status::Scan, db: &Path) {
+        let Some(peer) = self.peer.as_deref() else {
+            return;
+        };
+        let observed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(f64::NAN, |duration| duration.as_secs_f64());
+        let _ = scan.tick(&self.ledger, &self.instinct_revision, db, peer, observed);
+    }
+
     pub(crate) fn direct_fixture_media(
         &self,
         body: &Value,
         fixture_database: &Path,
+    ) -> Result<native_media::Media, native_media::Error> {
+        let home = fixture_database
+            .parent()
+            .ok_or(native_media::Error::Unavailable)?;
+        self.direct_media(body, fixture_database, home)
+    }
+
+    pub(crate) fn direct_media(
+        &self,
+        body: &Value,
+        database: &Path,
+        home: &Path,
     ) -> Result<native_media::Media, native_media::Error> {
         let valid = body.as_object().is_some_and(|fields| fields.len() == 4)
             && body["op"] == "media"
@@ -267,21 +292,11 @@ impl Routes {
         if !valid {
             return Err(native_media::Error::Invalid);
         }
-        let home = fixture_database
-            .parent()
-            .ok_or(native_media::Error::Unavailable)?;
         let peer = self
             .peer
             .as_deref()
             .ok_or(native_media::Error::Unavailable)?;
-        native_media::read_direct(
-            fixture_database,
-            home,
-            peer,
-            self.bearer.as_bytes(),
-            guid,
-            token,
-        )
+        native_media::read_direct(database, home, peer, self.bearer.as_bytes(), guid, token)
     }
 
     /// Explicit fixture background tick. No request handler calls this method.

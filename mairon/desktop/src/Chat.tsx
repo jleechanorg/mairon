@@ -1,4 +1,4 @@
-import { LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS } from "./laneDiscovery";
+import { decodeLanes, LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS, type Lane } from "./laneDiscovery";
 import {
   Clock3,
   FilePlus2,
@@ -56,22 +56,6 @@ import {
 import "./chat.css";
 import {AppConversation} from "./AppConversation";
 
-type Lane = {
-  revision?: string;
-  id: string;
-  name: string;
-  kind: string;
-  online: boolean;
-  attachments?: boolean;
-  multiple_attachments?: boolean;
-  max_attachments?: number;
-  attachment_kinds?: string[];
-  threaded_replies?: boolean;
-  app_history?: boolean;
-  account_name?: string;
-  account_email?: string;
-  transcript_scope?: NegotiatedReadback["scope"] & { contract: string };
-};
 type TurnResponse = {
   id: string;
   lane?: string;
@@ -753,13 +737,9 @@ export default function Chat({ icon }: { icon: string }) {
     setRetryingLanes(true);
     const deadline = window.setTimeout(() => request.abort(), LANE_DISCOVERY_DEADLINE_MS);
     try {
-      const result = await chat<{ lanes: Lane[] }>({ op: "lanes" }, request.signal);
+      const result = await chat<unknown>({ op: "lanes" }, request.signal);
       if (!flight.owns(request)) return;
-      if (!Array.isArray(result?.lanes) || result.lanes.some((item) =>
-        !item || typeof item.id !== "string" || !item.id ||
-        typeof item.name !== "string" || typeof item.kind !== "string" ||
-        typeof item.online !== "boolean")) throw new Error("Invalid destinations");
-      setLanes(result.lanes);
+      setLanes(decodeLanes(result));
       setRelayReachable(true);
       setLaneError("");
     } catch {
@@ -1402,7 +1382,7 @@ export default function Chat({ icon }: { icon: string }) {
       {turn.state === "queued" && (
         <div className="chat-delivery-note">
           <span>
-            {lane?.online
+            {relayReachable && lane?.online
               ? "Ready when you are"
               : "Queued for " + (lane?.name || turn.lane)}
           </span>

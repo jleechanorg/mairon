@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS } from "../src/laneDiscovery.ts";
+import { decodeLanes, LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS } from "../src/laneDiscovery.ts";
 
 test("a manual refresh or timer tick does not supersede a late valid discovery", () => {
   const gate = new LaneDiscoveryFlight();
@@ -25,4 +25,19 @@ test("unmount aborts the request and ignores its late result without releasing n
   assert.equal(gate.owns(next), true);
   gate.finish(next);
   assert.equal(gate.owns(next), false);
+});
+
+const instinct = { id: "instinct", name: "Instinct", kind: "imessage", online: true, revision: "a".repeat(64) };
+
+test("discovery rejects duplicate identities and malformed decision-driving fields before publication", () => {
+  assert.deepEqual(decodeLanes({ lanes: [instinct] }), [instinct]);
+  assert.deepEqual(decodeLanes({ lanes: [] }), []);
+  assert.throws(() => decodeLanes({lanes: [instinct, {...instinct, name: "Another recipient"}]}), /Invalid destinations/);
+  for (const malformed of [null, {...instinct, id: "bad/id"}, {...instinct, online: "true"},
+    {...instinct, attachments: 1}, {...instinct, max_attachments: 21}, {...instinct, revision: 42},
+    {...instinct, attachment_kinds: ["zip"]}, {...instinct, threaded_replies: "true"},
+    {...instinct, app_history: []}, {...instinct, account_name: {name: "Different account"}},
+    {...instinct, transcript_scope: {account: "looks valid"}}]) {
+    assert.throws(() => decodeLanes({lanes: [malformed]}), /Invalid destinations/);
+  }
 });

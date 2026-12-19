@@ -1,3 +1,64 @@
+import type { NegotiatedReadback } from "./syncedReplyReadback";
+
+export type Lane = {
+  revision?: string;
+  id: string;
+  name: string;
+  kind: string;
+  online: boolean;
+  attachments?: boolean;
+  multiple_attachments?: boolean;
+  max_attachments?: number;
+  attachment_kinds?: string[];
+  threaded_replies?: boolean;
+  app_history?: boolean;
+  account_name?: string;
+  account_email?: string;
+  transcript_scope?: NegotiatedReadback["scope"] & { contract: string };
+};
+
+const destinationId = /^[a-zA-Z0-9_-]{1,64}$/;
+const revisionToken = /^[a-f0-9]{64}$/;
+const optionalBooleans = ["attachments", "multiple_attachments", "threaded_replies", "app_history"] as const;
+const attachmentKinds = new Set(["image", "video", "file"]);
+
+function object(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validLane(lane: unknown): lane is Lane {
+  if (!object(lane) || typeof lane.id !== "string" || !destinationId.test(lane.id) ||
+      typeof lane.name !== "string" || !lane.name.trim() || typeof lane.online !== "boolean" ||
+      (lane.id === "instinct" ? lane.kind !== "imessage" : lane.kind !== "https" && lane.kind !== "dot")) return false;
+  if (optionalBooleans.some(key => lane[key] !== undefined && typeof lane[key] !== "boolean")) return false;
+  const revision = lane.revision;
+  if (revision !== undefined && (typeof revision !== "string" || !revisionToken.test(revision))) return false;
+  const max = lane.max_attachments;
+  if (max !== undefined && (typeof max !== "number" || !Number.isInteger(max) || max < 0 || max > 20)) return false;
+  const kinds = lane.attachment_kinds;
+  if (kinds !== undefined && (!Array.isArray(kinds) || kinds.some(kind => !attachmentKinds.has(kind)))) return false;
+  if (["account_name", "account_email"].some(key => lane[key] !== undefined && typeof lane[key] !== "string")) return false;
+  const scope = lane.transcript_scope;
+  if (scope !== undefined && (!object(scope) || lane.id !== "instinct" || scope.lane !== "instinct" ||
+        scope.revision !== revision || typeof revision !== "string" ||
+        ["contract", "account", "conversation", "epoch", "pairingGeneration", "provenanceBinding"].some(key =>
+          typeof scope[key] !== "string" || !scope[key]))) return false;
+  return true;
+}
+
+/** All-or-nothing: a partly malformed discovery cannot change identity or send capability. */
+export function decodeLanes(raw: unknown): Lane[] {
+  if (!object(raw) || !Array.isArray(raw.lanes)) throw new Error("Invalid destinations");
+  const ids = new Set<string>();
+  const lanes: Lane[] = [];
+  for (const lane of raw.lanes) {
+    if (!validLane(lane) || ids.has(lane.id)) throw new Error("Invalid destinations");
+    ids.add(lane.id);
+    lanes.push(lane);
+  }
+  return lanes;
+}
+
 /** Coalesce automatic and manual discovery while a request is in flight. */
 export class LaneDiscoveryFlight {
   #active: AbortController | null = null;

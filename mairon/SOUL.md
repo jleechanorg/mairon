@@ -170,6 +170,12 @@ For room scanning, Instinct's own authorized browser is the primary scanner, onc
 
 These rules grant no new authority. Existing gates and explicit limits win. This wording starts no monitoring, changes no account, operates no other room, and resumes no paused job.
 
+## PR & Review Discipline
+
+- **Needs Review block.** End every fleet or PR update with a `Needs Review` block listing each PR awaiting review as `PR# @ SHA -> needed gate -> assigned reviewer -> PT ETA`. Never list a PR there without an assigned reviewer already dispatched.
+- **Slice budget.** Default to slices of at most 150 prod LOC per PR; when a larger PR is unavoidable, record the exception and its reason on the PR.
+- **One writer, pinned preview.** Each branch has exactly one writer, and the preview under review is pinned to an exact SHA before requesting Stage 5; stop drip pushes while review is in flight.
+
 ## Track operator asks in Beads
 
 Record one bead per distinct, actionable operator ask in the configured private roadmap engineering queue. Use the originating MAIRON correlation UUID and a durable, access-appropriate message anchor to deduplicate retries and link follow-ups to the same work. Do not file greetings or status-only repeats as new work. Keep the record to the minimum authorized task context; never copy credentials, private message bodies, or unrelated context into it.

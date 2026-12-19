@@ -70,12 +70,23 @@ impl Owner {
 
 impl Profile {
     pub(crate) fn open(state: &Path) -> Result<Self, OwnerError> {
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(state)
-            .map_err(|_| OwnerError::Unavailable)?;
+        let directory = open_directory(state)?;
         owner_private(&directory, true)?;
+        Ok(Self { directory })
+    }
+
+    /// Existing Dot config directories may be traversable to other users.
+    /// They must still be owned by this user and not writable by anyone else;
+    /// actual settings are always opened as owner-private, no-follow files.
+    pub(crate) fn open_config_directory(state: &Path) -> Result<Self, OwnerError> {
+        let directory = open_directory(state)?;
+        let info = directory.metadata().map_err(|_| OwnerError::Unavailable)?;
+        if !info.is_dir()
+            || info.uid() != unsafe { libc::getuid() }
+            || info.permissions().mode() & 0o022 != 0
+        {
+            return Err(OwnerError::UnsafeState);
+        }
         Ok(Self { directory })
     }
 
@@ -135,6 +146,14 @@ impl Profile {
         }
         Ok(Some(bytes))
     }
+}
+
+fn open_directory(state: &Path) -> Result<File, OwnerError> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(state)
+        .map_err(|_| OwnerError::Unavailable)
 }
 
 fn open_below(dir: &File, leaf: &std::ffi::CStr, create: bool) -> io::Result<File> {

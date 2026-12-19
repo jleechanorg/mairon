@@ -3,6 +3,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -47,14 +48,19 @@ impl DotLane {
         }
         let alias = lane.dot_account().ok_or(Error::Scope)?;
         let directory = owner_home.join(".config/dot");
-        let profile = Profile::open(&directory).map_err(|_| Error::Unavailable)?;
+        let profile = Profile::open_config_directory(&directory).map_err(|_| Error::Unavailable)?;
         let bytes = profile
             .read_private_file(c"config.json", MAX_CONFIG)
             .map_err(|_| Error::Unavailable)?
             .ok_or(Error::Unavailable)?;
         let identity = resolve(&bytes, alias)?;
         let program = owner_home.join(".claude/skills/dot/scripts/dot.sh");
-        if !program.is_file() {
+        let metadata = program.symlink_metadata().map_err(|_| Error::Unavailable)?;
+        if !metadata.is_file()
+            || metadata.uid() != unsafe { libc::getuid() }
+            || metadata.mode() & 0o022 != 0
+            || metadata.mode() & 0o100 == 0
+        {
             return Err(Error::Unavailable);
         }
         Ok(Self {
@@ -196,9 +202,8 @@ mod tests {
         let scripts = root.join(".claude/skills/dot/scripts");
         fs::create_dir_all(&config).unwrap();
         fs::create_dir_all(&scripts).unwrap();
-        for path in [&root, &config] {
-            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
-        }
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
         let cfg = config.join("config.json");
         let destinations = root.join("destinations.json");
         fs::write(&cfg, r#"{"accounts":{"fixture-account":{}},"aliases":{"configured":"fixture-account","probe@example.invalid":"fixture-account"}}"#).unwrap();
@@ -237,6 +242,12 @@ printf '%s\n' 'DOT_SESSION_PROBE {"status":"authenticated","identity_match":true
                 .probe(),
             Presence::Available
         );
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            DotLane::from_registry(lane, paired, &lane.revision(paired), &root).err(),
+            Some(Error::Unavailable)
+        );
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(&cfg, r#"{"accounts":{"fixture-account":{}},"aliases":{"configured":"fixture-account","probe@example.invalid":"fixture-account","wrong@example.invalid":"fixture-account"}}"#).unwrap();
         assert_eq!(
             DotLane::from_registry(lane, paired, &lane.revision(paired), &root).err(),

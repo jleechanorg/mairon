@@ -423,14 +423,21 @@ mod tests {
         .unwrap();
         assert!(buffer.starts_with(b"HTTP/1.1 501"));
         assert!(StagedService::prepare(&fixture.0).is_err());
-        let _idle = TcpStream::connect(address).await.unwrap();
+        let mut idle = TcpStream::connect(address).await.unwrap();
         stop.send(()).unwrap();
         timeout(CONNECTION_TIMEOUT + Duration::from_secs(1), handle)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert!(TcpStream::connect(address).await.is_err());
+        // Another test may bind the same ephemeral port after shutdown. The
+        // existing connection, rather than a new connect, proves this listener
+        // went away. An unaccepted socket may reset instead of yielding EOF.
+        let mut byte = [0u8; 1];
+        let closed = timeout(Duration::from_secs(1), idle.read(&mut byte))
+            .await
+            .unwrap();
+        assert!(matches!(closed, Ok(0)) || closed.is_err());
         let restarted = StagedService::prepare(&fixture.0).unwrap();
         assert_eq!(restarted.routes.bearer(), STUB_TOKEN);
         let (ready, listen) = oneshot::channel();

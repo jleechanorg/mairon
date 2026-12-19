@@ -9,5 +9,6 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>LSUIElement</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>Mairon uses Messages to send messages you choose to send to your paired recipient.</string>
 </dict>
 </plist>

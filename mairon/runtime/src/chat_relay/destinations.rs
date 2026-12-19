@@ -83,6 +83,10 @@ impl Destination {
         &self.id
     }
 
+    pub(crate) fn context_label(&self) -> String {
+        format!("{} ({})", self.id, self.name)
+    }
+
     pub(crate) fn dot_account(&self) -> Option<&str> {
         match &self.target {
             Target::Dot { account } => Some(account),

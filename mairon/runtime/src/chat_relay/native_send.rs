@@ -1,0 +1,282 @@
+use super::{
+    destinations::Destination,
+    imsg_contract, imsg_process,
+    ledger::{self, Ledger},
+    lifecycle::Profile,
+    messages, send_receipt,
+};
+use std::{
+    ffi::OsString,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Error {
+    Invalid,
+    Destination,
+    Adapter,
+    Ledger(ledger::Error),
+}
+
+/// The ordinary app's authenticated plain send, bound before reservation to a
+/// single known Messages chat and held pairing revision. No CLI or login job
+/// calls this while the full production listener is still gated.
+pub(crate) struct Prepared<'a> {
+    program: PathBuf,
+    profile: &'a Profile,
+    database: PathBuf,
+    peer: String,
+    chat: i64,
+    arguments: Vec<OsString>,
+    id: String,
+    text: String,
+    revision: String,
+    from_app: bool,
+}
+
+impl<'a> Prepared<'a> {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn for_installed_plain_turn(
+        profile: &'a Profile,
+        database: &Path,
+        peer: &str,
+        revision: &str,
+        id: &str,
+        draft: &str,
+        from_app: bool,
+    ) -> Result<Self, Error> {
+        #[cfg(target_arch = "aarch64")]
+        const IMSG: &str = "/opt/homebrew/Cellar/imsg/0.5.0/bin/imsg";
+        #[cfg(not(target_arch = "aarch64"))]
+        const IMSG: &str = "/usr/local/Cellar/imsg/0.5.0/bin/imsg";
+        Self::bind(
+            profile,
+            database,
+            peer,
+            Path::new(IMSG),
+            revision,
+            id,
+            draft,
+            from_app,
+        )
+    }
+
+    fn bind(
+        profile: &'a Profile,
+        database: &Path,
+        peer: &str,
+        program: &Path,
+        revision: &str,
+        id: &str,
+        draft: &str,
+        from_app: bool,
+    ) -> Result<Self, Error> {
+        if !ledger::canonical_uuid(id)
+            || revision.len() != 64
+            || !revision.bytes().all(|b| b.is_ascii_hexdigit())
+            || draft.trim().is_empty()
+            || draft.chars().count() > 12_000
+            || draft.contains('\0')
+        {
+            return Err(Error::Invalid);
+        }
+        if profile.peer().map_err(|_| Error::Destination)?.as_deref() != Some(peer) {
+            return Err(Error::Destination);
+        }
+        let pairing = profile.token().map_err(|_| Error::Destination)?;
+        if super::app_history::instinct_revision(pairing.as_bytes(), peer) != revision {
+            return Err(Error::Destination);
+        }
+        inspect_program(program)?;
+        let (chat, _) = messages::one_to_one(database, peer).map_err(|_| Error::Destination)?;
+        let routes = Destination::read(profile).map_err(|_| Error::Destination)?;
+        let payload = outbound(id, draft, &routes);
+        let arguments =
+            imsg_contract::send_argv(chat, &payload, None).map_err(|_| Error::Invalid)?;
+        Ok(Self {
+            program: program.to_owned(),
+            profile,
+            database: database.to_owned(),
+            peer: peer.to_owned(),
+            chat,
+            arguments,
+            id: id.to_owned(),
+            text: draft.to_owned(),
+            revision: revision.to_owned(),
+            from_app,
+        })
+    }
+
+    /// Atomically reserve before invoking the adapter; an uncertain or failed
+    /// exact prior reservation is observed, never sent again.
+    pub(crate) fn commit(self, ledger: &Ledger) -> Result<(), Error> {
+        inspect_program(&self.program)?;
+        // The profile and Messages chat may have changed while preparing the
+        // turn. Never reserve for a stale target or silently pick a new one.
+        let pairing = self.profile.token().map_err(|_| Error::Destination)?;
+        if self
+            .profile
+            .peer()
+            .map_err(|_| Error::Destination)?
+            .as_deref()
+            != Some(&self.peer)
+            || super::app_history::instinct_revision(pairing.as_bytes(), &self.peer)
+                != self.revision
+            || messages::one_to_one(&self.database, &self.peer)
+                .map_err(|_| Error::Destination)?
+                .0
+                != self.chat
+        {
+            return Err(Error::Destination);
+        }
+        let unix_time = || {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(f64::NAN, |duration| duration.as_secs_f64())
+        };
+        send_receipt::dispatch(
+            ledger,
+            &self.id,
+            &self.text,
+            &self.revision,
+            self.from_app,
+            unix_time,
+            || {
+                imsg_process::run(
+                    &self.program,
+                    &self.arguments,
+                    Duration::from_secs(12),
+                    64 * 1024,
+                )
+            },
+        )
+        .map_err(Error::Ledger)
+    }
+}
+
+fn inspect_program(path: &Path) -> Result<(), Error> {
+    let meta = path.symlink_metadata().map_err(|_| Error::Adapter)?;
+    if !path.is_absolute()
+        || !meta.is_file()
+        || meta.mode() & 0o022 != 0
+        || meta.mode() & 0o111 == 0
+        || !matches!(meta.uid(), 0) && meta.uid() != unsafe { libc::getuid() }
+    {
+        return Err(Error::Adapter);
+    }
+    Ok(())
+}
+
+fn outbound(id: &str, draft: &str, destinations: &[Destination]) -> String {
+    let mut payload =
+        format!("MAIRON {id}\nReply with exactly one first line: MAIRON {id} | <your reply>");
+    if !destinations.is_empty() {
+        let labels: Vec<_> = destinations
+            .iter()
+            .map(Destination::context_label)
+            .collect();
+        payload.push_str("\n\nConfigured destinations: ");
+        payload.push_str(&labels.join(", "));
+        payload.push('.');
+    }
+    payload.push_str("\n\n");
+    payload.push_str(draft.trim());
+    payload
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat_relay::{app_history::instinct_revision, lifecycle::Owner};
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
+
+    #[test]
+    fn installed_plain_contract_replays_literal_arguments_once_in_a_synthetic_child() {
+        let root = crate::chat_relay::tests::fixture_temp_root().join(format!(
+            "mairon-native-send-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let pairing = b"synthetic-bearer-not-for-deployment";
+        let peer = "+12025550103";
+        let draft = " hello $(fixture) ";
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        fs::write(root.join("bearer"), pairing).unwrap();
+        fs::write(root.join("peer"), peer).unwrap();
+        fs::write(root.join("destinations.json"),br#"{"fixture":{"kind":"dot","name":"Fixture Dot","account":"fixture","account_email":"private@example.invalid"}}"#).unwrap();
+        for name in ["bearer", "peer", "destinations.json"] {
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let db = root.join("fixture-chat.sqlite");
+        rusqlite::Connection::open(&db).unwrap().execute_batch("CREATE TABLE chat(chat_identifier,service_name,style,guid); INSERT INTO chat VALUES ('+12025550103','iMessage',45,'fictional-chat');").unwrap();
+        let payload = format!("MAIRON {id}\nReply with exactly one first line: MAIRON {id} | <your reply>\n\nConfigured destinations: fixture (Fixture Dot).\n\nhello $(fixture)");
+        fs::write(root.join("expected"), payload).unwrap();
+        let stub = root.join("imsg-stub");
+        fs::write(&stub,r#"#!/bin/sh
+set -eu
+root=$(dirname "$0")
+[ "$#" -eq 8 ] && [ "$1" = send ] && [ "$2" = --chat-id ] && [ "$3" = 1 ] && [ "$4" = --service ] && [ "$5" = imessage ] && [ "$6" = --text ] && [ "$8" = --json ] || exit 21
+[ "$7" = "$(cat "$root/expected")" ] || exit 22
+printf '%s\n' dispatched >> "$root/count"
+printf '%s\n' '{"status":"sent"}'
+"#).unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        let owner = Owner::acquire(&root).unwrap();
+        let revision = instinct_revision(pairing, peer);
+        let ledger = Ledger::new(&root);
+        assert_eq!(
+            Prepared::bind(
+                owner.profile(),
+                &db,
+                "other",
+                &stub,
+                &revision,
+                id,
+                draft,
+                true
+            )
+            .err(),
+            Some(Error::Destination)
+        );
+        for _ in 0..2 {
+            Prepared::bind(
+                owner.profile(),
+                &db,
+                peer,
+                &stub,
+                &revision,
+                id,
+                draft,
+                true,
+            )
+            .unwrap()
+            .commit(&ledger)
+            .unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("count")).unwrap(),
+            "dispatched\n"
+        );
+        let state = ledger.snapshot().unwrap();
+        let turn = &state[&format!("instinct:{id}")];
+        assert_eq!(turn["state"], "pending");
+        assert_eq!(turn["text"], draft);
+        assert!(turn["message_guid"].is_null());
+    }
+}

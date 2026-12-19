@@ -123,7 +123,7 @@ impl Ledger {
         self.publish(&snapshot)
     }
 
-    fn snapshot(&self) -> Result<Map<String, Value>, Error> {
+    pub(crate) fn snapshot(&self) -> Result<Map<String, Value>, Error> {
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)

@@ -185,7 +185,7 @@ fn messages_readiness_checks_only_a_unique_exact_private_destination() {
 #[test]
 fn discovery_returns_completed_local_lane_without_waiting_on_slow_remote_lane() {
     use super::lane_cache::LaneCache;
-    let mut cache = LaneCache::new(5, 15);
+    let mut cache = LaneCache::new(5, 15, 30);
     let configured = [
         (String::from("instinct"), String::from("one")),
         (String::from("dot"), String::from("two")),
@@ -209,7 +209,7 @@ fn discovery_returns_completed_local_lane_without_waiting_on_slow_remote_lane() 
 #[test]
 fn cached_lane_never_survives_scope_change_or_accepts_obsolete_refresh() {
     use super::lane_cache::LaneCache;
-    let mut cache = LaneCache::new(5, 15);
+    let mut cache = LaneCache::new(5, 15, 30);
     let first = [(String::from("instinct"), String::from("old"))];
     let changed = [(String::from("instinct"), String::from("new"))];
     let obsolete = cache.prepare(&first, 0).pop().unwrap();
@@ -543,4 +543,66 @@ fn existing_messages_cli_contract_keeps_payload_one_argument_and_filters_replies
             attachment_ids: vec!["image".into()]
         })
     );
+}
+
+#[test]
+fn app_history_only_projects_current_accepted_scope_with_python_snapshot() {
+    use super::app_history::{self, Error};
+    let revision = app_history::instinct_revision(TOKEN.as_bytes(), PEER);
+    assert_eq!(
+        revision,
+        "61ccac65f4eed876649840cd597f774028525e9d6c960f5185137c9f94c858bc"
+    );
+    let ledger = json!({"instinct:keep":{"id":"keep","lane":"instinct","reply_revision":revision,
+          "app_history":true,"state":"pending","text":"☃️ question","timeline":{"accepted":1800000000.125}},
+          "instinct:uncertain":{"id":"uncertain","lane":"instinct","reply_revision":revision,
+          "app_history":true,"state":"uncertain","text":"not accepted","timeline":{"dispatch":1800000000.0}},
+          "instinct:wrong":{"id":"wrong","lane":"instinct","reply_revision":"previous",
+          "app_history":true,"state":"pending","text":"private other scope","timeline":{"accepted":1799999999}}});
+    let map = ledger.as_object().unwrap();
+    let res = app_history::read(
+        map,
+        &json!({"op":"app_history","lane":"instinct","revision":revision}),
+        &revision,
+        TOKEN.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        res["snapshot"],
+        "c1698bab6b75d62226b855b580dc37373e8cf51e25db17b637c6bd3178b3b130"
+    );
+    assert_eq!(res["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(res["entries"][0]["id"], "keep");
+    assert_eq!(
+        app_history::read(
+            map,
+            &json!({"op":"app_history","lane":"instinct","revision":"bad"}),
+            &revision,
+            TOKEN.as_bytes()
+        ),
+        Err(Error(409, "Destination changed"))
+    );
+    assert_eq!(
+        app_history::read(
+            map,
+            &json!({"op":"app_history","lane":"instinct"}),
+            &revision,
+            TOKEN.as_bytes()
+        ),
+        Err(Error(400, "invalid request"))
+    );
+}
+
+#[test]
+fn timed_out_lane_probe_can_be_reissued_without_accepting_late_result() {
+    use super::lane_cache::LaneCache;
+    let lanes = [(String::from("instinct"), String::from("revision"))];
+    let mut cache = LaneCache::new(5, 15, 20);
+    let expired = cache.prepare(&lanes, 0).pop().unwrap();
+    assert!(cache.prepare(&lanes, 19).is_empty());
+    let current = cache.prepare(&lanes, 20).pop().unwrap();
+    assert!(!cache.finish(expired, 21, true));
+    assert_eq!(cache.peek("instinct", "revision", 21), None);
+    assert!(cache.finish(current, 22, false));
+    assert_eq!(cache.peek("instinct", "revision", 22), Some(&false));
 }

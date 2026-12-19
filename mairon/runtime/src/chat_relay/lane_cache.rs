@@ -9,12 +9,13 @@ pub(crate) struct LaneCache<T> {
     serial: u64,
     refresh_after: u64,
     usable_for: u64,
+    probe_timeout: u64,
 }
 
 struct Slot<T> {
     revision: String,
     value: Option<(u64, T)>,
-    in_flight: Option<u64>,
+    in_flight: Option<(u64, u64)>,
 }
 
 #[derive(Debug)]
@@ -25,13 +26,14 @@ pub(crate) struct Refresh {
 }
 
 impl<T> LaneCache<T> {
-    pub(crate) fn new(refresh_after: u64, usable_for: u64) -> Self {
-        assert!(refresh_after > 0 && usable_for >= refresh_after);
+    pub(crate) fn new(refresh_after: u64, usable_for: u64, probe_timeout: u64) -> Self {
+        assert!(refresh_after > 0 && usable_for >= refresh_after && probe_timeout > 0);
         Self {
             cache: HashMap::new(),
             serial: 0,
             refresh_after,
             usable_for,
+            probe_timeout,
         }
     }
 
@@ -54,6 +56,12 @@ impl<T> LaneCache<T> {
                     in_flight: None,
                 };
             }
+            if slot
+                .in_flight
+                .is_some_and(|(_, start)| now.saturating_sub(start) >= self.probe_timeout)
+            {
+                slot.in_flight = None;
+            }
             if slot.in_flight.is_none()
                 && slot
                     .value
@@ -65,7 +73,7 @@ impl<T> LaneCache<T> {
                     .serial
                     .checked_add(1)
                     .expect("lane refresh serial exhausted");
-                slot.in_flight = Some(self.serial);
+                slot.in_flight = Some((self.serial, now));
                 work.push(Refresh {
                     id: id.clone(),
                     revision: revision.clone(),
@@ -89,7 +97,11 @@ impl<T> LaneCache<T> {
         let Some(slot) = self.cache.get_mut(&fetch.id) else {
             return false;
         };
-        if slot.revision != fetch.revision || slot.in_flight != Some(fetch.serial) {
+        if slot.revision != fetch.revision
+            || slot.in_flight.is_none_or(|(serial, start)| {
+                serial != fetch.serial || now.saturating_sub(start) >= self.probe_timeout
+            })
+        {
             return false;
         }
         slot.value = Some((now, value));

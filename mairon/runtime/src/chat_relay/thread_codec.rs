@@ -114,7 +114,7 @@ pub(crate) fn attachment_token(bearer: &[u8], guid: &str, row: i64) -> String {
     sign_hex(bearer, format!("{guid}:{row}").as_bytes())[..32].to_owned()
 }
 
-fn sign_hex(key: &[u8], input: &[u8]) -> String {
+pub(crate) fn sign_hex(key: &[u8], input: &[u8]) -> String {
     let mut digest = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
     digest.update(input);
     digest
@@ -148,4 +148,29 @@ fn py_json_string(text: &str) -> String {
     }
     result.push('"');
     result
+}
+
+pub(crate) fn python_sorted_json(value: &Value) -> String {
+    match value {
+        Value::String(s) => py_json_string(s),
+        Value::Object(map) => {
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort();
+            let contents = keys
+                .into_iter()
+                .map(|key| format!("{}: {}", py_json_string(key), python_sorted_json(&map[key])))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{{contents}}}")
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(python_sorted_json)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => other.to_string(),
+    }
 }

@@ -13,5 +13,4 @@ sha2 = "0.10"
 tiny_http = "0.12"
 rusqlite = { version = "0.37.0", features = ["bundled"] }
 
-[dev-dependencies]
 hmac = "0.12"

@@ -19,7 +19,7 @@ pub(crate) enum Error {
 }
 
 /// A transport bound to one server-chosen registry entry and revision. This
-/// slice only implements non-mutating requests and is not yet a live relay.
+/// paired route uses this client for bounded reads and the guarded plain-send path.
 pub(crate) struct HttpsLane<'a> {
     client: Client,
     id: &'a str,
@@ -58,6 +58,15 @@ impl<'a> HttpsLane<'a> {
         let safe_shape = match body["op"].as_str() {
             Some("ping") => fields.len() == 2,
             Some("status") => fields.len() == 3 && body["id"].as_str().is_some_and(canonical_uuid),
+            Some("send") => {
+                fields.len() == 4
+                    && body["id"].as_str().is_some_and(canonical_uuid)
+                    && body["text"].as_str().is_some_and(|text| {
+                        !text.trim().is_empty()
+                            && text.chars().count() <= 12_000
+                            && !text.contains('\0')
+                    })
+            }
             _ => false,
         };
         if body["lane"] != self.id || !safe_shape {
@@ -87,6 +96,29 @@ impl<'a> HttpsLane<'a> {
             return Err(Error::Unavailable);
         }
         Ok(result)
+    }
+
+    pub(crate) fn same_credential(&self, lane: &Destination, profile: &Profile) -> bool {
+        lane.id() == self.id
+            && lane.https_pair(profile).is_ok_and(|(origin, token)| {
+                format!("{origin}/v1/chat") == self.url.as_str()
+                    && HeaderValue::from_str(&format!("Bearer {token}"))
+                        .is_ok_and(|header| header == self.authorization)
+            })
+    }
+
+    pub(crate) fn send_text(
+        &self,
+        lane: &Destination,
+        profile: &Profile,
+        draft: &super::external_send::Draft<'_>,
+    ) -> Result<Value, Error> {
+        if !self.same_credential(lane, profile) {
+            return Err(Error::Scope);
+        }
+        let result =
+            self.read(&json!({"op":"send","lane":self.id,"id":draft.id(),"text":draft.text()}))?;
+        scoped_status(&result, self.id, draft.id(), draft.text())
     }
 
     /// Only an already-held, exact lane/id/draft may consume a remote receipt.
@@ -190,7 +222,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn requests_cannot_change_lane_origin_or_use_a_mutation() {
+    fn external_requests_can_only_use_the_exact_bound_origin_and_valid_shape() {
         let mut auth = HeaderValue::from_static("Bearer synthetic-fixture-only");
         auth.set_sensitive(true);
         let lane = HttpsLane {
@@ -217,6 +249,23 @@ mod tests {
                 .err(),
             Some(Error::Scope)
         );
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        let draft =
+            json!({"op":"send","lane":"fixture","id":id,"text":"Exact fileless fixture draft"});
+        let send = lane.request(&draft).unwrap();
+        assert_eq!(send.method(), reqwest::Method::POST);
+        assert_eq!(send.url().as_str(), "https://example.invalid:10000/v1/chat");
+        assert!(send.headers()[AUTHORIZATION].is_sensitive());
+        assert_eq!(
+            serde_json::from_slice::<Value>(send.body().unwrap().as_bytes().unwrap()).unwrap(),
+            draft
+        );
+        let mut reroute = draft.clone();
+        reroute["origin"] = json!("https://unconfigured.invalid");
+        assert_eq!(lane.request(&reroute).err(), Some(Error::Scope));
+        reroute.as_object_mut().unwrap().remove("origin");
+        reroute["lane"] = json!("another");
+        assert_eq!(lane.request(&reroute).err(), Some(Error::Scope));
         let ask = lane
             .request(&json!({"op":"ping","lane":"fixture"}))
             .unwrap();

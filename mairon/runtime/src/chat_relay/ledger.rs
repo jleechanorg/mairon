@@ -426,6 +426,63 @@ impl Ledger {
         Ok(true)
     }
 
+    /// Claim one specific, authenticated external draft before invoking the
+    /// adapter. Replays always observe the held row; no endpoint or payload
+    /// from a replay can update the route. The caller holds the owner lock.
+    pub(crate) fn reserve_external_text(
+        &self,
+        lane: &super::destinations::Destination,
+        pairing: &[u8],
+        expected_revision: &str,
+        id: &str,
+        text: &str,
+        dispatch: f64,
+        may_create: bool,
+    ) -> Result<bool, Error> {
+        if !canonical_uuid(id)
+            || text.trim().is_empty()
+            || text.chars().count() > 12_000
+            || text.contains('\0')
+            || lane.id() == "instinct"
+            || lane.revision(pairing) != expected_revision
+            || !dispatch.is_finite()
+            || dispatch < 0.0
+        {
+            return Err(Error::Invalid);
+        }
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut state = self.snapshot()?;
+        let key = format!("{}:{id}", lane.id());
+        if state.contains_key(id) {
+            return Err(Error::Conflict);
+        }
+        if let Some(held) = state.get(&key) {
+            if held["id"] != id
+                || held["lane"] != lane.id()
+                || held["text"] != text
+                || held["reply_revision"] != expected_revision
+                || held["lane_config"] != lane.ledger_config()
+                || held["app_history"] == true
+                || !held["upload"].is_null()
+                || !held["reply_to"].is_null()
+                || !matches!(
+                    held["state"].as_str(),
+                    Some("uncertain" | "pending" | "replied")
+                )
+            {
+                return Err(Error::Conflict);
+            }
+            return Ok(false);
+        }
+        if !may_create {
+            return Err(Error::Conflict);
+        }
+        state.insert(key,json!({"id":id,"lane":lane.id(),"text":text,"reply":null,"state":"uncertain","media":[],
+            "lane_config":lane.ledger_config(),"reply_revision":expected_revision,"upload":null,"reply_to":null,"timeline":{"dispatch":dispatch}}));
+        self.publish(&state)?;
+        Ok(true)
+    }
+
     /// Apply only to the exact record captured before a bounded external read.
     /// A concurrent reconcile or removal wins rather than being overwritten.
     pub(crate) fn replace_held(

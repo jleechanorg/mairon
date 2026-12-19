@@ -29,6 +29,10 @@ fn cli() -> Result<i32, String> {
     if args.len() == 1 && arg(0)? == "chat-relay-service" {
         return chat_relay::serve_login();
     }
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-service-plan" {
+        return Ok(chat_relay::print_login_service_plan());
+    }
     let state = Path::new(arg(1)?);
     match arg(0)? {
         #[cfg(target_os = "macos")]

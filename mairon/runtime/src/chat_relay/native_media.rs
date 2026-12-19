@@ -14,7 +14,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const MAX_MEDIA: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_MEDIA: u64 = 32 * 1024 * 1024;
 const MAX_ROWS_PER_MESSAGE: usize = 128;
 
 #[derive(Debug, Eq, PartialEq)]
@@ -127,7 +127,7 @@ pub(crate) fn read_direct(
     })
 }
 
-fn read_under(home: &Path, root: &Path, candidate: &Path) -> Option<Vec<u8>> {
+pub(crate) fn read_under(home: &Path, root: &Path, candidate: &Path) -> Option<Vec<u8>> {
     let names: Vec<_> = candidate
         .strip_prefix(root)
         .ok()?

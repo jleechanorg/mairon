@@ -55,17 +55,24 @@ pub(crate) fn cached(
     else {
         return Err(Error(503, "chat destination is unavailable"));
     };
-    if !app
-        && (state == "removed"
-            || !turn["media"]
-                .as_array()
-                .is_some_and(|media| media.is_empty()))
-    {
-        return Err(Error(
-            501,
-            "status media or removal behavior not implemented in fixture",
-        ));
-    }
+    let media = if app {
+        &[][..]
+    } else {
+        let media = super::reply_assets::validate_descriptors(&turn["media"])
+            .ok_or(Error(503, "reply media cannot be verified"))?;
+        if state == "removed"
+            || (!media.is_empty()
+                && (state != "replied"
+                    || turn["reply_revision"] != revision
+                    || turn["reply_guid"].is_null()))
+        {
+            return Err(Error(
+                501,
+                "status media or removal behavior not implemented in fixture",
+            ));
+        }
+        media
+    };
     let timeline = &turn["timeline"];
     let accepted = timeline
         .get("accepted")
@@ -85,7 +92,7 @@ pub(crate) fn cached(
         }
         receipt["text"] = json!(text);
         receipt["reply"] = turn["reply"].clone();
-        receipt["media"] = json!([]);
+        receipt["media"] = json!(media);
         if let Some(time) = accepted.or(dispatched) {
             receipt["sent_at"] = time.clone();
         }

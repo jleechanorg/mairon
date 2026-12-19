@@ -391,6 +391,41 @@ impl Routes {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn login_media(
+        &self,
+        body: &Value,
+        login: &super::login::LoginProfile,
+    ) -> Result<native_media::Media, native_media::Error> {
+        if body.get("guid").is_some() {
+            return self.direct_media(body, &login.database, &login.home);
+        }
+        use native_media::Error;
+        if body.as_object().is_none_or(|keys| {
+            keys.keys()
+                .any(|key| !matches!(key.as_str(), "op" | "lane" | "id" | "attachment"))
+        }) || body["op"] != "media"
+            || body.get("lane").is_some_and(|lane| lane != "instinct")
+        {
+            return Err(Error::Invalid);
+        }
+        let (Some(id), Some(attachment)) = (body["id"].as_str(), body["attachment"].as_str())
+        else {
+            return Err(Error::Invalid);
+        };
+        let peer = self.peer.as_deref().ok_or(Error::Unavailable)?;
+        let state = self.ledger.snapshot().map_err(|_| Error::Unavailable)?;
+        super::native_status::read_reply_media(
+            &state,
+            &login.database,
+            &login.home,
+            peer,
+            &self.instinct_revision,
+            id,
+            attachment,
+        )
+    }
+
     /// Explicit fixture background tick. No request handler calls this method.
     pub(crate) fn refresh_instinct_presence(&self, database: &Path, clock: impl Fn() -> u64) {
         self.refresh_instinct_with(clock, || {

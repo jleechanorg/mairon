@@ -341,9 +341,7 @@ async fn respond(
             let result = match &context {
                 Context::Isolated(path) => routes.direct_fixture_media(&request.payload, path),
                 #[cfg(target_os = "macos")]
-                Context::Login(login) => {
-                    routes.direct_media(&request.payload, &login.database, &login.home)
-                }
+                Context::Login(login) => routes.login_media(&request.payload, login),
             };
             (result, media_permit)
         })

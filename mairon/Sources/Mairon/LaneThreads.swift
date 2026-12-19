@@ -229,6 +229,8 @@ struct LaneThreads: View {
     #if os(iOS)
     @State private var transcriptViewport = ConversationViewportPolicy()
     @State private var initialThreadAuthorityVisit: String?
+    @State private var transcriptBottom: ViewportBottom?
+    @State private var transcriptHeight: CGFloat = 0
     #endif
 
     private struct ForegroundSubmission {
@@ -794,6 +796,32 @@ struct LaneThreads: View {
         let canPlace: Bool
     }
 
+    private struct ViewportBottom: Equatable {
+        let visit: String
+        let tailID: String?
+        let frame: CGRect
+    }
+
+    private struct ViewportPlacement: Equatable {
+        let snapshot: ViewportSnapshot
+        let bottom: ViewportBottom?
+        let height: CGFloat
+
+        var hasLayout: Bool {
+            guard let bottom, height.isFinite, height > 0, bottom.frame.height > 0 else { return false }
+            return bottom.visit == snapshot.visit && bottom.tailID == snapshot.tail?.id && bottom.frame.maxY.isFinite
+        }
+
+        var targetVisible: Bool {
+            guard hasLayout, let bottom else { return false }
+            return bottom.frame.minY >= -1 && bottom.frame.maxY <= height + 1
+        }
+    }
+
+    private var viewportPlacement: ViewportPlacement {
+        .init(snapshot: viewportSnapshot, bottom: transcriptBottom, height: transcriptHeight)
+    }
+
     private var viewportVisit: String {
         "\(origin)|\(observedPairingNonce)|\(selectedLaneID)|\(selectedLane?.revision ?? "")"
     }
@@ -1333,7 +1361,12 @@ struct LaneThreads: View {
                         .padding(.horizontal, 16).padding(.vertical, 18)
                     // This target exists even while most conversation rows
                     // are not materialized by the lazy stack.
+                    let snapshot = viewportSnapshot
                     Color.clear.frame(height: 1).id("lane-bottom")
+                        .onGeometryChange(for: ViewportBottom.self) { geometry in
+                            .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
+                                  frame: geometry.frame(in: .named("lane-transcript")))
+                        } action: { transcriptBottom = $0 }
                 }
                 #else
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -1344,15 +1377,23 @@ struct LaneThreads: View {
                 #endif
             }
             #if os(iOS)
-            .onChange(of: viewportSnapshot, initial: true) { _, snapshot in
+            .coordinateSpace(name: "lane-transcript")
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+            .onChange(of: viewportPlacement, initial: true) { _, placement in
+                let snapshot = placement.snapshot
                 guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
-                    authoritative: snapshot.authoritative, active: snapshot.canPlace) else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    guard snapshot.canPlace, viewportSnapshot == snapshot,
-                          transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
-                    proxy.scrollTo("lane-bottom", anchor: .bottom)
-                    transcriptViewport.completeInitialPlacement()
+                    authoritative: snapshot.authoritative, active: snapshot.canPlace,
+                    layoutReady: placement.hasLayout) else { return }
+                if placement.targetVisible {
+                    transcriptViewport.confirmInitialPlacement(ticket, visit: snapshot.visit, targetVisible: true)
+                } else {
+                    Task { @MainActor in
+                        guard viewportPlacement == placement,
+                              transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
+                        proxy.scrollTo("lane-bottom", anchor: .bottom)
+                        // scrollTo has no success signal. The layout observer must
+                        // confirm placement or keep the ticket pending for new geometry.
+                    }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in

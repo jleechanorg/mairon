@@ -8,7 +8,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
         let ticket = try XCTUnwrap(policy.update(visit: "one", tail: .init(id: "old", time: 1)))
         XCTAssertTrue(policy.permitsInitialPlacement(ticket, visit: "one"))
         XCTAssertTrue(policy.canRealignForKeyboard)
-        policy.completeInitialPlacement()
+        policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "new", time: 2)))
         XCTAssertTrue(policy.hasNewContent)
         XCTAssertFalse(policy.canRealignForKeyboard)
@@ -26,7 +26,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
     func testOlderOrRepeatedTailDoesNotAnnounceNewContentAndVisitResets() throws {
         var policy = ConversationViewportPolicy()
         let ticket = try XCTUnwrap(policy.update(visit: "one", tail: .init(id: "last", time: 9)))
-        policy.completeInitialPlacement()
+        policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "last", time: 9)))
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "fallback", time: 2)))
         XCTAssertFalse(policy.hasNewContent)
@@ -44,13 +44,13 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertNil(policy.update(visit: "one", tail: cache, authoritative: false, active: false))
         let visible = try XCTUnwrap(policy.update(visit: "one", tail: cache, authoritative: false))
         XCTAssertTrue(policy.permitsInitialPlacement(visible, visit: "one"))
-        policy.completeInitialPlacement()
+        policy.confirmInitialPlacement(visible, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: live, authoritative: false))
         XCTAssertFalse(policy.hasNewContent, "incomplete catch-up is still initial hydration")
         let settled = try XCTUnwrap(policy.update(visit: "one", tail: live, authoritative: true))
         XCTAssertTrue(policy.permitsInitialPlacement(settled, visit: "one"))
         XCTAssertFalse(policy.permitsInitialPlacement(visible, visit: "one"))
-        policy.completeInitialPlacement()
+        policy.confirmInitialPlacement(settled, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "new", time: 21)))
         XCTAssertTrue(policy.hasNewContent, "a later passive arrival must not reposition")
     }
@@ -66,4 +66,31 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.canRealignForKeyboard)
         XCTAssertTrue(policy.hasNewContent)
     }
+
+    func testInitialPlacementWaitsForLayoutAndRetriesSameTailUntilVisible() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "same", time: 10)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, layoutReady: false))
+        let attempt = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(attempt, visit: "one", targetVisible: false)
+        let retry = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        XCTAssertFalse(policy.permitsInitialPlacement(attempt, visit: "one"))
+        policy.confirmInitialPlacement(retry, visit: "one", targetVisible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail))
+    }
+
+    func testPassiveArrivalCancelsDeferredCatchUpBeforeFocusReturns() throws {
+        var policy = ConversationViewportPolicy()
+        let cache = ConversationViewportPolicy.Tail(id: "cache", time: 10)
+        let catchUp = ConversationViewportPolicy.Tail(id: "catch-up", time: 20)
+        let passive = ConversationViewportPolicy.Tail(id: "passive", time: 30)
+        let ticket = try XCTUnwrap(policy.update(visit: "one", tail: cache, authoritative: false))
+        policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: catchUp, active: false))
+        XCTAssertNil(policy.update(visit: "one", tail: passive, active: false))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: passive))
+        XCTAssertTrue(policy.hasNewContent)
+    }
+
 }

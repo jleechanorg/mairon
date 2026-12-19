@@ -25,7 +25,7 @@ public struct ConversationViewportPolicy: Sendable {
     /// authoritative catch-up may align once more before ordinary arrivals.
     /// A missed/inactive placement stays pending, not falsely completed.
     public mutating func update(
-        visit: String, tail next: Tail?, authoritative: Bool = true, active: Bool = true
+        visit: String, tail next: Tail?, authoritative: Bool = true, active: Bool = true, layoutReady: Bool = true
     ) -> UInt64? {
         if self.visit != visit {
             self.visit = visit
@@ -51,12 +51,15 @@ public struct ConversationViewportPolicy: Sendable {
         } else if (authoritativeReached || readerChoseHistory), let old,
                   old.id != next.id, next.time >= old.time {
             hasNewContent = true
+            // This is a later delivery, not part of the requested initial alignment.
+            // A deferred scroll would take the reader to the new sentinel anyway.
+            initialPending = false
         }
         guard initialPending, !readerChoseHistory else { return nil }
         // Every new observation invalidates scheduled placement for an older
         // viewport snapshot, including an inactive-to-active scene transition.
         generation &+= 1
-        return active ? generation : nil
+        return active && layoutReady ? generation : nil
     }
 
     /// A gesture beats a scheduled initial placement, and never clears a new-content notice.
@@ -74,7 +77,11 @@ public struct ConversationViewportPolicy: Sendable {
         initialPending && self.visit == visit && generation == ticket
     }
 
-    public mutating func completeInitialPlacement() { initialPending = false }
+    /// Only a layout observation can acknowledge that the requested target is visible.
+    public mutating func confirmInitialPlacement(_ ticket: UInt64, visit: String, targetVisible: Bool) {
+        guard targetVisible, permitsInitialPlacement(ticket, visit: visit) else { return }
+        initialPending = false
+    }
 
     public mutating func acknowledgeLatest() {
         hasNewContent = false

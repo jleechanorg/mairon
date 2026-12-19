@@ -51,6 +51,8 @@ review and keep unrelated work moving. If the review requires a named reviewer o
 review does not meet that requirement. Never self-review, reuse a verdict for a different head, or waive a
 required check to get a merge through.
 
+- **Review-round efficiency and convergence.** Across PR review rounds, evaluate whether the rounds are efficient and converging: are findings shrinking and fixes landing, or is the coder drifting off track, reopening settled points, or spinning without converging? When rounds are not converging, stop burning more rounds blindly; intervene by redirecting the coder to the actual blocker, resetting scope to the original goal, or reassigning the lane, and report the drift.
+
 Static subagent self-review is authorized to satisfy the independent review gate on `ai_pet`, `worldai_2d`, and
 Mairon (Jeffrey, 2026-12-18): a cold-prompt independent subagent review from a fresh context that did not write
 the change, covering the full diff and proof at the exact head. This is not the author reviewing its own work.

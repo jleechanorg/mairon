@@ -1,0 +1,468 @@
+use super::{
+    history::{decode_typed_stream, HistoryError},
+    messages,
+    native_projection::{placeholder, project, RowView},
+    thread_assets::{self, TAPBACK},
+    thread_codec::{self, Cursor, ThreadQuery},
+};
+use rusqlite::{params, Connection, Row};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeSet, HashSet},
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const PAGE_MAX: usize = 1536 * 1024;
+const PHYSICAL_MAX: usize = 800;
+const CHANGED_MAX: usize = 2048;
+const ROW: &str = "SELECT m.ROWID,m.guid,m.date,m.is_from_me,
+ CASE WHEN length(CAST(m.text AS BLOB))<=131072 THEN m.text END,
+ CASE WHEN length(m.attributedBody)<=1048576 THEN m.attributedBody END,
+ m.thread_originator_guid,COALESCE(m.cache_has_attachments,0),m.date_edited,m.date_retracted,h.id,
+ COALESCE(m.associated_message_type,0),m.associated_message_guid,
+ COALESCE(length(CAST(m.text AS BLOB)),0),COALESCE(length(m.attributedBody),0)
+ FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
+ LEFT JOIN handle h ON h.ROWID=m.handle_id WHERE j.chat_id=?1";
+
+struct Item {
+    row: i64,
+    guid: String,
+    ts: i64,
+    from_me: bool,
+    text: Option<String>,
+    parent: Option<String>,
+    has_attachments: bool,
+    edited: bool,
+    retracted: bool,
+    undecodable: bool,
+}
+
+impl Item {
+    fn view(&self) -> RowView {
+        RowView {
+            guid: self.guid.clone(),
+            timestamp: self.ts,
+            from_me: self.from_me,
+            text: self.text.clone(),
+            edited: self.edited,
+            retracted: self.retracted,
+            quote: None,
+            reactions: vec![],
+            attachments: vec![],
+        }
+    }
+}
+
+pub(crate) fn probe(path: &Path, peer: &str) -> Result<Cursor, HistoryError> {
+    let mut db = open(path)?;
+    let txn = db.transaction()?;
+    let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| HistoryError::Unavailable)?;
+    let (digest, _) = edit_state(&txn, chat)?;
+    Ok(Cursor {
+        row_id: top(&txn, chat)?,
+        digest,
+    })
+}
+
+/// One bounded native snapshot. All normal rows, quote origins, reaction
+/// events and media descriptors originate from the same paired chat and
+/// SQLite transaction. It never changes the Messages database or ledger.
+pub(crate) fn page(
+    path: &Path,
+    peer: &str,
+    bearer: &[u8],
+    revision: &str,
+    ledger: &Map<String, Value>,
+    q: &ThreadQuery,
+) -> Result<Value, HistoryError> {
+    let mut db = open(path)?;
+    let txn = db.transaction()?;
+    let (chat, chat_guid) =
+        messages::resolve_chat(&txn, peer).map_err(|_| HistoryError::Unavailable)?;
+    let top = top(&txn, chat)?;
+    let (digest, edits) = edit_state(&txn, chat)?;
+    let reset = q.after.as_ref().is_some_and(|cursor| cursor.row_id > top);
+    let after = q.after.as_ref().filter(|_| !reset);
+    let before = q.before.as_ref();
+    let mut touched = BTreeSet::new();
+    let mut kept = Vec::new();
+    let mut seen = HashSet::new();
+    let mut processed = after.map_or(top, |cursor| cursor.row_id);
+    let mut stale = false;
+    let mut text_size = 0usize;
+    if let Some(after) = after {
+        let sql = format!("{ROW} AND m.ROWID>?2 ORDER BY m.ROWID LIMIT ?3");
+        let mut stmt = txn.prepare(&sql)?;
+        let mut rows = stmt.query(params![chat, after.row_id, PHYSICAL_MAX as i64])?;
+        while let Some(row) = rows.next()? {
+            let rid: i64 = row.get(0)?;
+            if is_reaction(row)? {
+                if paired_direction(row, peer)? {
+                    let target: Option<String> = row.get(12)?;
+                    if let Some(target) = target.as_deref().and_then(thread_assets::reaction_target)
+                    {
+                        touched.insert(target.to_owned());
+                    }
+                }
+                processed = rid;
+                continue;
+            }
+            if kept.len() == q.limit {
+                break;
+            }
+            let item = parse(row, peer)?;
+            if item.undecodable {
+                stale = true;
+                break;
+            }
+            text_size += item.text.as_ref().map_or(0, String::len);
+            if text_size > PAGE_MAX && !kept.is_empty() {
+                break;
+            }
+            if !seen.insert(item.guid.clone()) {
+                return Err(HistoryError::Unavailable);
+            }
+            processed = rid;
+            kept.push(item);
+        }
+        if after.digest != digest {
+            touched.extend(edits);
+        }
+    } else {
+        let sql =
+            format!("{ROW} AND m.ROWID<?2 AND NOT ({TAPBACK}) ORDER BY m.ROWID DESC LIMIT ?3");
+        let mut stmt = txn.prepare(&sql)?;
+        let mut rows = stmt.query(params![
+            chat,
+            before.map_or(i64::MAX, |cursor| cursor.row_id),
+            q.limit as i64
+        ])?;
+        while let Some(row) = rows.next()? {
+            let item = parse(row, peer)?;
+            if item.undecodable {
+                return Err(HistoryError::Unavailable);
+            }
+            text_size += item.text.as_ref().map_or(0, String::len);
+            if text_size > PAGE_MAX && !kept.is_empty() {
+                break;
+            }
+            if !seen.insert(item.guid.clone()) {
+                return Err(HistoryError::Unavailable);
+            }
+            kept.push(item);
+        }
+    }
+    let earliest = kept.iter().map(|item| item.row).min();
+    for guid in touched {
+        if seen.contains(&guid) {
+            continue;
+        }
+        if kept.len() >= q.limit.saturating_add(CHANGED_MAX) {
+            return Err(HistoryError::Unavailable);
+        }
+        if let Some(item) = find(&txn, chat, peer, &guid)? {
+            if item.undecodable {
+                return Err(HistoryError::Unavailable);
+            }
+            seen.insert(guid);
+            kept.push(item);
+        }
+    }
+    let legacy: Map<_, _> = ledger
+        .iter()
+        .filter(|(_, turn)| turn["app_history"] != true)
+        .map(|(key, turn)| (key.clone(), turn.clone()))
+        .collect();
+    let targets = kept.iter().map(|item| item.guid.clone()).collect();
+    let mut reactions = thread_assets::reactions(&txn, chat, peer, &targets)?;
+    let mut items = Vec::new();
+    for item in kept {
+        if is_saved_app_row(&item, ledger, revision) {
+            continue;
+        }
+        let mut view = item.view();
+        if item.has_attachments && !item.retracted {
+            view.attachments =
+                thread_assets::attachment_descriptors(&txn, item.row, &item.guid, peer, bearer)?;
+        }
+        view.reactions = reactions.remove(&item.guid).unwrap_or_default();
+        if let Some(guid) = item.parent.as_deref().filter(|guid| *guid != item.guid) {
+            if let Some(parent) = find(&txn, chat, peer, guid)? {
+                if !is_saved_app_row(&parent, ledger, revision) && !parent.undecodable {
+                    let excerpt = project(parent.view(), &legacy, revision)["text"]
+                        .as_str()
+                        .map(|text| text.chars().take(140).collect::<String>());
+                    view.quote = Some(json!({"guid":guid,"excerpt":excerpt}));
+                }
+            }
+        }
+        items.push(project(view, &legacy, revision));
+    }
+    if before.is_none() {
+        for key in legacy.keys() {
+            if let Some(item) = key
+                .strip_prefix("instinct:")
+                .and_then(|id| placeholder(id, &legacy, revision))
+            {
+                items.push(item);
+            }
+        }
+    }
+    items.sort_by(|a, b| {
+        (a["ts"].as_i64(), a["guid"].as_str()).cmp(&(b["ts"].as_i64(), b["guid"].as_str()))
+    });
+    let has_earlier=match earliest.filter(|_|after.is_none()) {
+        Some(earliest)=>txn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
+            WHERE j.chat_id=?1 AND m.ROWID<?2 AND NOT ({TAPBACK}))"),params![chat,earliest],|row|row.get::<_,bool>(0))?,
+        None=>false,
+    };
+    let cursor = |row_id| {
+        Cursor {
+            row_id,
+            digest: digest.clone(),
+        }
+        .wire()
+    };
+    let reply = json!({"items":items,"next_after":before.is_none().then(||cursor(processed)),
+        "prev_before":earliest.filter(|_|has_earlier).map(cursor),"has_earlier":has_earlier,
+        "has_more":after.is_some()&&!stale&&processed<top,"stale":stale,"reset":reset,
+        "epoch":thread_codec::epoch(bearer,chat,&chat_guid),"server_time":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64});
+    if serde_json::to_vec(&reply)
+        .map_err(|_| HistoryError::Unavailable)?
+        .len()
+        > PAGE_MAX
+    {
+        return Err(HistoryError::Unavailable);
+    }
+    Ok(reply)
+}
+
+fn is_saved_app_row(row: &Item, ledger: &Map<String, Value>, rev: &str) -> bool {
+    ledger.values().any(|turn| {
+        turn["app_history"] == true
+            && turn["lane"] == "instinct"
+            && turn["reply_revision"] == rev
+            && (if row.from_me {
+                turn["message_guid"] == row.guid
+            } else {
+                turn["reply_guid"] == row.guid
+            })
+    })
+}
+
+fn open(path: &Path) -> Result<Connection, HistoryError> {
+    let db = messages::open_readonly(path).map_err(|_| HistoryError::Unavailable)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    db.progress_handler(1024, Some(move || Instant::now() >= deadline));
+    Ok(db)
+}
+
+fn top(db: &Connection, chat: i64) -> Result<i64, HistoryError> {
+    Ok(db.query_row(
+        "SELECT COALESCE(MAX(message_id),0) FROM chat_message_join WHERE chat_id=?1",
+        [chat],
+        |row| row.get(0),
+    )?)
+}
+
+fn edit_state(db: &Connection, chat: i64) -> Result<(String, BTreeSet<String>), HistoryError> {
+    let mut stmt=db.prepare("SELECT m.guid,m.date_edited,m.date_retracted FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
+        WHERE j.chat_id=?1 AND (m.date_edited>0 OR m.date_retracted>0) LIMIT 2049")?;
+    let mut rows = stmt.query([chat])?;
+    let mut material = Vec::new();
+    let mut ids = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        if material.len() >= CHANGED_MAX {
+            return Err(HistoryError::Unavailable);
+        }
+        let guid: String = row.get(0)?;
+        if !thread_assets::valid_id(&guid) {
+            return Err(HistoryError::Unavailable);
+        }
+        ids.insert(guid.clone());
+        let edited: Option<i64> = row.get(1)?;
+        let recalled: Option<i64> = row.get(2)?;
+        let python =
+            |value: Option<i64>| value.map_or_else(|| "None".to_owned(), |stamp| stamp.to_string());
+        material.push(format!("{guid}:{}:{}", python(edited), python(recalled)));
+    }
+    material.sort_unstable();
+    let digest = Sha256::digest(material.join("\n").as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((digest, ids))
+}
+
+fn find(db: &Connection, chat: i64, peer: &str, guid: &str) -> Result<Option<Item>, HistoryError> {
+    if !thread_assets::valid_id(guid) {
+        return Ok(None);
+    }
+    let sql = format!("{ROW} AND m.guid=?2 AND NOT ({TAPBACK}) LIMIT 2");
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(params![chat, guid])?;
+    let first = rows.next()?.map(|row| parse(row, peer)).transpose()?;
+    if rows.next()?.is_some() {
+        return Err(HistoryError::Unavailable);
+    }
+    Ok(first)
+}
+
+fn is_reaction(row: &Row<'_>) -> Result<bool, HistoryError> {
+    Ok((2000..=3999).contains(&row.get::<_, i64>(11)?))
+}
+fn paired_direction(row: &Row<'_>, peer: &str) -> Result<bool, HistoryError> {
+    Ok(row.get::<_, bool>(3)? || row.get::<_, Option<String>>(10)?.as_deref() == Some(peer))
+}
+fn parse(row: &Row<'_>, peer: &str) -> Result<Item, HistoryError> {
+    if !paired_direction(row, peer)? {
+        return Err(HistoryError::Unavailable);
+    }
+    let guid: String = row.get(1)?;
+    if !thread_assets::valid_id(&guid) {
+        return Err(HistoryError::Unavailable);
+    }
+    let plain: Option<String> = row.get(4)?;
+    let blob: Option<Vec<u8>> = row.get(5)?;
+    let blob_len: i64 = row.get(14)?;
+    let plain_len: i64 = row.get(13)?;
+    let retracted = row.get::<_, Option<i64>>(9)?.is_some_and(|stamp| stamp > 0);
+    let attachments: bool = row.get(7)?;
+    let text = plain
+        .as_deref()
+        .filter(|text| !text.is_empty())
+        .or_else(|| blob.as_deref().and_then(decode_typed_stream));
+    let undecodable =
+        !retracted && !attachments && text.is_none() && (blob_len > 0 || plain_len > 0);
+    Ok(Item {
+        row: row.get(0)?,
+        guid,
+        ts: thread_assets::apple_ms(row.get::<_, Option<i64>>(2)?.unwrap_or_default()),
+        from_me: row.get(3)?,
+        text: text.map(|value| value.replace('\u{fffc}', "")),
+        parent: row
+            .get::<_, Option<String>>(6)?
+            .filter(|id| thread_assets::valid_id(id)),
+        has_attachments: attachments,
+        edited: row.get::<_, Option<i64>>(8)?.is_some_and(|stamp| stamp > 0),
+        retracted,
+        undecodable,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::DirBuilderExt, path::PathBuf};
+    const PEER: &str = "+12025550103";
+    const BEARER: &[u8] = b"synthetic-thread-replay";
+    const REV: &str = "scope-revision";
+    const TURN: &str = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let home = crate::chat_relay::tests::fixture_temp_root().join(format!(
+                "mairon-native-history-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&home).unwrap();
+            let db = Connection::open(home.join("native.sqlite")).unwrap();
+            db.execute_batch("CREATE TABLE chat(chat_identifier,service_name,style,guid);
+                CREATE TABLE handle(id);
+                CREATE TABLE message(guid,date,is_from_me,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,date_retracted,handle_id,associated_message_type,associated_message_guid,associated_message_emoji);
+                CREATE TABLE chat_message_join(chat_id,message_id);
+                CREATE TABLE attachment(transfer_name,filename,mime_type,total_bytes);
+                CREATE TABLE message_attachment_join(message_id,attachment_id);
+                INSERT INTO chat VALUES ('+12025550103','iMessage',45,'fixture-chat'),('+12025550104','iMessage',45,'stranger-chat');
+                INSERT INTO handle VALUES ('+12025550103'),('+12025550104');
+                INSERT INTO message VALUES ('earlier',1,0,'Earlier external message',NULL,NULL,1,0,0,1,0,NULL,NULL);
+                INSERT INTO chat_message_join VALUES (1,1);
+                INSERT INTO attachment VALUES ('/private/example/photo-12025550103.png','/private/path-not-returned','image/png',24);
+                INSERT INTO message_attachment_join VALUES (1,1);").unwrap();
+            Self(home)
+        }
+        fn path(&self) -> PathBuf {
+            self.0.join("native.sqlite")
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn scoped_native_projection_applies_attachment_quote_retention_and_reaction_delta() {
+        let fixture = Fixture::new();
+        let db = Connection::open(fixture.path()).unwrap();
+        let empty = Map::new();
+        let q = ThreadQuery::parse(&json!({"op":"thread","lane":"instinct","limit":10})).unwrap();
+        let before = page(&fixture.path(), PEER, BEARER, REV, &empty, &q).unwrap();
+        let first = &before["items"][0];
+        assert_eq!(first["attachments"][0]["name"], "photo-contact.png");
+        assert_eq!(
+            first["attachments"][0]["id"],
+            thread_codec::attachment_token(BEARER, "earlier", 1)
+        );
+        assert!(!first.to_string().contains("/private"));
+        let after = before["next_after"].clone();
+        let raw = format!("MAIRON {TURN}\\nPrivate route line\\n\\nHeld message");
+        // Test strings are plain values, not runtime instructions.
+        let raw = raw.replace("\\n", "\n");
+        db.execute(
+            "INSERT INTO message VALUES ('sent',3,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL)",
+            [raw],
+        )
+        .unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        let wrapped = format!("MAIRON {TURN} | The real reply\nTrack: abc-01");
+        db.execute(
+            "INSERT INTO message VALUES ('answer',4,0,?1,NULL,'sent',0,0,0,1,0,NULL,NULL)",
+            [wrapped],
+        )
+        .unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,3)", [])
+            .unwrap();
+        db.execute_batch("INSERT INTO message VALUES ('thumb',5,0,NULL,NULL,NULL,0,0,0,1,2001,'p:0/earlier',NULL);
+            INSERT INTO chat_message_join VALUES (1,4);
+            INSERT INTO message VALUES ('stranger-thumb',6,0,NULL,NULL,NULL,0,0,0,2,2000,'p:0/earlier',NULL);
+            INSERT INTO chat_message_join VALUES (2,5);").unwrap();
+        let fixture_ledger = json!({(format!("instinct:{TURN}")):{"id":TURN,"lane":"instinct","text":"Held message","state":"replied","reply_revision":REV,"lane_config":{"kind":"imessage","endpoint":null},"message_guid":"sent","reply_guid":"answer"}});
+        let ledger = fixture_ledger.as_object().unwrap();
+        let q = ThreadQuery::parse(&json!({"op":"thread","after":after,"limit":10})).unwrap();
+        let page1 = page(&fixture.path(), PEER, BEARER, REV, ledger, &q).unwrap();
+        let rows = page1["items"].as_array().unwrap();
+        let find = |guid| rows.iter().find(|row| row["guid"] == guid).unwrap();
+        assert_eq!(find("earlier")["reactions"][0]["type"], "like");
+        assert_eq!(find("earlier")["reactions"].as_array().unwrap().len(), 1);
+        assert_eq!(find("sent")["text"], "Held message");
+        assert_eq!(find("answer")["text"], "The real reply");
+        assert_eq!(find("answer")["reply_to"]["excerpt"], "Held message");
+        assert!(!page1.to_string().contains("Private route line"));
+        db.execute_batch("UPDATE message SET date_retracted=7 WHERE ROWID=1;
+            INSERT INTO message VALUES ('unthumb',7,0,NULL,NULL,NULL,0,0,0,1,3001,'p:0/earlier',NULL);
+            INSERT INTO chat_message_join VALUES (1,6);").unwrap();
+        let q2 = ThreadQuery::parse(&json!({"op":"thread","after":page1["next_after"],"limit":10}))
+            .unwrap();
+        let page2 = page(&fixture.path(), PEER, BEARER, REV, ledger, &q2).unwrap();
+        let recalled = &page2["items"][0];
+        assert_eq!(recalled["guid"], "earlier");
+        assert_eq!(recalled["retracted"], true);
+        assert!(recalled["text"].is_null());
+        assert_eq!(recalled["attachments"], json!([]));
+        assert_eq!(recalled["reactions"], json!([]));
+        assert_ne!(
+            q2.after.unwrap().digest,
+            probe(&fixture.path(), PEER).unwrap().digest
+        );
+    }
+}

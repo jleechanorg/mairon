@@ -35,6 +35,8 @@ pub(crate) struct Routes {
     ledger: Ledger,
     instinct_presence: Mutex<LaneCache<messages::Readiness>>,
     instinct_revision: String,
+    #[cfg(target_os = "macos")]
+    native_send_lock: Mutex<()>,
     // A listening service owns this guard until it has drained all requests.
     _owner: Owner,
 }
@@ -139,12 +141,109 @@ impl Routes {
             ledger: Ledger::new(state),
             instinct_presence: Mutex::new(LaneCache::new(5, 15, 30)),
             instinct_revision,
+            #[cfg(target_os = "macos")]
+            native_send_lock: Mutex::new(()),
             _owner: owner,
         })
     }
 
     pub(crate) fn bearer(&self) -> &str {
         &self.bearer
+    }
+
+    /// The native plain route remains disconnected from every listener until
+    /// the deployment gate is complete. Each request here is already bound by
+    /// wire authorization; this layer owns the held-ID and matching-app scope.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn respond_native_plain(
+        &self,
+        action: wire::Request,
+        login: &super::login::LoginProfile,
+    ) -> (u16, Value) {
+        let unavailable = || (503, json!({"error":"chat destination is unavailable"}));
+        let reject = |code, message| (code, json!({"error":message}));
+        let Some(peer) = self.peer.as_deref() else {
+            return unavailable();
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(f64::NAN, |duration| duration.as_secs_f64());
+        let body = action.payload;
+        if action.operation == Operation::Status {
+            return match super::native_status::refresh_plain(
+                &self.ledger,
+                &body,
+                &self.instinct_revision,
+                &login.database,
+                peer,
+                now,
+            ) {
+                Ok(receipt) => (200, receipt),
+                Err(status::Error(code, message)) => reject(code, message),
+            };
+        }
+        if !matches!(action.operation, Operation::Send | Operation::AppSend) {
+            return reject(501, "operation not implemented");
+        }
+        let from_app = action.operation == Operation::AppSend;
+        let (id, draft) =
+            match super::native_send::plain_shape(&body, from_app, &self.instinct_revision) {
+                Ok(turn) => turn,
+                Err(status::Error(code, message)) => return reject(code, message),
+            };
+        // Do not block unrelated status reads or claim any held ID was unsent
+        // while another request might have its adapter in flight.
+        let Ok(_send_in_progress) = self.native_send_lock.try_lock() else {
+            return reject(503, "another send is being checked");
+        };
+        let Ok(saved) = self.ledger.snapshot() else {
+            return unavailable();
+        };
+        if saved.contains_key(id) {
+            return reject(409, "legacy message ID requires verification");
+        }
+        let status_query =
+            json!({"op":"status","lane":"instinct","id":id,"revision":self.instinct_revision});
+        if let Some(prior) = saved.get(&format!("instinct:{id}")) {
+            if prior["text"] != draft
+                || (prior["app_history"] == true) != from_app
+                || !prior["reply_to"].is_null()
+                || !prior["upload"].is_null()
+                || prior["reply_revision"] != self.instinct_revision
+            {
+                return reject(409, "message ID is already bound to another turn");
+            }
+            return match status::cached(&saved, &status_query, &self.instinct_revision) {
+                Ok(receipt) => (200, receipt),
+                Err(status::Error(code, message)) => reject(code, message),
+            };
+        }
+        let Some(prepared) = super::native_send::Prepared::for_installed_plain_turn(
+            self._owner.profile(),
+            &login.database,
+            peer,
+            &self.instinct_revision,
+            id,
+            draft,
+            from_app,
+        )
+        .ok() else {
+            return (
+                503,
+                json!({"error":"Messages send preflight unavailable","id":id,"lane":"instinct","not_sent":true}),
+            );
+        };
+        if prepared.commit(&self.ledger).is_err() {
+            return unavailable();
+        }
+        self.ledger
+            .snapshot()
+            .map_err(|_| status::Error(503, "delivery status unavailable"))
+            .and_then(|state| status::cached(&state, &status_query, &self.instinct_revision))
+            .map_or_else(
+                |status::Error(code, message)| reject(code, message),
+                |receipt| (200, receipt),
+            )
     }
 
     pub(crate) fn direct_fixture_media(

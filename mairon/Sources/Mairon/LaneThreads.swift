@@ -1378,75 +1378,77 @@ struct LaneThreads: View {
 
     private var transcript: some View {
         ScrollViewReader { proxy in
-            #if os(iOS)
-            initialTranscriptAnchor(ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
-                        .padding(.horizontal, 16).padding(.vertical, 18)
-                    // This target exists even while most conversation rows
-                    // are not materialized by the lazy stack.
-                    let snapshot = viewportSnapshot
-                    Color.clear.frame(height: 1).id("lane-bottom")
-                        .onGeometryChange(for: ViewportBottom.self) { geometry in
-                            .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
-                                  frame: geometry.frame(in: .named("lane-transcript")))
-                        } action: { transcriptBottom = $0 }
-                }
-            })
-            .coordinateSpace(name: "lane-transcript")
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
-            .onChange(of: viewportPlacement, initial: true) { _, placement in
-                let snapshot = placement.snapshot
-                guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
-                    authoritative: snapshot.authoritative, active: snapshot.canPlace,
-                    layoutReady: placement.hasLayout) else { return }
-                if placement.targetVisible {
-                    transcriptViewport.confirmInitialPlacement(ticket, visit: snapshot.visit, targetVisible: true)
-                } else {
-                    Task { @MainActor in
-                        guard viewportPlacement == placement,
-                              transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
-                        proxy.scrollTo("lane-bottom", anchor: .bottom)
-                        // scrollTo has no success signal. The layout observer must
-                        // confirm placement or keep the ticket pending for new geometry.
+            Group {
+                #if os(iOS)
+                initialTranscriptAnchor(ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
+                            .padding(.horizontal, 16).padding(.vertical, 18)
+                        // This target exists even while most conversation rows
+                        // are not materialized by the lazy stack.
+                        let snapshot = viewportSnapshot
+                        Color.clear.frame(height: 1).id("lane-bottom")
+                            .onGeometryChange(for: ViewportBottom.self) { geometry in
+                                .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
+                                      frame: geometry.frame(in: .named("lane-transcript")))
+                            } action: { transcriptBottom = $0 }
                     }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
-                // Focusing the composer can keep the tail in view only for a reader who has not moved away.
-                guard composerFocused, scenePhase == .active, transcriptViewport.canRealignForKeyboard else { return }
-                proxy.scrollTo("lane-bottom", anchor: .bottom)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if transcriptViewport.hasNewContent {
-                    Button {
-                        transcriptViewport.acknowledgeLatest()
-                        withAnimation(.easeOut(duration: 0.2)) {
+                })
+                .coordinateSpace(name: "lane-transcript")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
+                .onChange(of: viewportPlacement, initial: true) { _, placement in
+                    let snapshot = placement.snapshot
+                    guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
+                        authoritative: snapshot.authoritative, active: snapshot.canPlace,
+                        layoutReady: placement.hasLayout) else { return }
+                    if placement.targetVisible {
+                        transcriptViewport.confirmInitialPlacement(ticket, visit: snapshot.visit, targetVisible: true)
+                    } else {
+                        Task { @MainActor in
+                            guard viewportPlacement == placement,
+                                  transcriptViewport.permitsInitialPlacement(ticket, visit: snapshot.visit) else { return }
                             proxy.scrollTo("lane-bottom", anchor: .bottom)
+                            // scrollTo has no success signal. The layout observer must
+                            // confirm placement or keep the ticket pending for new geometry.
                         }
-                    } label: {
-                        Label("New content", systemImage: "arrow.down")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background(.regularMaterial, in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .padding(12)
-                    .accessibilityIdentifier("lane-new-content")
-                    .accessibilityHint("Go to the latest messages")
                 }
-            }
-            #else
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    transcriptRows(proxy)
-                    Color.clear.frame(height: 1).id("lane-bottom")
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    // Focusing the composer can keep the tail in view only for a reader who has not moved away.
+                    guard composerFocused, scenePhase == .active, transcriptViewport.canRealignForKeyboard else { return }
+                    proxy.scrollTo("lane-bottom", anchor: .bottom)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 18)
+                .overlay(alignment: .bottomTrailing) {
+                    if transcriptViewport.hasNewContent {
+                        Button {
+                            transcriptViewport.acknowledgeLatest()
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("lane-bottom", anchor: .bottom)
+                            }
+                        } label: {
+                            Label("New content", systemImage: "arrow.down")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .background(.regularMaterial, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(12)
+                        .accessibilityIdentifier("lane-new-content")
+                        .accessibilityHint("Go to the latest messages")
+                    }
+                }
+                #else
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        transcriptRows(proxy)
+                        Color.clear.frame(height: 1).id("lane-bottom")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 18)
+                }
+                .defaultScrollAnchor(ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) ? .bottom : nil)
+                #endif
             }
-            .defaultScrollAnchor(ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) ? .bottom : nil)
-            #endif
             .scrollDismissesKeyboard(.interactively)
             .scrollBounceBehavior(.always)
             .simultaneousGesture(DragGesture(minimumDistance: 12)

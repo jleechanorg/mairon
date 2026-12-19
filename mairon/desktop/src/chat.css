@@ -200,6 +200,8 @@
   background: #ecefeb;
   border-radius: 11px;
   flex: 0 0 220px;
+  justify-content: center;
+  padding: 12px;
 }
 
 .chat-thread {

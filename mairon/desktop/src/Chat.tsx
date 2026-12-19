@@ -368,6 +368,7 @@ export default function Chat({ icon }: { icon: string }) {
   const [mediaErrors, setMediaErrors] = useState<Record<string, boolean>>({});
   const [loadingLanes, setLoadingLanes] = useState(true);
   const [laneError, setLaneError] = useState("");
+  const [retryingLanes, setRetryingLanes] = useState(false);
   const [sendError, setSendError] = useState("");
   const [composerSaveFailed, setComposerSaveFailed] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState("");
@@ -546,7 +547,7 @@ export default function Chat({ icon }: { icon: string }) {
     : null;
   const canCompose = Boolean(messageText || hasUpload);
   const canSend =
-    canCompose && !uploadLimitError && !replyLimitError && Boolean(lane);
+    canCompose && !uploadLimitError && !replyLimitError && relayReachable && Boolean(lane);
   const queuedFiles = useRef(new Map<string, File[]>());
   const dispatching = useRef(new Set<string>());
   const pollState = useRef(new Map<string, number>());
@@ -749,11 +750,15 @@ export default function Chat({ icon }: { icon: string }) {
     const flight = laneFlight.current;
     const request = flight.begin();
     if (request === null) return;
+    setRetryingLanes(true);
     const deadline = window.setTimeout(() => request.abort(), LANE_DISCOVERY_DEADLINE_MS);
     try {
       const result = await chat<{ lanes: Lane[] }>({ op: "lanes" }, request.signal);
       if (!flight.owns(request)) return;
-      if (!Array.isArray(result.lanes)) throw new Error("Invalid destinations");
+      if (!Array.isArray(result?.lanes) || result.lanes.some((item) =>
+        !item || typeof item.id !== "string" || !item.id ||
+        typeof item.name !== "string" || typeof item.kind !== "string" ||
+        typeof item.online !== "boolean")) throw new Error("Invalid destinations");
       setLanes(result.lanes);
       setRelayReachable(true);
       setLaneError("");
@@ -765,7 +770,10 @@ export default function Chat({ icon }: { icon: string }) {
         : "Couldn’t check destinations. Your draft stays on this computer.");
     } finally {
       window.clearTimeout(deadline);
-      if (flight.owns(request)) setLoadingLanes(false);
+      if (flight.owns(request)) {
+        setLoadingLanes(false);
+        setRetryingLanes(false);
+      }
       flight.finish(request);
     }
   }, []);
@@ -1103,7 +1111,7 @@ export default function Chat({ icon }: { icon: string }) {
     }
   };
   const send = async () => {
-    if (!lane || !canCompose) return;
+    if (!lane || !canCompose || !relayReachable) return;
     if (!lane.attachments && hasUpload) {
       setAttachmentNotice("Attachments are unavailable for this destination.");
       return;
@@ -1398,7 +1406,7 @@ export default function Chat({ icon }: { icon: string }) {
               ? "Ready when you are"
               : "Queued for " + (lane?.name || turn.lane)}
           </span>
-          {lane?.online && (
+          {relayReachable && lane?.online && (
             <button onClick={() => void dispatch(turn)}>
               Send now
             </button>
@@ -1453,7 +1461,9 @@ export default function Chat({ icon }: { icon: string }) {
       </View>
       <View className="chat-lanes" accessibilityLabel="Conversations">
         {loadingLanes && !lanes.length && (
-          <View className="chat-lane-skeleton" />
+          <View className="chat-lane-skeleton" role="status">
+            <Text className="chat-muted">Checking destinations…</Text>
+          </View>
         )}
         {lanes.map((item) => (
           <Pressable
@@ -1490,13 +1500,13 @@ export default function Chat({ icon }: { icon: string }) {
             <View
               className={
                 "chat-presence " +
-                (item.online
+                (relayReachable && item.online
                   ? "chat-presence--online"
                   : "chat-presence--offline")
               }
             >
               <span />
-              <Text>{item.online ? "Available" : "Offline"}</Text>
+              <Text>{!relayReachable ? "Unverified" : item.online ? "Available" : "Offline"}</Text>
             </View>
           </Pressable>
         ))}
@@ -1510,17 +1520,18 @@ export default function Chat({ icon }: { icon: string }) {
         )}
       </View>
       {laneError && (
-          <View className="chat-banner chat-banner--error" role="alert">
-            <ShieldAlert size={16} />
-            <Text>{laneError}</Text>
-            <Pressable
-              className="chat-banner__action"
-              onPress={() => void refreshLanes()}
-            >
-              <Text>Retry</Text>
-            </Pressable>
-          </View>
-        )}
+        <View className="chat-banner chat-banner--error" role="alert">
+          <ShieldAlert size={16} />
+          <Text>{laneError}</Text>
+          <Pressable
+            className="chat-banner__action"
+            onPress={() => void refreshLanes()}
+            disabled={retryingLanes}
+          >
+            <Text>{retryingLanes ? "Checking…" : "Retry"}</Text>
+          </Pressable>
+        </View>
+      )}
       {selectedLane === "instinct" && savedLane && <div className="app-history__switch" aria-label="Conversation view">
         <button type="button" aria-pressed={!savedSelected} onClick={() => setSavedSelected(false)}>Messages</button>
         <button type="button" aria-pressed={savedSelected} onClick={() => setSavedSelected(true)}>Mairon</button>
@@ -1573,7 +1584,9 @@ export default function Chat({ icon }: { icon: string }) {
                 <View className="chat-welcome__offline">
                   <Clock3 size={14} />
                   <Text>
-                    Drafts stay here while this destination is offline.
+                    {!relayReachable
+                      ? "Drafts stay here until the destination is verified."
+                      : "Drafts stay here while this destination is offline."}
                   </Text>
                 </View>
               )}
@@ -1743,7 +1756,7 @@ export default function Chat({ icon }: { icon: string }) {
         <View
           className={
             "chat-composer__bar " +
-            (!lane?.online ? "chat-composer__bar--offline" : "")
+            (!relayReachable || !lane?.online ? "chat-composer__bar--offline" : "")
           }
         >
           <Pressable
@@ -1775,7 +1788,7 @@ export default function Chat({ icon }: { icon: string }) {
             onChangeText={setDraft}
             onSubmitEditing={() => void send()}
             placeholder={
-              lane?.online
+              !relayReachable ? "Write an unsent draft…" : lane?.online
                 ? "Message " + lane.name + "…"
                 : "Draft for " + (lane?.name ?? "this lane") + " while offline…"
             }
@@ -1806,12 +1819,12 @@ export default function Chat({ icon }: { icon: string }) {
         </View>
         <View className="chat-composer__bottom">
           <Text className="chat-composer__hint">
-            {lane?.online
+            {!relayReachable ? "Draft only · destination not verified" : lane?.online
               ? "Return to send · Shift + Return for a new line"
               : "Offline · send to queue here, then confirm when online"}
           </Text>
           <Text className="chat-composer__privacy">
-            {lane?.kind === "imessage"
+            {!relayReachable ? "Draft stored on this computer" : lane?.kind === "imessage"
               ? "Sent through Messages"
               : "Sent to this destination"}
           </Text>

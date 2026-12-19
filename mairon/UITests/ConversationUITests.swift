@@ -868,17 +868,22 @@ final class ConversationUITests: XCTestCase {
         let cachedTail = app.staticTexts["Cached startup tail 40"]
         let currentTail = app.staticTexts["Authoritative startup tail 52"]
         let viewport = app.scrollViews.firstMatch
+        func assertChatIsSelectedAtLaunch() {
+            let chat = app.tabBars.firstMatch.buttons["Chat"]
+            XCTAssertTrue(chat.waitForExistence(timeout: 5))
+            XCTAssertTrue(chat.isSelected, "a cold launch should not require tapping the selected tab")
+        }
         try write("phase", "tail-seed")
         try write("release-tail-seed")
         app.launch()
-        openTab(app, "Chat")
+        assertChatIsSelectedAtLaunch()
         XCTAssertTrue(wait("thread-requested-tail-seed"))
         XCTAssertTrue(cachedTail.waitForExistence(timeout: 8), "fixture seed did not hydrate")
         app.terminate()
 
         try write("phase", "tail-relaunch")
         app.launch()
-        openTab(app, "Chat")
+        assertChatIsSelectedAtLaunch()
         XCTAssertTrue(wait("lanes-held-tail-relaunch"))
         XCTAssertTrue(cachedTail.waitForExistence(timeout: 5), "disk cache did not hydrate before discovery")
         XCTAssertFalse(currentTail.exists, "the authoritative reply is still held")

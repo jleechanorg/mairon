@@ -116,7 +116,7 @@ private enum LaneDelivery: String, Codable {
 }
 
 private enum LaneStatusCheck {
-    case replied
+    case finished
     case pending
     case failed
 }
@@ -1555,11 +1555,11 @@ struct LaneThreads: View {
             .font(.caption).foregroundStyle(.secondary)
         case .waiting: Text(waitingLabel(for: message)).font(.caption).foregroundStyle(.secondary)
         case .replied: EmptyView()
-        case .uncertain: Text("Delivery unconfirmed").font(.caption).foregroundStyle(.orange)
+        case .uncertain: Text(message.statusNote ?? "Delivery unconfirmed").font(.caption).foregroundStyle(.orange)
         case .handedOff: Text(message.statusNote ?? "Sent with Messages").font(.caption).foregroundStyle(.secondary)
         case .failed:
             HStack(spacing: 8) {
-                Text(message.statusNote ?? "This assistant couldn’t accept the attachment.")
+                Text(message.statusNote ?? "The relay reported that this message failed.")
                 Button("Remove") { removeFailedMessage(message) }
                     .accessibilityIdentifier("lane-remove-failed-\(message.id.uuidString)")
             }
@@ -2253,7 +2253,7 @@ struct LaneThreads: View {
                                                  expectedPairing: ownership.pairing)
                 guard retainsOwnership(ownership) else { return }
                 apply(turn, laneID: item.laneID, origin: expectedOrigin)
-                if turn.state != "replied" {
+                if ["pending", "uncertain"].contains(turn.state) {
                     startPolling(id: item.id, laneID: item.laneID, ownership: ownership)
                 }
             } catch InstinctClientError.server(409) {
@@ -2312,10 +2312,10 @@ struct LaneThreads: View {
             while !Task.isCancelled, scenePhase == .active, retainsOwnership(ownership) {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 guard retainsOwnership(ownership), scenePhase == .active,
-                      messagesByLane[laneID]?.contains(where: { $0.id == id && $0.delivery != .replied }) == true
+                      messagesByLane[laneID]?.contains(where: { $0.id == id && ($0.delivery == .waiting || $0.delivery == .uncertain) }) == true
                 else { return }
                 switch await checkStatus(for: id, laneID: laneID, schedulePolling: false) {
-                case .replied: return
+                case .finished: return
                 case .pending: delay = baseDelay
                 case .failed: delay = min(maximumDelay, max(baseDelay, delay * 2))
                 }
@@ -2332,13 +2332,15 @@ struct LaneThreads: View {
             let turn = try await client.status(id: id, lane: laneID, revision: scope.revision, expectedPairing: scope.pairing)
             guard retainsOwnership(scope) else { return .failed }
             apply(turn, laneID: laneID, origin: scope.origin)
-            if turn.state == "replied" { return .replied }
+            if turn.state == "replied" || turn.state == "failed" { return .finished }
             if schedulePolling { startPolling(id: id, laneID: laneID, ownership: scope) }
             return .pending
         } catch {
             guard retainsOwnership(scope) else { return .failed }
             update(id, laneID: laneID) {
-                if $0.delivery != .replied { $0.statusNote = "Checking again when connected. No resend." }
+                if $0.delivery != .replied, $0.delivery != .failed, $0.statusNote == nil {
+                    $0.statusNote = "Checking again when connected. No resend."
+                }
             }
             return .failed
         }
@@ -2348,7 +2350,13 @@ struct LaneThreads: View {
         guard let scope = mutableScope(for: laneID), scope.origin == expectedOrigin,
               turn.lane == nil || turn.lane == laneID else { return }
         let existing = messagesByLane[laneID]?.first(where: { $0.id == turn.id })
-        guard let existing, existing.text == turn.text else { return }
+        guard let existing, existing.text == turn.text, existing.delivery != .replied,
+              existing.delivery != .failed else { return }
+        if turn.state == "failed" {
+            let reason = turn.deliveryFailure?.readableCause ?? "The relay reported a send failure."
+            markForegroundFailure(existing, origin: expectedOrigin, note: "Not sent. " + reason)
+            return
+        }
         update(turn.id, laneID: laneID) { message in
             guard message.delivery != .replied, message.text == turn.text else { return }
             message.messageID = turn.messageID ?? message.messageID
@@ -2365,7 +2373,8 @@ struct LaneThreads: View {
             case "uncertain":
                 guard message.delivery != .waiting else { return }
                 message.delivery = .uncertain
-                message.statusNote = "Delivery uncertain. Check status before retrying."
+                message.statusNote = turn.deliveryFailure.map { "Delivery unconfirmed. " + $0.readableCause }
+                    ?? "Delivery uncertain. Check status before retrying."
             default: break
             }
         }
@@ -2751,7 +2760,16 @@ private struct SavedMaironConversation: View {
         guard let client, let record = pending, !busy else { return }
         let generation = requestGeneration
         guard let receipt = try? await client.savedMutation(id: record.id, revision: revision, pairing: pairing, remove: false),
-              current(generation), ["pending", "replied", "removed"].contains(receipt.state) else { return }
+              current(generation) else { return }
+        if receipt.state == "failed" {
+            forget(record); pendingDraft = nil
+            notice = "Not sent. " + (receipt.deliveryFailure?.readableCause ?? "The relay reported a send failure.")
+            return
+        }
+        if receipt.state == "uncertain", let failure = receipt.deliveryFailure {
+            notice = "Delivery unconfirmed. " + failure.readableCause
+        }
+        guard ["pending", "replied", "removed"].contains(receipt.state) else { return }
         forget(record)
         if let sent = pendingDraft, sent == draft { draft = ""; reply = nil }
         pendingDraft = nil
@@ -2771,6 +2789,11 @@ private struct SavedMaironConversation: View {
                                                      parent: selected?.id, side: selected?.side)
             if current(generation), ["pending", "replied"].contains(receipt.state) {
                 forget(record); if draft == text { draft = ""; reply = nil }; pendingDraft = nil
+            } else if current(generation), receipt.state == "failed" {
+                forget(record); pendingDraft = nil
+                notice = "Not sent. " + (receipt.deliveryFailure?.readableCause ?? "The relay reported a send failure.")
+            } else if current(generation), let failure = receipt.deliveryFailure {
+                notice = "Delivery unconfirmed. " + failure.readableCause
             }
         } catch InstinctClientError.notSent {
             if current(generation) {

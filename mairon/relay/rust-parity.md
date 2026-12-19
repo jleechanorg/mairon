@@ -17,6 +17,12 @@ The existing Mairon clients use the paired bearer on `POST /v1/chat`. At GUI log
 
 A supported **project** path exists: the current relay and transcript reader use the account's SQLite store read-only for discovery/thread and the installed `imsg` CLI for exact-chat delivery and bounded receipt/attachment reads. No public Apple Messages history API is assumed. The Rust helper requires the same owner-sanctioned read boundary; it must not write the store, grant TCC, reuse someone else's consent, or suppress macOS security checks. `imsg` may separately need Messages Automation permission; read access alone proves nothing about delivery.
 
+## Send receipts
+
+The checked `imsg` v0.5.0 command uses an explicit iMessage-only service and reports local acceptance through `{"status":"sent"}`. That receipt does not prove remote delivery and carries no Messages GUID. An authenticated same-turn status read must preserve this distinction.
+
+The Rust fixture records the typed adapter failure and available exit or signal in the same ledger transaction as the result. A failure proven to occur before sending can move the turn to `failed`; a timeout, ambiguous AppleScript error, partial attachment outcome, or unreadable receipt remains `uncertain` with a cause. Neither outcome replays the original turn after restart. App and desktop status display safe, locally worded descriptions rather than adapter output, which can contain message text, recipient details or paths. Production dispatch and GUID-based polling still need their own parity and replay proof.
+
 ## Gate for a real handoff
 
 The current relay, its login context, the owner's OS settings, `/v1/chat` origin and paired Mac user app stay untouched until a tested replacement and an owner-agreed window exist. Inspect canonical and installed drift through receipts or a sanitized synthetic fixture, never by packaging live state. Maintain the same credentials, store, conversation and Serve routes. The older Python supervisor PR stays unmerged as fallback.

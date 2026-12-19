@@ -154,6 +154,34 @@ public struct ChatUpload: Codable, Sendable, Equatable {
     }
 }
 
+/// A paired relay can supply a typed diagnostic; never display raw child output.
+public struct ChatDeliveryFailure: Codable, Sendable, Equatable {
+    public let kind: String
+    public let exit: Int?
+    public let signal: Int?
+
+    public var readableCause: String {
+        let explanation: String
+        switch kind {
+        case "invalid_adapter": explanation = "The Messages adapter is not configured correctly."
+        case "adapter_not_started": explanation = "The Messages adapter could not start."
+        case "readback_unavailable": explanation = "The Messages adapter response could not be read."
+        case "adapter_timeout": explanation = "The Messages adapter timed out after dispatch."
+        case "output_limit": explanation = "The Messages adapter response exceeded its limit."
+        case "receipt_missing": explanation = "The Messages adapter did not confirm acceptance."
+        case "chat_target": explanation = "Messages could not find the configured conversation."
+        case "database_access": explanation = "The Messages adapter could not read the Messages database."
+        case "automation_denied": explanation = "macOS denied a Messages automation request."
+        case "attachment_missing": explanation = "The Messages adapter could not find the attachment."
+        case "apple_script": explanation = "Messages returned an automation error."
+        default: explanation = "The Messages adapter did not confirm delivery."
+        }
+        if let exit, exit != 0 { return "\(explanation) Exit \(exit)." }
+        if let signal { return "\(explanation) Signal \(signal)." }
+        return explanation
+    }
+}
+
 public struct ChatTurn: Codable, Identifiable, Sendable, Equatable {
     public let id: UUID
     public let text: String
@@ -163,9 +191,11 @@ public struct ChatTurn: Codable, Identifiable, Sendable, Equatable {
     public let media: [ChatMedia]?
     public let messageID: String?
     public let replyID: String?
+    public var deliveryFailure: ChatDeliveryFailure?
 
     private enum CodingKeys: String, CodingKey {
         case id, text, reply, state, lane, media
+        case deliveryFailure = "delivery_failure"
         case messageID = "message_id"
         case replyID = "reply_id"
     }
@@ -174,7 +204,7 @@ public struct ChatTurn: Codable, Identifiable, Sendable, Equatable {
 /// Local delivery state of one chat turn. A server snapshot never moves a turn backwards and a
 /// failed status check never changes it, so a late or stale answer cannot undo what is known.
 public struct ChatTurnTracker: Sendable, Equatable {
-    public enum Phase: String, Sendable { case sending, waiting, uncertain, replied }
+    public enum Phase: String, Sendable { case sending, waiting, uncertain, replied, failed }
 
     public private(set) var phase: Phase
     public private(set) var reply: String?
@@ -182,12 +212,13 @@ public struct ChatTurnTracker: Sendable, Equatable {
     public init(phase: Phase = .sending) { self.phase = phase }
 
     public mutating func apply(_ turn: ChatTurn) {
-        guard phase != .replied else { return }
+        guard phase != .replied, phase != .failed else { return }
         switch turn.state {
         case "replied":
             phase = .replied
             reply = turn.reply
         case "pending": phase = .waiting
+        case "failed": phase = .failed
         case "uncertain": if phase != .waiting { phase = .uncertain }
         default: break
         }
@@ -209,7 +240,7 @@ public struct ChatTurnTracker: Sendable, Equatable {
     ) async -> ChatTurnTracker {
         var tracker = start
         var delay = base
-        while tracker.phase != .replied {
+        while tracker.phase != .replied && tracker.phase != .failed {
             do { try await sleep(delay) } catch { break }
             do {
                 tracker.apply(try await status())
@@ -395,7 +426,7 @@ public struct InstinctChatClient: Sendable {
         try validateStatus(response.statusCode)
         let receipt = try JSONDecoder().decode(SavedHistoryReceipt.self, from: data)
         guard receipt.id == id, receipt.revision == revision,
-              ["pending", "replied", "removed", "uncertain"].contains(receipt.state) else { throw InstinctClientError.invalidResponse }
+              ["pending", "replied", "removed", "uncertain", "failed"].contains(receipt.state) else { throw InstinctClientError.invalidResponse }
         return receipt
     }
 

@@ -556,6 +556,8 @@ fn existing_messages_cli_contract_keeps_payload_one_argument_and_filters_replies
             "send",
             "--chat-id",
             "12",
+            "--service",
+            "imessage",
             "--text",
             content,
             "--file",
@@ -759,7 +761,7 @@ fn cached_turn_status_never_promotes_uncertainty_or_leaks_provider_identity() {
 
 #[test]
 fn process_adapter_preserves_literal_argv_and_bounds_a_stalled_or_flooding_child() {
-    use super::imsg_process::{self, Error};
+    use super::imsg_process::{self, Error, Rejection};
     use std::{
         ffi::OsString,
         path::Path,
@@ -790,7 +792,11 @@ fn process_adapter_preserves_literal_argv_and_bounds_a_stalled_or_flooding_child
             timeout,
             80
         ),
-        Err(Error::Failed)
+        Err(Error::Failed {
+            code: Some(7),
+            signal: None,
+            kind: Rejection::Other
+        })
     );
     assert_eq!(
         imsg_process::run(sh, &args(&["-c", "printf 'too large'"]), timeout, 3),
@@ -811,4 +817,85 @@ fn process_adapter_preserves_literal_argv_and_bounds_a_stalled_or_flooding_child
         imsg_process::run(Path::new("imsg"), &[], timeout, 80),
         Err(Error::InvalidProgram)
     );
+}
+
+#[test]
+fn dispatched_adapter_result_survives_restart_without_redispatch_or_private_output() {
+    use super::{app_history, imsg_process, ledger::Ledger, send_receipt, status};
+    use std::{ffi::OsString, path::Path, time::Duration};
+    let fixture = Fixture::new();
+    let revision = app_history::instinct_revision(TOKEN.as_bytes(), PEER);
+    let cases = [
+        (
+            "printf 'invalidChatTarget(private@example.invalid)'; exit 7",
+            "failed",
+            "chat_target",
+            Some(7),
+        ),
+        (
+            "printf 'appleScriptFailure(private@example.invalid)' >&2; exit 1",
+            "uncertain",
+            "apple_script",
+            Some(1),
+        ),
+        (
+            "printf 'private@example.invalid'",
+            "uncertain",
+            "receipt_missing",
+            Some(0),
+        ),
+        ("exec /bin/sleep 10", "uncertain", "adapter_timeout", None),
+        ("printf '{\"status\":\"sent\"}'", "pending", "", None),
+    ];
+    for (index, (script, state, kind, code)) in cases.into_iter().enumerate() {
+        let id = format!("01234567-89ab-cdef-0123-{index:012x}");
+        let body = json!({"op":"status","lane":"instinct","id":id,"revision":revision});
+        {
+            let _owner = Owner::acquire(&fixture.0).unwrap();
+            let ledger = Ledger::new(&fixture.0);
+            send_receipt::dispatch_plain(
+                &ledger,
+                &id,
+                "fixture",
+                &revision,
+                || 42.,
+                || {
+                    imsg_process::run(
+                        Path::new("/bin/sh"),
+                        &[OsString::from("-c"), OsString::from(script)],
+                        Duration::from_millis(120),
+                        1024,
+                    )
+                },
+            )
+            .unwrap();
+        }
+        let _owner = Owner::acquire(&fixture.0).unwrap();
+        let ledger = Ledger::new(&fixture.0);
+        send_receipt::dispatch_plain(
+            &ledger,
+            &id,
+            "fixture",
+            &revision,
+            || 44.,
+            || panic!("no redispatch"),
+        )
+        .unwrap();
+        let snapshot = ledger.snapshot().unwrap();
+        let saved = &snapshot[&format!("instinct:{id}")];
+        let receipt = status::cached(&snapshot, &body, &revision).unwrap();
+        assert_eq!(receipt["state"], state);
+        assert!(!saved.to_string().contains("private@example.invalid"));
+        assert!(!receipt.to_string().contains("private@example.invalid"));
+        if state == "pending" {
+            assert_eq!(receipt["message_id"], id);
+            assert!(receipt.get("delivery_failure").is_none());
+        } else {
+            assert!(receipt.get("message_id").is_none());
+            assert_eq!(receipt["delivery_failure"]["kind"], kind);
+            assert_eq!(receipt["delivery_failure"]["exit"], json!(code));
+            assert!(receipt["delivery_failure"]["message"].is_string());
+            assert_eq!(saved["timeline"].get("failed").is_some(), state == "failed");
+        }
+    }
 }

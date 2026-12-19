@@ -26,6 +26,8 @@ pub(crate) fn send_argv(
         "send".into(),
         "--chat-id".into(),
         chat.to_string().into(),
+        "--service".into(),
+        "imessage".into(),
         "--text".into(),
         text.into(),
     ];

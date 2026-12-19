@@ -370,6 +370,24 @@ final class InstinctChatTests: XCTestCase {
         XCTAssertNoThrow(try InstinctChatClient.validateSendStatus(200, data: Data(), id: id, lane: "review"))
     }
 
+    func testTerminalDeliveryFailureDecodesButDoesNotExposeUntrustedMessage() throws {
+        let id = UUID()
+        let fixture: [String: Any] = ["id": id.uuidString, "lane": "instinct", "text": "Synthetic",
+            "state": "failed", "revision": String(repeating: "a", count: 64),
+            "delivery_failure": ["kind": "chat_target", "exit": 7, "message": "private@example.invalid"]]
+        let data = try JSONSerialization.data(withJSONObject: fixture)
+        let turn = try JSONDecoder().decode(ChatTurn.self, from: data)
+        let saved = try JSONDecoder().decode(SavedHistoryReceipt.self, from: data)
+        XCTAssertEqual(turn.deliveryFailure?.readableCause, "Messages could not find the configured conversation. Exit 7.")
+        XCTAssertEqual(saved.deliveryFailure, turn.deliveryFailure)
+        var tracker = ChatTurnTracker(phase: .waiting)
+        tracker.apply(turn)
+        XCTAssertEqual(tracker.phase, .failed)
+        tracker.apply(ChatTurn(id: id, text: "Synthetic", reply: nil, state: "pending", lane: "instinct",
+                               media: nil, messageID: nil, replyID: nil))
+        XCTAssertEqual(tracker.phase, .failed)
+    }
+
     func testConcurrentSendAndTransientStatusErrorStillReachReply() async throws {
         let id = UUID()
         func turn(_ state: String, reply: String? = nil) -> ChatTurn {

@@ -350,7 +350,8 @@
   color: #438472;
 }
 .chat-state--uncertain,
-.chat-state--not_sent {
+.chat-state--not_sent,
+.chat-state--failed {
   color: #9b7652;
 }
 .chat-message__sender {

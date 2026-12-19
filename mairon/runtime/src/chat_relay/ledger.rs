@@ -123,6 +123,40 @@ impl Ledger {
         self.publish(&snapshot)
     }
 
+    pub(crate) fn record_delivery_failure(
+        &self,
+        dispatch: Dispatch,
+        failure: super::send_receipt::Failure,
+        observed: f64,
+    ) -> Result<(), Error> {
+        if !observed.is_finite() || observed < 0.0 {
+            return Err(Error::Invalid);
+        }
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut snapshot = self.snapshot()?;
+        let turn = snapshot.get_mut(&dispatch.key).ok_or(Error::Conflict)?;
+        if turn["state"] != "uncertain"
+            || turn["reply_revision"] != dispatch.revision
+            || !turn["delivery_failure"].is_null()
+            || !turn["timeline"]["accepted"].is_null()
+        {
+            return Err(Error::Conflict);
+        }
+        let start = turn["timeline"]["dispatch"]
+            .as_f64()
+            .ok_or(Error::Conflict)?;
+        if observed < start {
+            return Err(Error::Invalid);
+        }
+        let definitive = failure.definitive();
+        turn["delivery_failure"] = serde_json::to_value(failure).map_err(|_| Error::Unavailable)?;
+        if definitive {
+            turn["state"] = json!("failed");
+            turn["timeline"]["failed"] = json!(observed);
+        }
+        self.publish(&snapshot)
+    }
+
     pub(crate) fn snapshot(&self) -> Result<Map<String, Value>, Error> {
         let file = match OpenOptions::new()
             .read(true)

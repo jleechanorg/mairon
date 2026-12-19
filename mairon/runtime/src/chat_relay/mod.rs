@@ -45,6 +45,17 @@ pub(crate) fn serve_isolated_replay(state: &std::path::Path) -> Result<i32, Stri
     run_bounded_relay(relay, "isolated-replay")
 }
 
+/// Static packaging input, independent of the login home, state and TCC.
+#[cfg(target_os = "macos")]
+pub(crate) fn print_login_service_plan() -> i32 {
+    let missing = production::require().err().unwrap_or_default();
+    println!(
+        "{}",
+        serde_json::json!({"contract":"mairon-macos-login-relay-v1","ready":missing.is_empty(),"missing":missing,"listener":"not_started"})
+    );
+    0
+}
+
 /// A login-job command, not a developer shortcut. Refuse before opening the
 /// account profile while the complete wire and deployment gates are open.
 #[cfg(target_os = "macos")]

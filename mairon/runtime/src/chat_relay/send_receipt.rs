@@ -1,6 +1,7 @@
 use super::{
     imsg_process::{Error as ProcessError, Rejection},
-    ledger::{Error, Ledger, Reservation},
+    ledger::{canonical_uuid, Error, Ledger, Reservation},
+    status,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -119,8 +120,20 @@ pub(crate) fn dispatch_plain(
     clock: impl Fn() -> f64,
     adapter: impl FnOnce() -> Result<Vec<u8>, ProcessError>,
 ) -> Result<(), Error> {
+    dispatch(ledger, id, text, revision, false, clock, adapter)
+}
+
+fn dispatch(
+    ledger: &Ledger,
+    id: &str,
+    text: &str,
+    revision: &str,
+    app: bool,
+    clock: impl Fn() -> f64,
+    adapter: impl FnOnce() -> Result<Vec<u8>, ProcessError>,
+) -> Result<(), Error> {
     let started = clock();
-    match ledger.reserve_plain(id, text, revision, started)? {
+    match ledger.reserve(id, text, revision, started, app)? {
         Reservation::Existing(_) => Ok(()),
         Reservation::Reserved(dispatch) => {
             let result = outcome(adapter());
@@ -131,5 +144,74 @@ pub(crate) fn dispatch_plain(
                 Err(failure) => ledger.record_delivery_failure(dispatch, failure, observed),
             }
         }
+    }
+}
+
+/// Scope and receipt glue for the synthetic authenticated HTTP server. No real
+/// adapter is supplied by the runtime until all installed send shapes are ported.
+pub(crate) fn submit_fixture(
+    body: &Value,
+    ledger: &Ledger,
+    revision: &str,
+    app: bool,
+    now: u64,
+    adapter: impl FnOnce(&str) -> Result<Vec<u8>, ProcessError>,
+) -> (u16, Value) {
+    let reject = |code, reason| (code, json!({"error":reason}));
+    let Some(id) = body["id"].as_str().filter(|id| canonical_uuid(id)) else {
+        return reject(400, "invalid request");
+    };
+    if body.get("lane").is_some_and(|lane| lane != "instinct")
+        || (app && body["lane"] != "instinct")
+    {
+        return reject(404, "unknown destination");
+    }
+    let refusal = |code, reason| {
+        (
+            code,
+            json!({"id":id,"lane":"instinct","error":reason,"not_sent":true}),
+        )
+    };
+    if (app && body["revision"] != revision)
+        || body
+            .get("revision")
+            .is_some_and(|candidate| candidate != revision)
+    {
+        return reject(409, "Destination changed");
+    }
+    let Some(text) = body["text"].as_str().filter(|text| {
+        !text.trim().is_empty() && text.chars().count() <= 12000 && !text.contains('\0')
+    }) else {
+        return refusal(400, "invalid request");
+    };
+    if !body.as_object().is_some_and(|fields| {
+        fields
+            .keys()
+            .all(|key| matches!(key.as_str(), "id" | "op" | "lane" | "revision" | "text"))
+    }) {
+        return refusal(422, "send shape is not implemented in fixture");
+    }
+    match dispatch(
+        ledger,
+        id,
+        text,
+        revision,
+        app,
+        || now as f64,
+        || adapter(text),
+    ) {
+        // Returning a conflict does not claim an earlier dispatch of this ID was unsent.
+        Err(Error::Conflict) => return reject(409, "message id or scope already used"),
+        Err(_) => return reject(503, "delivery status is unavailable"),
+        Ok(()) => (),
+    }
+    let query = json!({"op":"status","id":id,"lane":"instinct","revision":revision});
+    match ledger
+        .snapshot()
+        .map_err(|_| status::Error(503, "delivery status is unavailable"))
+        .and_then(|state| status::cached(&state, &query, revision))
+    {
+        Ok(receipt) => (200, receipt),
+        Err(status::Error(code, reason)) => reject(code, reason),
     }
 }

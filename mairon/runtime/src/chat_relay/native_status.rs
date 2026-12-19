@@ -989,6 +989,74 @@ mod tests {
         assert!(turn["timeline"].get("accepted").is_none());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn status_wait_adopts_paired_rows_at_observed_delay_or_by_the_next_client_poll() {
+        use std::future::ready;
+        use tokio::time::{sleep, Instant};
+        for delay in [Duration::from_millis(3943), Duration::from_millis(10800)] {
+            let fixture = Fixture::new();
+            let _owner = Owner::acquire(&fixture.root).unwrap();
+            let ledger = Ledger::new(&fixture.root);
+            pending(&ledger);
+            let request =
+                json!({"op":"status","lane":"instinct","id":ID,"revision":REV,"wait_ms":6000});
+            let check = || {
+                ready((
+                    200,
+                    refresh_plain(&ledger, &request, REV, &fixture.phone, PEER, BASE + 30.0)
+                        .unwrap(),
+                ))
+            };
+            let start = Instant::now();
+            let read = async {
+                let first = super::super::status_wait::poll(
+                    Duration::from_secs(6),
+                    ledger.changes(),
+                    check,
+                )
+                .await;
+                if delay < Duration::from_secs(6) {
+                    assert_eq!(first.1["state"], "replied");
+                    assert!(
+                        start.elapsed() >= delay
+                            && start.elapsed() - delay < Duration::from_millis(280)
+                    );
+                    return first;
+                }
+                assert_eq!(first.1["state"], "pending");
+                assert_eq!(start.elapsed(), Duration::from_secs(6));
+                let second = super::super::status_wait::poll(
+                    Duration::from_secs(6),
+                    ledger.changes(),
+                    check,
+                )
+                .await;
+                assert!(
+                    start.elapsed() >= delay
+                        && start.elapsed() - delay < Duration::from_millis(280)
+                );
+                second
+            };
+            let delivery = async {
+                sleep(delay).await;
+                fixture.insert(
+                    1,
+                    false,
+                    12,
+                    &format!("MAIRON {ID} | delayed paired fixture response"),
+                    false,
+                );
+            };
+            let ((code, receipt), ()) = tokio::join!(read, delivery);
+            assert_eq!(code, 200);
+            assert_eq!(receipt["state"], "replied");
+            assert_eq!(
+                ledger.snapshot().unwrap()[&format!("instinct:{ID}")]["reply"],
+                "delayed paired fixture response"
+            );
+        }
+    }
+
     #[test]
     fn exact_paired_reply_persists_after_owner_restart_without_messages_write() {
         let fixture = Fixture::new();

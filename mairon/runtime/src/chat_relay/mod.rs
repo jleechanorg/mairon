@@ -29,6 +29,7 @@ mod reply_assets;
 mod send_receipt;
 mod staged_service;
 mod status;
+mod status_wait;
 mod thread_assets;
 mod thread_codec;
 mod verification;

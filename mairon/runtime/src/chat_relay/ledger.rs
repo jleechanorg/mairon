@@ -15,6 +15,7 @@ static TEMP: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Ledger {
     directory: PathBuf,
     transaction: Mutex<()>,
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -40,7 +41,12 @@ impl Ledger {
         Self {
             directory: directory.to_owned(),
             transaction: Mutex::new(()),
+            changes: tokio::sync::watch::channel(0).0,
         }
+    }
+
+    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Reserves one exact plain Instinct turn. No call to `imsg` is allowed
@@ -563,7 +569,11 @@ impl Ledger {
         }
         File::open(&self.directory)
             .and_then(|dir| dir.sync_all())
-            .map_err(|_| Error::Unavailable)
+            .map_err(|_| Error::Unavailable)?;
+        // A wake means the new value is durable, never merely pending a write.
+        self.changes
+            .send_modify(|counter| *counter = counter.wrapping_add(1));
+        Ok(())
     }
 }
 

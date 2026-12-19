@@ -123,6 +123,16 @@ fn acquire_outgoing(
     db.progress_handler(1024, Some(move || Instant::now() >= deadline));
     let txn = db.transaction()?;
     let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| ReadError::Unavailable)?;
+    acquire_outgoing_in(&txn, chat, id, draft, dispatch)
+}
+
+fn acquire_outgoing_in(
+    txn: &rusqlite::Connection,
+    chat: i64,
+    id: &str,
+    draft: &str,
+    dispatch: f64,
+) -> Result<Option<(String, f64)>, ReadError> {
     let mut stmt = txn.prepare(
         "SELECT m.guid,m.date,
          CASE WHEN length(CAST(m.text AS BLOB))<=131072 THEN m.text END,
@@ -191,6 +201,17 @@ fn read_paired_reply(
     let transaction = db.transaction()?;
     let (chat, _) =
         messages::resolve_chat(&transaction, peer).map_err(|_| ReadError::Unavailable)?;
+    read_paired_reply_in(&transaction, chat, peer, id, known_guid, dispatch)
+}
+
+fn read_paired_reply_in(
+    transaction: &rusqlite::Connection,
+    chat: i64,
+    peer: &str,
+    id: &str,
+    known_guid: Option<&str>,
+    dispatch: f64,
+) -> Result<Option<Match>, ReadError> {
     let parent = if let Some(guid) = known_guid {
         let mut query = transaction.prepare(
             "SELECT m.ROWID FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
@@ -290,6 +311,34 @@ fn read_paired_reply(
         });
     }
     Ok(candidate)
+}
+
+/// Resolve old unpinned transcript aliases only from exact native evidence.
+/// This does not mutate the ledger, create a proof capability or mark delivery.
+pub(crate) fn legacy_association(
+    txn: &rusqlite::Connection,
+    chat: i64,
+    peer: &str,
+    id: &str,
+    draft: &str,
+    dispatch: f64,
+    old_out: Option<&str>,
+    old_reply: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let (outgoing, time) = acquire_outgoing_in(txn, chat, id, draft, dispatch)
+        .ok()
+        .flatten()?;
+    if old_out.is_some_and(|pinned| pinned != outgoing) {
+        return None;
+    }
+    let inbound = read_paired_reply_in(txn, chat, peer, id, Some(&outgoing), time)
+        .ok()
+        .flatten()
+        .map(|row| row.guid);
+    if old_reply.is_some_and(|pinned| inbound.as_deref() != Some(pinned)) {
+        return Some((outgoing, None));
+    }
+    Some((outgoing, inbound))
 }
 
 fn tagged_answer<'a>(text: &'a str, id: &str) -> Option<&'a str> {

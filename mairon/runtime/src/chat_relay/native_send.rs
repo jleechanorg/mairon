@@ -1,4 +1,5 @@
 use super::{
+    chat_upload,
     destinations::Destination,
     imsg_contract, imsg_process,
     ledger::{self, Ledger},
@@ -34,7 +35,14 @@ pub(crate) struct Prepared<'a> {
     text: String,
     revision: String,
     from_app: bool,
+    staged: Option<chat_upload::Staged>,
+    upload_signature: serde_json::Value,
 }
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const IMSG: &str = "/opt/homebrew/Cellar/imsg/0.5.0/bin/imsg";
+#[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+const IMSG: &str = "/usr/local/Cellar/imsg/0.5.0/bin/imsg";
 
 impl<'a> Prepared<'a> {
     #[cfg(target_os = "macos")]
@@ -47,10 +55,6 @@ impl<'a> Prepared<'a> {
         draft: &str,
         from_app: bool,
     ) -> Result<Self, Error> {
-        #[cfg(target_arch = "aarch64")]
-        const IMSG: &str = "/opt/homebrew/Cellar/imsg/0.5.0/bin/imsg";
-        #[cfg(not(target_arch = "aarch64"))]
-        const IMSG: &str = "/usr/local/Cellar/imsg/0.5.0/bin/imsg";
         Self::bind(
             profile,
             database,
@@ -60,6 +64,30 @@ impl<'a> Prepared<'a> {
             id,
             draft,
             from_app,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn for_installed_upload(
+        profile: &'a Profile,
+        database: &Path,
+        state: &Path,
+        peer: &str,
+        revision: &str,
+        id: &str,
+        draft: &str,
+        upload: &chat_upload::Upload<'_>,
+    ) -> Result<Self, Error> {
+        Self::bind_native(
+            profile,
+            database,
+            peer,
+            Path::new(IMSG),
+            revision,
+            id,
+            draft,
+            false,
+            Some((state, upload)),
         )
     }
 
@@ -73,10 +101,29 @@ impl<'a> Prepared<'a> {
         draft: &str,
         from_app: bool,
     ) -> Result<Self, Error> {
+        Self::bind_native(
+            profile, database, peer, program, revision, id, draft, from_app, None,
+        )
+    }
+
+    fn bind_native(
+        profile: &'a Profile,
+        database: &Path,
+        peer: &str,
+        program: &Path,
+        revision: &str,
+        id: &str,
+        draft: &str,
+        from_app: bool,
+        attachment: Option<(&Path, &chat_upload::Upload<'_>)>,
+    ) -> Result<Self, Error> {
+        if from_app && attachment.is_some() {
+            return Err(Error::Invalid);
+        }
         if !ledger::canonical_uuid(id)
             || revision.len() != 64
             || !revision.bytes().all(|b| b.is_ascii_hexdigit())
-            || draft.trim().is_empty()
+            || (draft.trim().is_empty() && attachment.is_none())
             || draft.chars().count() > 12_000
             || draft.contains('\0')
         {
@@ -93,8 +140,26 @@ impl<'a> Prepared<'a> {
         let (chat, _) = messages::one_to_one(database, peer).map_err(|_| Error::Destination)?;
         let routes = Destination::read(profile).map_err(|_| Error::Destination)?;
         let payload = outbound(id, draft, &routes);
-        let arguments =
-            imsg_contract::send_argv(chat, &payload, None).map_err(|_| Error::Invalid)?;
+        let (staged, upload_signature) = match attachment {
+            Some((state, _))
+                if !profile
+                    .matches_path(state)
+                    .map_err(|_| Error::Destination)? =>
+            {
+                return Err(Error::Destination)
+            }
+            Some((state, upload)) => (
+                Some(chat_upload::stage(state, upload).map_err(|_| Error::Adapter)?),
+                upload.signature(),
+            ),
+            None => (None, serde_json::Value::Null),
+        };
+        let arguments = imsg_contract::send_argv(
+            chat,
+            &payload,
+            staged.as_ref().map(chat_upload::Staged::path),
+        )
+        .map_err(|_| Error::Invalid)?;
         Ok(Self {
             program: program.to_owned(),
             profile,
@@ -106,6 +171,8 @@ impl<'a> Prepared<'a> {
             text: draft.to_owned(),
             revision: revision.to_owned(),
             from_app,
+            staged,
+            upload_signature,
         })
     }
 
@@ -144,13 +211,15 @@ impl<'a> Prepared<'a> {
                 .duration_since(UNIX_EPOCH)
                 .map_or(f64::NAN, |duration| duration.as_secs_f64())
         };
-        send_receipt::dispatch_with_parent(
+        let _stage_lifetime = &self.staged;
+        send_receipt::dispatch_native(
             ledger,
             &self.id,
             &self.text,
             &self.revision,
             self.from_app,
             parent,
+            &self.upload_signature,
             unix_time,
             || {
                 imsg_process::run(
@@ -214,6 +283,57 @@ pub(crate) fn plain_shape<'a>(
         Some(_) => return Err(Error(422, "attachment or reply target is not implemented")),
     };
     Ok((id, draft, parent))
+}
+
+/// Validate the legacy one-file request without changing app_send or silently
+/// dropping a second attachment or a parent we cannot yet resolve.
+pub(crate) fn upload_shape<'a>(
+    body: &'a serde_json::Value,
+    revision: &str,
+) -> Result<(&'a str, &'a str, chat_upload::Upload<'a>), super::status::Error> {
+    use super::status::Error;
+    let fields = body.as_object().ok_or(Error(400, "invalid request"))?;
+    let id = body["id"]
+        .as_str()
+        .filter(|id| ledger::canonical_uuid(id))
+        .ok_or(Error(400, "invalid request"))?;
+    let draft = body
+        .get("text")
+        .map_or(Some(""), serde_json::Value::as_str)
+        .filter(|text| text.chars().count() <= 12_000 && !text.contains('\0'))
+        .ok_or(Error(400, "invalid request"))?;
+    if body["op"] != "send"
+        || body.get("lane").is_some_and(|lane| lane != "instinct")
+        || fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "op" | "id"
+                    | "lane"
+                    | "revision"
+                    | "text"
+                    | "attachment"
+                    | "attachments"
+                    | "reply_to"
+            )
+        })
+    {
+        return Err(Error(400, "invalid request"));
+    }
+    if body.get("revision").is_some_and(|sent| sent != revision) {
+        return Err(Error(409, "Destination changed"));
+    }
+    if !body["reply_to"].is_null() {
+        return Err(Error(422, "attachment reply target is not implemented"));
+    }
+    let mut uploads = chat_upload::parse(body).map_err(|_| Error(400, "invalid request"))?;
+    if uploads.len() > 1 {
+        return Err(Error(
+            422,
+            "The current Mac sender accepts only one attachment per message.",
+        ));
+    }
+    let one = uploads.pop().ok_or(Error(400, "invalid request"))?;
+    Ok((id, draft, one))
 }
 
 fn inspect_program(path: &Path) -> Result<(), Error> {
@@ -444,5 +564,113 @@ printf '%s\n' '{"status":"sent"}'
             logical_parent.wire()
         );
         assert_eq!(saved[&format!("instinct:{child}")]["state"], "pending");
+    }
+
+    #[test]
+    fn installed_single_attachment_is_literal_bound_to_payload_and_not_retried() {
+        use serde_json::json;
+        let root = crate::chat_relay::tests::fixture_temp_root()
+            .join(format!("mairon-native-upload-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let pairing = b"synthetic-upload-no-deployment-secret";
+        let peer = "+12025550103";
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        fs::write(root.join("bearer"), pairing).unwrap();
+        fs::write(root.join("peer"), peer).unwrap();
+        for leaf in ["bearer", "peer"] {
+            fs::set_permissions(root.join(leaf), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let db = root.join("fixture.sqlite");
+        rusqlite::Connection::open(&db).unwrap().execute_batch("CREATE TABLE chat(chat_identifier,service_name,style,guid); INSERT INTO chat VALUES ('+12025550103','iMessage',45,'fixture');").unwrap();
+        let stub = root.join("imsg-stub");
+        fs::write(&stub,r#"#!/bin/sh
+set -eu
+root=$(dirname "$0")
+[ "$#" -eq 10 ] && [ "$4" = --service ] && [ "$5" = imessage ] && [ "$8" = --file ] || exit 20
+[ "${10}" = --json ] && [ "$(basename "$9")" = 'Synthetic image.png' ] && [ "$(cat "$9")" = first ] || exit 21
+printf '%s\n' invoked >> "$root/count"
+exit 73
+"#).unwrap();
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
+        let revision = instinct_revision(pairing, peer);
+        let item = json!({"name":"Synthetic image.png","kind":"image","data":"Zmlyc3Q="});
+        let draft =
+            json!({"op":"send","id":id,"lane":"instinct","revision":revision,"attachment":item});
+        let (held, caption, upload) = upload_shape(&draft, &revision).unwrap();
+        assert_eq!((held, caption), (id, ""));
+        let invalid = json!({"op":"send","id":id,"attachments":[item,item]});
+        assert!(matches!(
+            upload_shape(&invalid, &revision),
+            Err(super::super::status::Error(422, _))
+        ));
+        {
+            let owner = Owner::acquire(&root).unwrap();
+            let ledger = Ledger::new(&root);
+            let prepared = Prepared::bind_native(
+                owner.profile(),
+                &db,
+                peer,
+                &stub,
+                &revision,
+                id,
+                "",
+                false,
+                Some((&root, &upload)),
+            )
+            .unwrap();
+            prepared.commit(&ledger).unwrap();
+            let saved = ledger.snapshot().unwrap();
+            let turn = &saved[&format!("instinct:{id}")];
+            assert_eq!(turn["state"], "uncertain");
+            assert_eq!(turn["upload"], upload.signature());
+            assert!(!turn.to_string().contains("mairon-rust-upload-"));
+        }
+        let owner = Owner::acquire(&root).unwrap();
+        let ledger = Ledger::new(&root);
+        Prepared::bind_native(
+            owner.profile(),
+            &db,
+            peer,
+            &stub,
+            &revision,
+            id,
+            "",
+            false,
+            Some((&root, &upload)),
+        )
+        .unwrap()
+        .commit(&ledger)
+        .unwrap();
+        let changed = json!({"op":"send","id":id,"attachment":{"name":"Synthetic image.png","kind":"image","data":"c2Vjb25k"}});
+        let changed = upload_shape(&changed, &revision).unwrap().2;
+        assert_eq!(
+            Prepared::bind_native(
+                owner.profile(),
+                &db,
+                peer,
+                &stub,
+                &revision,
+                id,
+                "",
+                false,
+                Some((&root, &changed))
+            )
+            .unwrap()
+            .commit(&ledger),
+            Err(Error::Ledger(ledger::Error::Conflict))
+        );
+        assert_eq!(fs::read_to_string(root.join("count")).unwrap(), "invoked\n");
+        assert!(!fs::read_dir(&root).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".mairon-rust-upload-")));
     }
 }

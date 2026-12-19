@@ -32,8 +32,9 @@ pub(crate) fn refresh_plain(
     let id = request["id"].as_str().ok_or_else(unavailable)?;
     let key = format!("instinct:{id}");
     let turn = snapshot.get(&key).ok_or_else(unavailable)?;
+    let attachment = !turn["upload"].is_null();
     if turn["reply_revision"] != revision
-        || !turn["upload"].is_null()
+        || (attachment && !super::chat_upload::single_signature(&turn["upload"]))
         || (!turn["reply_to"].is_null()
             && (turn["app_history"] != true
                 || super::app_parent::Parent::parse(&turn["reply_to"]).is_none()))
@@ -49,7 +50,10 @@ pub(crate) fn refresh_plain(
         .as_str()
         .filter(|guid| valid_guid(guid))
         .map(str::to_owned);
-    if known_guid.is_none() {
+    // A matching text header cannot show that the outgoing attachment was
+    // sent. Preserve uncertainty unless a full adapter receipt arrived or we
+    // can prove there was an actual exact-pair reply.
+    if known_guid.is_none() && !attachment {
         if let Some(draft) = turn["text"].as_str() {
             // A read failure may still leave the separate exact tagged route
             // available. No absence/failure is ever persisted from this path.
@@ -505,6 +509,32 @@ mod tests {
             panic!("new dispatch required");
         };
         ledger.mark_accepted(dispatch, BASE + 5.0).unwrap();
+    }
+
+    #[test]
+    fn native_status_can_get_a_text_reply_to_an_upload_without_claiming_local_acceptance() {
+        let fixture = Fixture::new();
+        let _owner = Owner::acquire(&fixture.root).unwrap();
+        let ledger = Ledger::new(&fixture.root);
+        let upload = json!(["fixture.png", "image", "4".repeat(64)]);
+        assert!(matches!(
+            ledger
+                .reserve_native(ID, "", REV, BASE + 3.0, false, None, &upload)
+                .unwrap(),
+            Reservation::Reserved(_)
+        ));
+        let q = json!({"op":"status","lane":"instinct","id":ID,"revision":REV});
+        let cached = refresh_plain(&ledger, &q, REV, &fixture.phone, PEER, BASE + 5.0).unwrap();
+        assert_eq!(cached["state"], "uncertain");
+        fixture.insert(1, false, 7, &format!("MAIRON {ID} | Fixture reply"), false);
+        let next = refresh_plain(&ledger, &q, REV, &fixture.phone, PEER, BASE + 9.0).unwrap();
+        assert_eq!(next["state"], "replied");
+        assert_eq!(next["reply"], "Fixture reply");
+        assert!(next.get("message_id").is_none());
+        let state = ledger.snapshot().unwrap();
+        let turn = &state[&format!("instinct:{ID}")];
+        assert_eq!(turn["upload"], upload);
+        assert!(turn["timeline"].get("accepted").is_none());
     }
 
     #[test]

@@ -75,6 +75,17 @@ impl Profile {
         Ok(Self { directory })
     }
 
+    pub(crate) fn matches_path(&self, path: &Path) -> Result<bool, OwnerError> {
+        let resolved = open_directory(path)?;
+        owner_private(&resolved, true)?;
+        let held = self
+            .directory
+            .metadata()
+            .map_err(|_| OwnerError::Unavailable)?;
+        let current = resolved.metadata().map_err(|_| OwnerError::Unavailable)?;
+        Ok((held.dev(), held.ino()) == (current.dev(), current.ino()))
+    }
+
     /// Existing Dot config directories may be traversable to other users.
     /// They must still be owned by this user and not writable by anyone else;
     /// actual settings are always opened as owner-private, no-follow files.

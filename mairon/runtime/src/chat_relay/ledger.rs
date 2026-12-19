@@ -79,12 +79,39 @@ impl Ledger {
         app_history: bool,
         parent: Option<&super::app_parent::Parent>,
     ) -> Result<Reservation, Error> {
+        self.reserve_native(
+            id,
+            text,
+            revision,
+            dispatch,
+            app_history,
+            parent,
+            &Value::Null,
+        )
+    }
+
+    /// A validated upload signature binds bytes to a turn without persisting
+    /// bytes or a local staging path. Duplicate IDs never redispatch.
+    pub(crate) fn reserve_native(
+        &self,
+        id: &str,
+        text: &str,
+        revision: &str,
+        dispatch: f64,
+        app_history: bool,
+        parent: Option<&super::app_parent::Parent>,
+        upload: &Value,
+    ) -> Result<Reservation, Error> {
+        if !upload.is_null() && (app_history || !super::chat_upload::single_signature(upload)) {
+            return Err(Error::Invalid);
+        }
         if parent.is_some() && !app_history {
             return Err(Error::Invalid);
         }
         let reply_to = parent.map_or(Value::Null, super::app_parent::Parent::wire);
         if !canonical_uuid(id)
-            || text.trim().is_empty()
+            || (text.trim().is_empty() && upload.is_null())
+            || text.contains('\0')
             || text.chars().count() > 12000
             || revision.len() != 64
             || !revision.bytes().all(|b| b.is_ascii_hexdigit())
@@ -107,7 +134,7 @@ impl Ledger {
                     && turn["lane"] == "instinct"
                     && turn["reply_revision"] == revision
                     && turn["reply_to"] == reply_to
-                    && turn["upload"].is_null()
+                    && turn["upload"] == *upload
                     && (turn["app_history"] == true) == app_history =>
             {
                 return Ok(Reservation::Existing(turn.clone()));
@@ -120,7 +147,7 @@ impl Ledger {
         }
         let mut turn = json!({"id":id,"lane":"instinct","text":text,"reply":null,
             "state":"uncertain","media":[],"lane_config":{"kind":"imessage","endpoint":null},
-            "reply_revision":revision,"reply_to":reply_to,"upload":null,"timeline":{"dispatch":dispatch}});
+            "reply_revision":revision,"reply_to":reply_to,"upload":upload,"timeline":{"dispatch":dispatch}});
         if app_history {
             turn["app_history"] = json!(true);
         }

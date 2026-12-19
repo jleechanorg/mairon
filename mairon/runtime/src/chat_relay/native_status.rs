@@ -25,6 +25,21 @@ pub(crate) fn refresh_plain(
 ) -> Result<Value, status::Error> {
     let unavailable = || status::Error(503, "reply readback unavailable");
     let snapshot = ledger.snapshot().map_err(|_| unavailable())?;
+    if let Some(id) = request["id"].as_str().filter(|id| canonical_uuid(id)) {
+        if let Some(turn) = legacy_candidate(&snapshot, id) {
+            validate_legacy_request(request, revision)?;
+            return read_legacy_status(database, peer, id, turn, observed);
+        }
+        if snapshot
+            .get(&format!("instinct:{id}"))
+            .is_some_and(|row| row["app_history"] != true && row["reply_revision"] != revision)
+        {
+            return Err(status::Error(
+                409,
+                "legacy receipt pairing could not be verified",
+            ));
+        }
+    }
     let mut receipt = status::cached(&snapshot, request, revision)?;
     if !matches!(receipt["state"].as_str(), Some("pending" | "uncertain")) {
         return Ok(receipt);
@@ -418,6 +433,139 @@ fn tagged_reply_body<'a>(text: &'a str, id: &str) -> Option<&'a str> {
     .then(|| body.trim())
 }
 
+// Migration is read-only. A confirmed physical pair can explain a legacy
+// receipt to the client but cannot mint an exact-revision message or reply ID.
+fn legacy_candidate<'a>(ledger: &'a serde_json::Map<String, Value>, id: &str) -> Option<&'a Value> {
+    let turn = match (ledger.get(&format!("instinct:{id}")), ledger.get(id)) {
+        (Some(old), None) | (None, Some(old)) => old,
+        _ => return None,
+    };
+    (turn["id"] == id
+        && (turn["lane"].is_null() || turn["lane"] == "instinct")
+        && (turn["lane_config"].is_null()
+            || turn["lane_config"] == json!({"kind":"imessage","endpoint":null}))
+        && turn["app_history"] != true
+        && turn["reply_revision"].is_null()
+        && turn["upload"].is_null())
+    .then_some(turn)
+}
+
+fn validate_legacy_request(request: &Value, revision: &str) -> Result<(), status::Error> {
+    if request["op"] != "status"
+        || request.get("lane").is_some_and(|lane| lane != "instinct")
+        || request.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "op" | "lane" | "id" | "revision" | "wait_ms"))
+        })
+        || request
+            .get("wait_ms")
+            .is_some_and(|wait| !wait.as_u64().is_some_and(|wait| wait <= 10_000))
+    {
+        return Err(status::Error(400, "invalid request"));
+    }
+    if request
+        .get("revision")
+        .is_some_and(|supplied| supplied != revision)
+    {
+        return Err(status::Error(409, "Destination changed"));
+    }
+    Ok(())
+}
+
+fn held_dispatch(turn: &Value) -> Option<f64> {
+    turn["timeline"]["dispatch"]
+        .as_f64()
+        .or_else(|| turn["sent_at"].as_f64())
+        .filter(|stamp| stamp.is_finite() && *stamp >= 0.0)
+}
+
+fn confirm_legacy_pair(
+    db: &rusqlite::Connection,
+    chat: i64,
+    peer: &str,
+    id: &str,
+    turn: &Value,
+) -> Result<Option<Match>, ReadError> {
+    let draft = turn["text"]
+        .as_str()
+        .filter(|draft| !draft.trim().is_empty() && draft.chars().count() <= 12_000)
+        .ok_or(ReadError::Unported)?;
+    let dispatch = held_dispatch(turn).ok_or(ReadError::Unported)?;
+    let (outgoing, at) =
+        acquire_outgoing_in(db, chat, id, draft, dispatch)?.ok_or(ReadError::Unported)?;
+    if !turn["message_guid"].is_null() && turn["message_guid"] != outgoing {
+        return Err(ReadError::Ambiguous);
+    }
+    if turn["state"] != "replied" {
+        return Ok(None);
+    }
+    let answer = read_paired_reply_in(db, chat, peer, id, Some(&outgoing), at, true)?
+        .ok_or(ReadError::Unported)?;
+    if !turn["reply_guid"].is_null() && turn["reply_guid"] != answer.guid {
+        return Err(ReadError::Ambiguous);
+    }
+    Ok(Some(answer))
+}
+
+fn read_legacy_status(
+    database: &Path,
+    peer: &str,
+    id: &str,
+    turn: &Value,
+    observed: f64,
+) -> Result<Value, status::Error> {
+    let invalid = || status::Error(409, "legacy receipt pairing could not be verified");
+    let unavailable = || status::Error(503, "reply readback unavailable");
+    let state = turn["state"]
+        .as_str()
+        .filter(|state| matches!(*state, "replied" | "pending" | "uncertain"))
+        .ok_or_else(invalid)?;
+    let mut db = messages::open_readonly(database).map_err(|_| unavailable())?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    db.progress_handler(1024, Some(move || Instant::now() >= deadline));
+    let txn = db.transaction().map_err(|_| unavailable())?;
+    let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| unavailable())?;
+    let reply = confirm_legacy_pair(&txn, chat, peer, id, turn).map_err(|error| {
+        if error == ReadError::Unavailable {
+            unavailable()
+        } else {
+            invalid()
+        }
+    })?;
+    let mut receipt = json!({"id":id,"lane":"instinct","text":turn["text"],"state":state,"reply":null,"media":[],"sent_at":held_dispatch(turn).ok_or_else(invalid)?});
+    if let Some(reply) = reply {
+        if reply.timestamp > observed {
+            return Err(invalid());
+        }
+        let (text, track) = track_trailer(&reply.text);
+        receipt["reply"] = json!(text);
+        receipt["media"] = json!(legacy_descriptors(turn, &reply).ok_or_else(invalid)?);
+        if let Some(track) = track {
+            receipt["track"] = json!(track);
+        }
+    }
+    Ok(receipt)
+}
+
+fn legacy_descriptors<'a>(turn: &'a Value, reply: &Match) -> Option<Vec<&'a Value>> {
+    if turn["media"].is_null() && reply.media.is_empty() {
+        return Some(Vec::new());
+    }
+    let saved = reply_assets::validate_descriptors(&turn["media"])?;
+    if saved.len() != reply.media.len()
+        || saved.iter().any(|item| {
+            !reply
+                .media
+                .iter()
+                .any(|actual| actual["id"] == item["id"] && actual["kind"] == item["kind"])
+        })
+    {
+        return None;
+    }
+    Some(saved.iter().collect())
+}
+
 /// A saved descriptor is a necessary filter, never path authority. Confirm
 /// the same paired reply and attachment again before exposing file bytes.
 pub(crate) fn read_reply_media(
@@ -433,48 +581,62 @@ pub(crate) fn read_reply_media(
     if !canonical_uuid(id) || !reply_assets::valid_id(attachment) {
         return Err(Error::Invalid);
     }
-    if ledger.contains_key(id) {
-        return Err(Error::Unknown);
-    }
-    let turn = ledger
-        .get(&format!("instinct:{id}"))
-        .filter(|turn| {
-            turn["id"] == id
-                && turn["lane"] == "instinct"
-                && turn["state"] == "replied"
-                && turn["app_history"] != true
-                && turn["lane_config"] == json!({"kind":"imessage","endpoint":null})
-                && turn["reply_revision"] == revision
-        })
-        .ok_or(Error::Unknown)?;
-    let media = reply_assets::validate_descriptors(&turn["media"]).ok_or(Error::Unknown)?;
-    let saved = media
+    let legacy = legacy_candidate(ledger, id).filter(|row| row["state"] == "replied");
+    let turn = if let Some(legacy) = legacy {
+        legacy
+    } else {
+        if ledger.contains_key(id) {
+            return Err(Error::Unknown);
+        }
+        ledger
+            .get(&format!("instinct:{id}"))
+            .filter(|turn| {
+                turn["id"] == id
+                    && turn["lane"] == "instinct"
+                    && turn["state"] == "replied"
+                    && turn["app_history"] != true
+                    && turn["lane_config"] == json!({"kind":"imessage","endpoint":null})
+                    && turn["reply_revision"] == revision
+            })
+            .ok_or(Error::Unknown)?
+    };
+    let descriptors = reply_assets::validate_descriptors(&turn["media"]).ok_or(Error::Unknown)?;
+    let saved = descriptors
         .iter()
         .find(|item| item["id"] == attachment)
         .ok_or(Error::Unknown)?;
-    let guid = turn["reply_guid"]
-        .as_str()
-        .filter(|guid| valid_guid(guid))
-        .ok_or(Error::Unknown)?;
-    let dispatch = turn["timeline"]["dispatch"]
-        .as_f64()
-        .filter(|stamp| stamp.is_finite() && *stamp >= 0.0)
-        .ok_or(Error::Unknown)?;
-    let outgoing = turn["message_guid"]
-        .as_str()
-        .filter(|guid| valid_guid(guid));
     let mut db = messages::open_readonly(database).map_err(|_| Error::Unavailable)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     db.progress_handler(1024, Some(move || Instant::now() >= deadline));
     let txn = db.transaction().map_err(|_| Error::Unavailable)?;
     let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| Error::Unavailable)?;
-    let answer = read_paired_reply_in(&txn, chat, peer, id, outgoing, dispatch, true)
-        .map_err(|reason| match reason {
-            ReadError::Unavailable => Error::Unavailable,
-            _ => Error::Unknown,
-        })?
-        .filter(|answer| answer.guid == guid)
-        .ok_or(Error::Unknown)?;
+    let map_error = |reason| {
+        if reason == ReadError::Unavailable {
+            Error::Unavailable
+        } else {
+            Error::Unknown
+        }
+    };
+    let answer = if legacy.is_some() {
+        let answer = confirm_legacy_pair(&txn, chat, peer, id, turn)
+            .map_err(map_error)?
+            .ok_or(Error::Unknown)?;
+        legacy_descriptors(turn, &answer).ok_or(Error::Unknown)?;
+        answer
+    } else {
+        let pinned = turn["reply_guid"]
+            .as_str()
+            .filter(|guid| valid_guid(guid))
+            .ok_or(Error::Unknown)?;
+        let dispatch = held_dispatch(turn).ok_or(Error::Unknown)?;
+        let outgoing = turn["message_guid"]
+            .as_str()
+            .filter(|guid| valid_guid(guid));
+        read_paired_reply_in(&txn, chat, peer, id, outgoing, dispatch, true)
+            .map_err(map_error)?
+            .filter(|seen| seen.guid == pinned)
+            .ok_or(Error::Unknown)?
+    };
     let assets = reply_assets::entries(&txn, answer.row)?;
     let asset = assets
         .iter()
@@ -632,6 +794,52 @@ mod tests {
             panic!("new dispatch required");
         };
         ledger.mark_accepted(dispatch, BASE + 5.0).unwrap();
+    }
+
+    #[test]
+    fn unrevisioned_receipt_remains_read_only_and_cannot_mint_logical_ids() {
+        let fixture = Fixture::new();
+        let db = Connection::open(&fixture.phone).unwrap();
+        db.execute_batch(
+            "ALTER TABLE message ADD COLUMN is_sent; ALTER TABLE message ADD COLUMN error;",
+        )
+        .unwrap();
+        let out=format!("MAIRON {ID}\nReply with exactly one first line: MAIRON {ID} | <your reply>\n\nHistorical held draft");
+        db.execute("INSERT INTO message VALUES ('legacy-sent',5,?1,NULL,NULL,0,NULL,1,'iMessage',0,0,0,1,0)",[out]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,1)", [])
+            .unwrap();
+        db.execute("INSERT INTO message VALUES ('legacy-answer',7,?1,NULL,'legacy-sent',0,1,0,'iMessage',0,0,0,1,0)",[format!("MAIRON {ID} | Historical reply")]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        let turn = json!({"id":ID,"lane":"instinct","state":"replied","text":"Historical held draft","sent_at":BASE+4.0,"message_guid":"legacy-sent","reply_guid":"legacy-answer","media":[]});
+        let state = json!({(format!("instinct:{ID}")):turn});
+        assert_eq!(
+            legacy_candidate(state.as_object().unwrap(), ID),
+            Some(&turn)
+        );
+        let receipt = read_legacy_status(&fixture.phone, PEER, ID, &turn, BASE + 9.0).unwrap();
+        assert_eq!(receipt["reply"], "Historical reply");
+        for field in ["revision", "message_id", "reply_id"] {
+            assert!(receipt.get(field).is_none());
+        }
+        let mut wrong = turn.clone();
+        wrong["text"] = json!("Foreign draft");
+        assert_eq!(
+            read_legacy_status(&fixture.phone, PEER, ID, &wrong, BASE + 9.0),
+            Err(status::Error(
+                409,
+                "legacy receipt pairing could not be verified"
+            ))
+        );
+        db.execute("DELETE FROM chat_message_join WHERE message_id=2", [])
+            .unwrap();
+        assert_eq!(
+            read_legacy_status(&fixture.phone, PEER, ID, &turn, BASE + 9.0),
+            Err(status::Error(
+                409,
+                "legacy receipt pairing could not be verified"
+            ))
+        );
     }
 
     #[test]

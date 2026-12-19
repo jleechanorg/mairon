@@ -170,11 +170,7 @@ pub(crate) fn page(
             kept.push(item);
         }
     }
-    let legacy: Map<_, _> = ledger
-        .iter()
-        .filter(|(_, turn)| turn["app_history"] != true)
-        .map(|(key, turn)| (key.clone(), turn.clone()))
-        .collect();
+    let legacy = legacy_view(&txn, chat, peer, revision, ledger, &kept);
     let targets = kept.iter().map(|item| item.guid.clone()).collect();
     let mut reactions = thread_assets::reactions(&txn, chat, peer, &targets)?;
     let mut items = Vec::new();
@@ -237,6 +233,97 @@ pub(crate) fn page(
         return Err(HistoryError::Unavailable);
     }
     Ok(reply)
+}
+
+/// Old aliases are temporary flat-view overlays backed by actual scoped rows.
+/// Do not rewrite historical keys, adopt somebody else's binding, or use
+/// this migration path to advertise provider receipts.
+fn legacy_view(
+    db: &Connection,
+    chat: i64,
+    peer: &str,
+    revision: &str,
+    ledger: &Map<String, Value>,
+    kept: &[Item],
+) -> Map<String, Value> {
+    let mut view: Map<_, _> = ledger
+        .iter()
+        .filter(|(_, turn)| turn["app_history"] != true)
+        .map(|(key, turn)| (key.clone(), turn.clone()))
+        .collect();
+    const MAX_UNPINNED_CHECKS: usize = 16;
+    let hints: BTreeSet<_> = kept
+        .iter()
+        .filter_map(|item| {
+            item.text
+                .as_deref()
+                .and_then(super::native_projection::logical_hint)
+        })
+        .collect();
+    for id in hints.into_iter().take(MAX_UNPINNED_CHECKS) {
+        let key = format!("instinct:{id}");
+        let candidate = match (view.get(&key), view.get(&id)) {
+            (Some(turn), None) | (None, Some(turn)) => turn,
+            _ => continue,
+        };
+        if candidate["id"] != id
+            || (!candidate["lane"].is_null() && candidate["lane"] != "instinct")
+            || (!candidate["lane_config"].is_null()
+                && candidate["lane_config"] != json!({"kind":"imessage","endpoint":null}))
+            || (!candidate["reply_revision"].is_null() && candidate["reply_revision"] != revision)
+            || !candidate["upload"].is_null()
+            || !matches!(
+                candidate["state"].as_str(),
+                Some("pending" | "uncertain" | "replied" | "failed")
+            )
+        {
+            continue;
+        }
+        if view.contains_key(&key)
+            && candidate["reply_revision"] == revision
+            && candidate["message_guid"].is_string()
+            && (candidate["state"] != "replied" || candidate["reply_guid"].is_string())
+        {
+            continue;
+        }
+        let Some(draft) = candidate["text"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty() && text.chars().count() <= 12_000)
+        else {
+            continue;
+        };
+        let Some(dispatch) = candidate["timeline"]["dispatch"]
+            .as_f64()
+            .or_else(|| candidate["sent_at"].as_f64())
+            .filter(|stamp| stamp.is_finite() && *stamp >= 0.0)
+        else {
+            continue;
+        };
+        let proof = super::native_status::legacy_association(
+            db,
+            chat,
+            peer,
+            &id,
+            draft,
+            dispatch,
+            candidate["message_guid"].as_str(),
+            candidate["reply_guid"].as_str(),
+        );
+        let Some((outgoing, inbound)) = proof else {
+            continue;
+        };
+        let mut overlay = candidate.clone();
+        overlay["lane"] = json!("instinct");
+        overlay["lane_config"] = json!({"kind":"imessage","endpoint":null});
+        overlay["reply_revision"] = json!(revision);
+        overlay["message_guid"] = json!(outgoing);
+        // No synthetic reply GUID is installed for an unverified or competing
+        // row. Preserve original ledger state, including legacy uncertainty.
+        overlay["reply_guid"] = json!(inbound);
+        view.remove(&id);
+        view.insert(key, overlay);
+    }
+    view
 }
 
 fn is_saved_app_row(row: &Item, ledger: &Map<String, Value>, rev: &str) -> bool {
@@ -464,5 +551,43 @@ mod tests {
             q2.after.unwrap().digest,
             probe(&fixture.path(), PEER).unwrap().digest
         );
+    }
+
+    #[test]
+    fn legacy_only_renders_when_native_outgoing_and_reply_match_without_minting_proof() {
+        let fixture = Fixture::new();
+        let db = Connection::open(fixture.path()).unwrap();
+        db.execute_batch(
+            "ALTER TABLE message ADD COLUMN is_sent;
+            ALTER TABLE message ADD COLUMN error;
+            ALTER TABLE message ADD COLUMN service;",
+        )
+        .unwrap();
+        let wrapped=format!("MAIRON {TURN}\nReply with exactly one first line: MAIRON {TURN} | <your reply>\n\nOld saved text");
+        db.execute("INSERT INTO message VALUES ('old-physical',2,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL,1,0,'iMessage')",[wrapped]).unwrap();
+        let answer = format!("MAIRON {TURN} | Older native answer");
+        db.execute("INSERT INTO message VALUES ('old-answer',3,0,?1,NULL,'old-physical',0,0,0,1,0,NULL,NULL,1,0,'iMessage')",[answer]).unwrap();
+        db.execute_batch("INSERT INTO chat_message_join VALUES (1,2),(1,3)")
+            .unwrap();
+        let legacy = json!({(TURN):{"id":TURN,"text":"Old saved text","state":"replied","sent_at":978307201}});
+        let q =
+            ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"scope-receipts-v1"}))
+                .unwrap();
+        let old = legacy.as_object().unwrap();
+        let restored = page(&fixture.path(), PEER, BEARER, REV, old, &q).unwrap();
+        let items = restored["items"].as_array().unwrap();
+        assert_eq!(items[1]["text"], "Old saved text");
+        assert_eq!(items[2]["text"], "Older native answer");
+        assert!(restored.get("transcript_proof").is_none());
+        assert!(old.get(TURN).unwrap().get("reply_revision").is_none());
+        let mut other = old.clone();
+        other.get_mut(TURN).unwrap()["reply_revision"] = json!("another-pairing");
+        let protected = page(&fixture.path(), PEER, BEARER, REV, &other, &q).unwrap();
+        assert!(protected["items"][1]["text"].is_null());
+        assert!(protected["items"][2]["turn"].is_null());
+        let mut ambiguous = old.clone();
+        ambiguous.insert(format!("instinct:{TURN}"), old[TURN].clone());
+        let protected = page(&fixture.path(), PEER, BEARER, REV, &ambiguous, &q).unwrap();
+        assert!(protected["items"][1]["turn"].is_null());
     }
 }

@@ -131,6 +131,10 @@ fn owned<'a>(ledger: &'a Map<String, Value>, id: &str, revision: &str) -> Option
     .then_some(turn)
 }
 
+pub(crate) fn logical_hint(text: &str) -> Option<String> {
+    exact_tag(text).map(|tag| tag.id().to_owned())
+}
+
 enum Tag {
     Outgoing(String),
     Incoming(String, String),

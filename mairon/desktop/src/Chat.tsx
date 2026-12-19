@@ -29,6 +29,7 @@ import { ImagePreview, ThreadMessages } from "./ThreadMessages";
 import { projectReadback, readVerifiedReplyPage } from "./syncedReplyReadback";
 import type { NegotiatedReadback, VerifiedReplyPage } from "./syncedReplyReadback";
 import {
+  deliveryCause,
   ChatReplyTarget,
   ChatMedia,
   ChatTurn,
@@ -61,7 +62,8 @@ type TurnResponse = {
   lane?: string;
   text: string;
   reply?: string | null;
-  state: "pending" | "replied" | "uncertain";
+  state: "pending" | "replied" | "uncertain" | "failed";
+  delivery_failure?: unknown;
   media?: ChatMedia[];
   message_id?: string;
   reply_id?: string;
@@ -781,7 +783,14 @@ export default function Chat({ icon }: { icon: string }) {
   );
   const applyReceipt = useCallback(
     (laneId: string, id: string, result: TurnResponse) => {
-      const change: Partial<ChatTurn> = { ...result };
+      const { delivery_failure: diagnostic, ...receipt } = result;
+      const change: Partial<ChatTurn> = { ...receipt };
+      if (result.state === "failed" || result.state === "uncertain") {
+        const cause = deliveryCause(diagnostic);
+        if (cause) change.error = cause;
+      } else {
+        change.error = undefined;
+      }
       if (typeof result.message_id === "string") change.messageId = result.message_id;
       if (typeof result.reply_id === "string") change.replyId = result.reply_id;
       updateTurn(laneId, id, change);
@@ -822,7 +831,7 @@ export default function Chat({ icon }: { icon: string }) {
               throw Error("Mismatched receipt");
             if (stopped) break;
             applyReceipt(lane, id, result);
-            if (result.state === "replied") break;
+            if (result.state === "replied" || result.state === "failed") break;
             delay = lane === "instinct" ? POLL_MIN : 2200;
           } catch {
             delay = Math.min(POLL_MAX, Math.max(POLL_ERROR_MIN, delay * 2));
@@ -1228,7 +1237,7 @@ export default function Chat({ icon }: { icon: string }) {
                   ? "Sent"
                   : turn.state === "sending"
                     ? "Sending"
-                    : turn.state === "not_sent"
+                    : turn.state === "not_sent" || turn.state === "failed"
                       ? "Not sent"
                       : "Delivery unconfirmed"}
           </Text>
@@ -1398,12 +1407,12 @@ export default function Chat({ icon }: { icon: string }) {
         <View className="chat-delivery-note">
           <Clock3 size={14} />
           <Text>
-            Delivery is uncertain. Checking this message before
-            taking another action.
+            {turn.error ? "Delivery unconfirmed. " + turn.error
+              : "Delivery is uncertain. Checking this message before taking another action."}
           </Text>
         </View>
       )}
-      {turn.state === "not_sent" && (
+      {(turn.state === "not_sent" || turn.state === "failed") && (
         <View className="chat-delivery-note chat-delivery-note--error">
           <ShieldAlert size={14} />
           <Text>{turn.error || "This message was not sent."}</Text>

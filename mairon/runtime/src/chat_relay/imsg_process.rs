@@ -1,7 +1,10 @@
 use std::{
     ffi::OsString,
     io::{self, Read},
-    os::{fd::AsRawFd, unix::process::CommandExt},
+    os::{
+        fd::AsRawFd,
+        unix::process::{CommandExt, ExitStatusExt},
+    },
     path::Path,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -11,9 +14,55 @@ use std::{
 pub(crate) enum Error {
     InvalidProgram,
     Unavailable,
+    NotStarted,
     Deadline,
     OutputLimit,
-    Failed,
+    Failed {
+        code: Option<i32>,
+        signal: Option<i32>,
+        kind: Rejection,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Rejection {
+    ChatTarget,
+    DatabaseAccess,
+    AutomationDenied,
+    AttachmentMissing,
+    AppleScript,
+    Other,
+}
+
+/// Match the v0.5 imsg error *type*, never publish its arguments or payload.
+/// imsg may put errors on stdout even with --json. AppleScript may have
+/// sent text before failing to send an attachment; only typed, pre-send
+/// failures may be treated as definitively not sent.
+fn rejection(stdout: &[u8], stderr: &[u8]) -> Rejection {
+    for output in [stdout, stderr] {
+        let Ok(text) = std::str::from_utf8(output) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.starts_with("invalidChatTarget(") || text.starts_with("chatNotFound(") {
+            return Rejection::ChatTarget;
+        }
+        if text.starts_with("permissionDenied(path:") {
+            return Rejection::DatabaseAccess;
+        }
+        if text.starts_with("appleScriptFailure(") {
+            if text.starts_with("appleScriptFailure(\"Attachment not found at ") {
+                return Rejection::AttachmentMissing;
+            }
+            if text.contains("(-1743)")
+                || text.contains("Not authorized to send Apple events to Messages")
+            {
+                return Rejection::AutomationDenied;
+            }
+            return Rejection::AppleScript;
+        }
+    }
+    Rejection::Other
 }
 
 struct Invocation {
@@ -74,8 +123,8 @@ fn drain(
 }
 
 /// Runs an already-authorized absolute adapter path with literal arguments.
-/// Standard input is closed, both outputs are bounded, and stderr is never
-/// printed or returned. The caller still owns dispatch and receipt semantics.
+/// Standard input is closed, both outputs are bounded, and raw output on a failed child
+/// is neither printed nor returned. The caller still owns dispatch and receipt semantics.
 pub(crate) fn run(
     program: &Path,
     argv: &[OsString],
@@ -104,7 +153,7 @@ pub(crate) fn run(
             command.env(key, value);
         }
     }
-    let child = command.spawn().map_err(|_| Error::Unavailable)?;
+    let child = command.spawn().map_err(|_| Error::NotStarted)?;
     let mut invocation = Invocation {
         child,
         reaped: false,
@@ -132,7 +181,15 @@ pub(crate) fn run(
         }
         if let Some(status) = exit {
             if out_done && err_done {
-                return status.success().then_some(out).ok_or(Error::Failed);
+                return if status.success() {
+                    Ok(out)
+                } else {
+                    Err(Error::Failed {
+                        code: status.code(),
+                        signal: status.signal(),
+                        kind: rejection(&out, &err),
+                    })
+                };
             }
         }
         let remaining = expires.saturating_duration_since(Instant::now());

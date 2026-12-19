@@ -102,5 +102,15 @@ pub(crate) fn cached(
             receipt["reply_id"] = json!(format!("{id}:reply"));
         }
     }
+    if turn["reply_revision"] == revision && matches!(state, "failed" | "uncertain") {
+        // A legacy or malformed row cannot project arbitrary child output.
+        if let Ok(failure) =
+            serde_json::from_value::<super::send_receipt::Failure>(turn["delivery_failure"].clone())
+        {
+            if failure.definitive() == (state == "failed") {
+                receipt["delivery_failure"] = failure.public();
+            }
+        }
+    }
     Ok(receipt)
 }

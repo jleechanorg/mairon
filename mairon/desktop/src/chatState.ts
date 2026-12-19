@@ -4,6 +4,7 @@ export type TurnState =
   | "not_sent"
   | "uncertain"
   | "pending"
+  | "failed"
   | "replied";
 
 export type ChatMedia = {
@@ -99,7 +100,8 @@ const STATES: Record<TurnState, number> = {
   not_sent: 1,
   uncertain: 2,
   pending: 3,
-  replied: 4,
+  failed: 4,
+  replied: 5,
 };
 
 export function loadTurns(): Record<string, ChatTurn[]> {
@@ -154,6 +156,33 @@ export function failedDeliveryState(
     : "uncertain";
 }
 
+export function deliveryCause(value: unknown): string | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { kind, exit, signal } = value as { kind?: unknown; exit?: unknown; signal?: unknown };
+  const explanations = new Map<string, string>([
+    ["invalid_adapter", "The Messages adapter is not configured correctly."],
+    ["adapter_not_started", "The Messages adapter could not start."],
+    ["readback_unavailable", "The Messages adapter response could not be read."],
+    ["adapter_timeout", "The Messages adapter timed out after dispatch."],
+    ["output_limit", "The Messages adapter response exceeded its limit."],
+    ["receipt_missing", "The Messages adapter did not confirm acceptance."],
+    ["chat_target", "Messages could not find the configured conversation."],
+    ["database_access", "The Messages adapter could not read the Messages database."],
+    ["automation_denied", "macOS denied a Messages automation request."],
+    ["attachment_missing", "The Messages adapter could not find the attachment."],
+    ["apple_script", "Messages returned an automation error."],
+    ["adapter_exited", "The Messages adapter exited without confirming delivery."],
+  ]);
+  if (typeof kind !== "string") return undefined;
+  const explanation = explanations.get(kind);
+  if (!explanation) return undefined;
+  if (typeof exit === "number" && Number.isInteger(exit) && exit >= 1 && exit <= 255)
+    return `${explanation} Exit ${exit}.`;
+  if (typeof signal === "number" && Number.isInteger(signal) && signal >= 1 && signal <= 255)
+    return `${explanation} Signal ${signal}.`;
+  return explanation;
+}
+
 export function withoutTurn(
   turns: Record<string, ChatTurn[]>,
   lane: string,
@@ -169,7 +198,7 @@ export function mergeTurn(
   const merged = { ...previous, ...next, id: previous.id, lane: previous.lane };
   const priorRank = STATES[previous.state];
   const nextState = next.state ?? previous.state;
-  if (STATES[nextState] < priorRank) merged.state = previous.state;
+  if (STATES[nextState] < priorRank) return previous;
   if (previous.state === "replied") {
     merged.state = "replied";
     merged.reply = previous.reply;

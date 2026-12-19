@@ -112,6 +112,10 @@ fn filename_kind(name: &str) -> &'static str {
 }
 
 impl Upload<'_> {
+    pub(crate) fn kind(&self) -> &str {
+        self.kind
+    }
+
     pub(crate) fn signature(&self) -> Value {
         json!([
             self.name,
@@ -143,6 +147,14 @@ pub(crate) fn single_signature(value: &Value) -> bool {
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
             })
     })
+}
+
+pub(crate) fn valid_signature(value: &Value) -> bool {
+    value.is_null()
+        || single_signature(value)
+        || value.as_array().is_some_and(|items| {
+            (2..=MAX_ATTACHMENTS).contains(&items.len()) && items.iter().all(single_signature)
+        })
 }
 
 pub(crate) struct Staged {

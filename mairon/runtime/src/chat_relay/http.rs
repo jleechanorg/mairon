@@ -483,6 +483,26 @@ impl Routes {
         body: &Value,
         login: &super::login::LoginProfile,
     ) -> Result<native_media::Media, native_media::Error> {
+        if let Some(lane) = body.get("lane").filter(|lane| *lane != "instinct") {
+            let id = lane
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 64)
+                .ok_or(native_media::Error::Invalid)?;
+            let profile = self._owner.profile();
+            let registry =
+                Destination::read(profile).map_err(|_| native_media::Error::Unavailable)?;
+            let lane = registry
+                .iter()
+                .find(|lane| lane.id() == id)
+                .ok_or(native_media::Error::Unknown)?;
+            return super::external_read::attachment(
+                lane,
+                profile,
+                self.bearer.as_bytes(),
+                &self.ledger,
+                body,
+            );
+        }
         if body.get("guid").is_some() {
             return self.direct_media(body, &login.database, &login.home);
         }

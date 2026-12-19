@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 pub(crate) struct Draft<'a> {
     id: &'a str,
     text: &'a str,
+    pub(crate) signature: Value,
+    pub(crate) parent: &'a Value,
+    upload_wire: Option<(&'static str, &'a Value)>,
+    upload_kinds: Vec<&'static str>,
 }
 
 impl<'a> Draft<'a> {
@@ -42,32 +46,119 @@ impl<'a> Draft<'a> {
         if body.get("revision").is_some_and(|given| given != revision) {
             return Err(Error(409, "Destination changed"));
         }
-        if body.get("attachment").is_some()
-            || body.get("attachments").is_some()
-            || !body["reply_to"].is_null()
-        {
+        if !valid_parent(&body["reply_to"], lane.id()) {
             return Err(Error(
-                422,
-                "external attachments or reply targets are not ready",
+                409,
+                "Reply target is invalid or belongs to another lane",
             ));
         }
+        let uploads = super::chat_upload::parse(body).map_err(|_| invalid())?;
+        if lane.dot_account().is_some() && (!uploads.is_empty() || !body["reply_to"].is_null()) {
+            return Err(Error(422, "this Dot transport supports plain drafts only"));
+        }
+        let upload_wire = ["attachment", "attachments"]
+            .into_iter()
+            .find_map(|key| body.get(key).map(|value| (key, value)));
         let id = body["id"]
             .as_str()
             .filter(|id| canonical_uuid(id))
             .ok_or_else(invalid)?;
-        let text = body["text"]
-            .as_str()
+        let text = body
+            .get("text")
+            .map_or(Some(""), Value::as_str)
             .filter(|text| {
-                !text.trim().is_empty() && text.chars().count() <= 12_000 && !text.contains('\0')
+                (!text.trim().is_empty() || !uploads.is_empty())
+                    && text.chars().count() <= 12_000
+                    && !text.contains('\0')
             })
             .ok_or_else(invalid)?;
-        Ok(Self { id, text })
+        let signature = super::chat_upload::signature(&uploads);
+        let upload_kinds = uploads
+            .iter()
+            .map(|upload| match upload.kind() {
+                "image" => "image",
+                "video" => "video",
+                _ => "file",
+            })
+            .collect();
+        Ok(Self {
+            id,
+            text,
+            signature,
+            parent: &body["reply_to"],
+            upload_wire,
+            upload_kinds,
+        })
     }
     pub(crate) fn id(&self) -> &str {
         self.id
     }
     pub(crate) fn text(&self) -> &str {
         self.text
+    }
+}
+
+pub(crate) fn valid_parent(value: &Value, lane: &str) -> bool {
+    value.is_null()
+        || (value.as_object().is_some_and(|fields| fields.len() == 3)
+            && value["lane"] == lane
+            && matches!(value["kind"].as_str(), Some("message_id" | "reply_id"))
+            && value["id"].as_str().is_some_and(|id| {
+                !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
+            }))
+}
+
+impl Draft<'_> {
+    pub(crate) fn http_body(&self, lane: &str) -> Value {
+        let mut body = json!({"op":"send","id":self.id,"lane":lane,"text":self.text});
+        if let Some((field, upload)) = self.upload_wire {
+            body[field] = upload.clone();
+        }
+        if !self.parent.is_null() {
+            body["reply_to"] = self.parent.clone();
+        }
+        body
+    }
+    fn verify_caps(&self, caps: &Value) -> Result<(), Error> {
+        if caps["busy"] == true {
+            return Err(Error(503, "destination is busy"));
+        }
+        if !self.parent.is_null() && caps["threaded_replies"] != true {
+            return Err(Error(422, "destination does not support threaded replies"));
+        }
+        if !self.upload_kinds.is_empty() {
+            if caps["attachments"] != true {
+                return Err(Error(422, "attachments unsupported for this destination"));
+            }
+            let limit = if caps["multiple_attachments"] == true {
+                caps.get("max_attachments").map_or(10, |value| {
+                    value
+                        .as_u64()
+                        .filter(|count| (1..=20).contains(count))
+                        .unwrap_or(1)
+                })
+            } else {
+                1
+            };
+            if self.upload_kinds.len() > limit as usize {
+                return Err(Error(422, "too many attachments for this destination"));
+            }
+            if caps.get("attachment_kinds").is_some_and(|raw| {
+                raw.as_array().is_none_or(|known| {
+                    known.iter().any(|item| !item.is_string())
+                        || self
+                            .upload_kinds
+                            .iter()
+                            .any(|kind| !known.iter().any(|item| item.as_str() == Some(kind)))
+                })
+            }) {
+                return Err(Error(
+                    422,
+                    "destination does not support these attachment types",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -108,9 +199,7 @@ pub(crate) fn https_text(
             let lane = HttpsLane::from_registry(lane, profile, pairing, revision)
                 .map_err(|_| unavailable())?;
             let caps = lane.ping().map_err(|_| unavailable())?;
-            if caps["busy"] == true {
-                return Err(Error(503, "destination is busy"));
-            }
+            draft.verify_caps(&caps)?;
             Ok(lane)
         },
         |bound| {
@@ -149,7 +238,7 @@ pub(crate) fn execute_text<T>(
     let saved = ledger.snapshot().map_err(|_| unavailable())?;
     if saved.contains_key(&prefix) || saved.contains_key(draft.id) {
         let fresh = ledger
-            .reserve_external_text(lane, pairing, revision, draft.id, draft.text, now, false)
+            .reserve_external(lane, pairing, revision, draft, now, false)
             .map_err(map_ledger)?;
         if fresh {
             return Err(unavailable());
@@ -158,7 +247,7 @@ pub(crate) fn execute_text<T>(
     }
     let prepared = preflight()?;
     if !ledger
-        .reserve_external_text(lane, pairing, revision, draft.id, draft.text, now, true)
+        .reserve_external(lane, pairing, revision, draft, now, true)
         .map_err(map_ledger)?
     {
         return Held::from_status(ledger, &request, lane, pairing)?.observe(ledger);
@@ -182,6 +271,96 @@ mod tests {
         fs,
         os::unix::fs::{DirBuilderExt, PermissionsExt},
     };
+    #[test]
+    fn attachments_and_reply_require_caps_and_an_exact_server_issued_parent() {
+        let root = crate::chat_relay::tests::fixture_temp_root()
+            .join(format!("mairon-external-attachment-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let registry = root.join("destinations.json");
+        fs::write(&registry,br#"{"fixture-external":{"kind":"https","name":"Fixture","endpoint":"https://fixture.example.invalid","credential":"fixture-secret"}}"#).unwrap();
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o600)).unwrap();
+        let owner = Owner::acquire(&root).unwrap();
+        let lane = Destination::read(owner.profile()).unwrap().pop().unwrap();
+        let pairing = b"isolated-external-pairing-never-production";
+        let rev = lane.revision(pairing);
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        let parent = "5eba3ff3-a664-4c02-9b3f-b462897aa039";
+        let request = json!({"op":"send","id":id,"lane":lane.id(),"revision":rev,"attachments":[{"name":"one.png","kind":"image","data":"aQ=="},{"name":"two.txt","kind":"file","data":"Zg=="}],"reply_to":{"lane":lane.id(),"kind":"reply_id","id":"provider-reply-fixture"}});
+        let draft = Draft::parse(&request, &lane, &rev).unwrap();
+        let approved = json!({"ok":true,"attachments":true,"multiple_attachments":true,"max_attachments":2,"attachment_kinds":["image","file"],"threaded_replies":true});
+        let mut denied = approved.clone();
+        denied["max_attachments"] = json!(1);
+        assert_eq!(
+            draft.verify_caps(&denied),
+            Err(Error(422, "too many attachments for this destination"))
+        );
+        denied = approved.clone();
+        denied["attachment_kinds"] = json!(["image"]);
+        assert_eq!(
+            draft.verify_caps(&denied),
+            Err(Error(
+                422,
+                "destination does not support these attachment types"
+            ))
+        );
+        denied = approved.clone();
+        denied["threaded_replies"] = json!(false);
+        assert_eq!(
+            draft.verify_caps(&denied),
+            Err(Error(422, "destination does not support threaded replies"))
+        );
+        let ledger = Ledger::new(&root);
+        assert!(matches!(
+            execute_text(
+                &lane,
+                &ledger,
+                pairing,
+                &rev,
+                &draft,
+                4.0,
+                || draft.verify_caps(&approved),
+                |()| panic!("no send without true parent")
+            ),
+            Err(Error(409, _))
+        ));
+        let saved = json!({(format!("{}:{parent}",lane.id())):{"id":parent,"lane":lane.id(),"state":"replied","text":"parent","reply":"parent response","reply_id":"provider-reply-fixture","reply_revision":rev,"lane_config":lane.ledger_config()}});
+        let path = root.join("chat-ledger.json");
+        fs::write(&path, saved.to_string()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let receipt=execute_text(&lane,&ledger,pairing,&rev,&draft,4.0,||draft.verify_caps(&approved),|()|{
+            let held=ledger.snapshot().unwrap();
+            let saved=&held[&format!("{}:{id}",lane.id())];
+            assert_eq!(saved["upload"],draft.signature);
+            assert_eq!(saved["reply_to"],request["reply_to"]);
+            assert!(saved.get("attachments").is_none());
+            assert_eq!(draft.http_body(lane.id())["attachments"],request["attachments"]);
+            Ok(json!({"id":id,"lane":lane.id(),"text":"","state":"replied","reply":"","media":[{"id":"fixture.download","kind":"image","label":"after","private_path":"not part of wire receipt"}]}))
+        }).unwrap();
+        assert_eq!(
+            receipt["media"],
+            json!([{"id":"fixture.download","kind":"image","label":"after"}])
+        );
+        let held = Held::from_status(
+            &ledger,
+            &json!({"op":"status","id":id,"lane":lane.id(),"revision":rev}),
+            &lane,
+            pairing,
+        )
+        .unwrap();
+        assert_eq!(
+            held.media_kind("fixture.download").as_deref(),
+            Some("image")
+        );
+        assert!(held.media_kind("different-attachment").is_none());
+    }
+
     #[test]
     fn ambiguous_exact_external_send_never_uses_adapter_again_after_restart() {
         let root = crate::chat_relay::tests::fixture_temp_root()

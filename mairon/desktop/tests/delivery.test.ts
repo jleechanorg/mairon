@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ChatTurn } from "../src/chatState.ts";
-import { deliveryCause, failedDeliveryState, mergeTurn, withoutTurn } from "../src/chatState.ts";
+import { deliveryCause, failedDeliveryState, mergeTurn, shouldPollTurn, withoutTurn } from "../src/chatState.ts";
 
 test("a 409 on a submitted reply is not_sent only with a matching not_sent receipt", () => {
   assert.equal(failedDeliveryState(true, { status: 409 }), "uncertain");
@@ -27,4 +27,24 @@ test("a confirmed adapter failure supersedes pending and retains its cause acros
   assert.equal(failed.state, "failed");
   assert.equal(mergeTurn(failed, { state: "pending", error: undefined }), failed);
   assert.equal(deliveryCause({ kind: "private@example.invalid" }), undefined);
+});
+
+
+test("archived external receipts stop polling and remove cached provider targets", () => {
+  const old: ChatTurn = {
+    id: "a", lane: "dot", text: "fixture", state: "pending", createdAt: 1,
+    messageId: "old-message", replyId: "old-reply", revision: "old-revision",
+    media: [{ id: "old-media", kind: "image" }],
+  };
+  assert.equal(shouldPollTurn(old), true);
+  const archived = mergeTurn(old, { state: "uncertain", archived: true });
+  assert.deepEqual(archived, {
+    id: old.id, lane: old.lane, text: old.text, createdAt: old.createdAt,
+    state: "uncertain", archived: true, reply: null,
+  });
+  assert.equal(shouldPollTurn(archived), false);
+  assert.equal(mergeTurn(archived, { state: "replied", replyId: "unbound" }), archived);
+  const replied = mergeTurn(old, { state: "replied", archived: true, reply: "archived fixture" });
+  assert.equal(replied.reply, "archived fixture");
+  assert.equal(replied.replyId, undefined);
 });

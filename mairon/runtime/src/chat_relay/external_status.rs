@@ -87,9 +87,7 @@ impl Held {
             prior: prior.clone(),
             final_receipt: prior["state"] == "replied",
         };
-        if held.final_receipt {
-            validate_receipt(&held.prior, &held.prior)?;
-        }
+        validate_receipt(&held.prior, &held.prior)?;
         Ok(held)
     }
 
@@ -161,6 +159,83 @@ impl Held {
             })?;
         Ok(public_receipt(&updated))
     }
+}
+
+/// Legacy records without a revision are historical local evidence only.
+/// Pairing to the current remote account could not be proven, so never query
+/// a provider, mint a new logical parent ID, or serve bytes using these rows.
+pub(crate) fn archived(
+    ledger: &Ledger,
+    body: &Value,
+    lane: &Destination,
+    current_revision: &str,
+) -> Result<Option<Value>, Error> {
+    let Some(id) = body["id"].as_str().filter(|id| canonical_uuid(id)) else {
+        return Ok(None);
+    };
+    let state = ledger
+        .snapshot()
+        .map_err(|_| Error(503, "chat unavailable"))?;
+    if state.contains_key(id) {
+        return Ok(None);
+    }
+    let Some(row) = state
+        .get(&format!("{}:{id}", lane.id()))
+        .filter(|row| row["reply_revision"].is_null())
+    else {
+        return Ok(None);
+    };
+    if body["op"] != "status"
+        || body["lane"] != lane.id()
+        || body.as_object().is_none_or(|keys| {
+            keys.keys()
+                .any(|key| !matches!(key.as_str(), "op" | "lane" | "id" | "revision" | "wait_ms"))
+        })
+        || body
+            .get("wait_ms")
+            .is_some_and(|wait| !wait.as_u64().is_some_and(|ms| ms <= 10000))
+    {
+        return Err(Error(400, "invalid request"));
+    }
+    if body
+        .get("revision")
+        .is_some_and(|provided| provided != current_revision)
+        || row["id"] != id
+        || row["lane"] != lane.id()
+        || row["lane_config"] != lane.ledger_config()
+    {
+        return Err(Error(409, "Destination changed"));
+    }
+    if row["app_history"] == true
+        || !row["upload"].is_null()
+        || !row["reply_to"].is_null()
+        || clean_media(&row["media"]).is_none_or(|media| !media.is_empty())
+    {
+        return Err(Error(409, "Archived external receipt cannot be verified"));
+    }
+    if !row["text"]
+        .as_str()
+        .is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= 12_000)
+    {
+        return Err(Error(409, "Archived external receipt cannot be verified"));
+    }
+    let status = row["state"]
+        .as_str()
+        .filter(|status| matches!(*status, "uncertain" | "pending" | "replied"))
+        .ok_or(Error(409, "Archived external receipt cannot be verified"))?;
+    let reply = if status == "replied" {
+        json!(row["reply"]
+            .as_str()
+            .filter(|reply| !reply.trim().is_empty() && reply.len() <= 65_536)
+            .ok_or(Error(409, "Archived external receipt cannot be verified"))?)
+    } else {
+        Value::Null
+    };
+    let mut view = json!({"id":id,"lane":lane.id(),"text":row["text"],"state":status,"reply":reply,"media":[],"verification":"archived"});
+    if status == "replied" && row["track"].as_str().is_some_and(safe_track) {
+        view["track"] = row["track"].clone();
+    }
+    Ok(Some(view))
 }
 
 fn validate_receipt<'a>(prior: &Value, result: &'a Value) -> Result<&'a str, Error> {

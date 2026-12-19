@@ -56,6 +56,14 @@ impl Context {
         }
     }
 
+    fn home(&self) -> Option<&Path> {
+        match self {
+            Self::Isolated(path) => path.parent(),
+            #[cfg(target_os = "macos")]
+            Self::Login(login) => Some(&login.home),
+        }
+    }
+
     fn scans_replies(&self) -> bool {
         match self {
             Self::Isolated(_) => false,
@@ -412,7 +420,11 @@ async fn thread_response(
     let context = context.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        routes.native_thread_page(context.database(), &query)
+        context
+            .home()
+            .map_or((503, json!({"error":"chat unavailable"})), |home| {
+                routes.native_thread_page(context.database(), home, &query)
+            })
     })
     .await;
     let (code, body) = result.unwrap_or((503, json!({"error":"chat unavailable"})));
@@ -604,6 +616,25 @@ mod tests {
         let thread_page: Value = serde_json::from_str(json_body).unwrap();
         assert_eq!(thread_page["items"][0]["text"], "Synthetic paired wire row");
         assert_eq!(thread_page["items"][0]["attachments"][0]["id"], token);
+        let cursor = thread_page["next_after"].as_str().unwrap();
+        let delta =
+            json!({"op":"thread","lane":"instinct","after":cursor,"wait_ms":200}).to_string();
+        let start = Instant::now();
+        let mut waiting = TcpStream::connect(address).await.unwrap();
+        waiting.write_all(format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\nContent-Length: {}\r\n\r\n{delta}",delta.len()).as_bytes()).await.unwrap();
+        let mut waited = Vec::new();
+        timeout(Duration::from_secs(3), waiting.read_to_end(&mut waited))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(175));
+        let (_, reported) = std::str::from_utf8(&waited)
+            .unwrap()
+            .split_once("\r\n\r\n")
+            .unwrap();
+        let delta: Value = serde_json::from_str(reported).unwrap();
+        assert_eq!(delta["next_after"], cursor);
+        assert_eq!(delta["items"], json!([]));
 
         let body = json!({"op":"media","lane":"instinct","guid":"fixture-guid","attachment":token})
             .to_string();

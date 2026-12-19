@@ -71,6 +71,7 @@ pub(crate) fn probe(path: &Path, peer: &str) -> Result<Cursor, HistoryError> {
 /// SQLite transaction. It never changes the Messages database or ledger.
 pub(crate) fn page(
     path: &Path,
+    home: &Path,
     peer: &str,
     bearer: &[u8],
     revision: &str,
@@ -171,17 +172,57 @@ pub(crate) fn page(
         }
     }
     let legacy = legacy_view(&txn, chat, peer, revision, ledger, &kept);
+    let mut folded = std::collections::BTreeMap::new();
+    let mut fold_attempts = 0usize;
+    for item in &kept {
+        if fold_attempts >= 4 {
+            break;
+        }
+        let maybe_head = if item.from_me
+            && item.has_attachments
+            && item.text.as_deref().is_none_or(|v| v.trim().is_empty())
+        {
+            previous(&txn, chat, peer, item.row)?
+        } else {
+            None
+        };
+        let head = maybe_head.as_ref().unwrap_or(item);
+        if folded.contains_key(&head.guid) || upload_intent(head, &legacy, revision).is_none() {
+            continue;
+        }
+        fold_attempts += 1;
+        if let Some((child, descriptors, _)) = folded_attachment(
+            &txn, chat, path, home, peer, bearer, revision, &legacy, head, None,
+        )? {
+            let header = head.guid.clone();
+            folded.insert(header, (child, descriptors));
+        }
+    }
+    let updates: Vec<_> = folded
+        .iter()
+        .filter(|(guid, _)| !seen.contains(*guid))
+        .map(|(guid, _)| guid.clone())
+        .collect();
+    for header in updates {
+        if let Some(row) = find(&txn, chat, peer, &header)? {
+            kept.push(row);
+        }
+    }
+    let hidden: HashSet<_> = folded.values().map(|(guid, _)| guid.clone()).collect();
     let targets = kept.iter().map(|item| item.guid.clone()).collect();
     let mut reactions = thread_assets::reactions(&txn, chat, peer, &targets)?;
     let mut items = Vec::new();
     for item in kept {
-        if is_saved_app_row(&item, ledger, revision) {
+        if hidden.contains(&item.guid) || is_saved_app_row(&item, ledger, revision) {
             continue;
         }
         let mut view = item.view();
         if item.has_attachments && !item.retracted {
             view.attachments =
                 thread_assets::attachment_descriptors(&txn, item.row, &item.guid, peer, bearer)?;
+        }
+        if let Some((_, extra)) = folded.remove(&item.guid) {
+            view.attachments.extend(extra);
         }
         view.reactions = reactions.remove(&item.guid).unwrap_or_default();
         if let Some(guid) = item.parent.as_deref().filter(|guid| *guid != item.guid) {
@@ -324,6 +365,175 @@ fn legacy_view(
         view.insert(key, overlay);
     }
     view
+}
+
+struct UploadIntent<'a> {
+    name: &'a str,
+    sha256: &'a str,
+}
+
+fn upload_intent<'a>(
+    head: &Item,
+    ledger: &'a Map<String, Value>,
+    revision: &str,
+) -> Option<UploadIntent<'a>> {
+    let text = head.text.as_deref()?;
+    if !head.from_me || head.retracted || head.edited {
+        return None;
+    }
+    let id = super::native_projection::logical_hint(text)?;
+    let turn = ledger.get(&format!("instinct:{id}"))?;
+    if ledger.contains_key(&id)
+        || turn["id"] != id
+        || turn["lane"] != "instinct"
+        || turn["reply_revision"] != revision
+        || turn["lane_config"] != json!({"kind":"imessage","endpoint":null})
+        || turn["message_guid"] != head.guid
+        || !matches!(turn["state"].as_str(), Some("pending" | "replied"))
+        || turn["app_history"] == true
+        || !super::native_send::matches_outgoing(&id, turn["text"].as_str()?, text)
+    {
+        return None;
+    }
+    let stamp = turn["timeline"]["dispatch"].as_f64()?;
+    if !stamp.is_finite() || stamp < 0.0 || (head.ts as f64) / 1000.0 < stamp {
+        return None;
+    }
+    let fields = turn["upload"].as_array()?;
+    if fields.len() != 3 {
+        return None;
+    }
+    let name = fields[0].as_str()?;
+    let kind = fields[1].as_str()?;
+    let sha256 = fields[2].as_str()?;
+    if name.is_empty()
+        || name.len() > 255
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+        || !matches!(kind, "image" | "video" | "file")
+        || sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    Some(UploadIntent { name, sha256 })
+}
+
+fn previous(
+    db: &Connection,
+    chat: i64,
+    peer: &str,
+    row: i64,
+) -> Result<Option<Item>, HistoryError> {
+    let sql = format!("{ROW} AND m.ROWID<?2 AND NOT ({TAPBACK}) ORDER BY m.ROWID DESC LIMIT 1");
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(params![chat, row])?;
+    rows.next()?.map(|row| parse(row, peer)).transpose()
+}
+
+/// Association proof for a Messages headerless follower. Adjacency alone
+/// is not enough to reveal a file through the header's GUID. Check direction,
+/// time, exact held basename and the original upload byte digest too.
+fn folded_attachment(
+    db: &Connection,
+    chat: i64,
+    path: &Path,
+    home: &Path,
+    peer: &str,
+    bearer: &[u8],
+    revision: &str,
+    ledger: &Map<String, Value>,
+    head: &Item,
+    requested: Option<&str>,
+) -> Result<Option<(String, Vec<Value>, super::native_media::Media)>, HistoryError> {
+    let Some(intent) = upload_intent(head, ledger, revision) else {
+        return Ok(None);
+    };
+    let sql = format!("{ROW} AND m.ROWID>?2 AND NOT ({TAPBACK}) ORDER BY m.ROWID LIMIT 1");
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(params![chat, head.row])?;
+    let Some(child) = rows.next()?.map(|row| parse(row, peer)).transpose()? else {
+        return Ok(None);
+    };
+    if !child.from_me
+        || !child.has_attachments
+        || child.retracted
+        || child.edited
+        || child.parent.is_some()
+        || !(0..=10_000).contains(&child.ts.saturating_sub(head.ts))
+        || child
+            .text
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let mut files=db.prepare("SELECT a.ROWID,a.transfer_name FROM attachment a JOIN message_attachment_join j ON j.attachment_id=a.ROWID
+        WHERE j.message_id=?1 LIMIT 2")?;
+    let mut found = files.query([child.row])?;
+    let Some(row) = found.next()? else {
+        return Ok(None);
+    };
+    let rowid: i64 = row.get(0)?;
+    let name: Option<String> = row.get(1)?;
+    if found.next()?.is_some() || name.as_deref() != Some(intent.name) {
+        return Ok(None);
+    }
+    let token = thread_codec::attachment_token(bearer, &child.guid, rowid);
+    if requested.is_some_and(|value| value != token) {
+        return Ok(None);
+    }
+    let Ok(media) = super::native_media::read_direct(path, home, peer, bearer, &child.guid, &token)
+    else {
+        return Ok(None);
+    };
+    let hash: String = Sha256::digest(&media.data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if hash != intent.sha256 {
+        return Ok(None);
+    }
+    let descriptors =
+        thread_assets::attachment_descriptors(db, child.row, &child.guid, peer, bearer)?;
+    Ok(Some((child.guid, descriptors, media)))
+}
+
+pub(crate) fn folded_media(
+    path: &Path,
+    home: &Path,
+    peer: &str,
+    bearer: &[u8],
+    revision: &str,
+    ledger: &Map<String, Value>,
+    head: &str,
+    token: &str,
+) -> Result<super::native_media::Media, super::native_media::Error> {
+    use super::native_media::Error;
+    let mut db = open(path).map_err(|_| Error::Unavailable)?;
+    let txn = db.transaction().map_err(|_| Error::Unavailable)?;
+    let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| Error::Unavailable)?;
+    let head = find(&txn, chat, peer, head)
+        .map_err(|_| Error::Unavailable)?
+        .ok_or(Error::Unknown)?;
+    folded_attachment(
+        &txn,
+        chat,
+        path,
+        home,
+        peer,
+        bearer,
+        revision,
+        ledger,
+        &head,
+        Some(token),
+    )
+    .map_err(|_| Error::Unavailable)?
+    .map(|(_, _, media)| media)
+    .ok_or(Error::Unknown)
 }
 
 fn is_saved_app_row(row: &Item, ledger: &Map<String, Value>, rev: &str) -> bool {
@@ -492,7 +702,7 @@ mod tests {
         let db = Connection::open(fixture.path()).unwrap();
         let empty = Map::new();
         let q = ThreadQuery::parse(&json!({"op":"thread","lane":"instinct","limit":10})).unwrap();
-        let before = page(&fixture.path(), PEER, BEARER, REV, &empty, &q).unwrap();
+        let before = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, &empty, &q).unwrap();
         let first = &before["items"][0];
         assert_eq!(first["attachments"][0]["name"], "photo-contact.png");
         assert_eq!(
@@ -526,7 +736,7 @@ mod tests {
         let fixture_ledger = json!({(format!("instinct:{TURN}")):{"id":TURN,"lane":"instinct","text":"Held message","state":"replied","reply_revision":REV,"lane_config":{"kind":"imessage","endpoint":null},"message_guid":"sent","reply_guid":"answer"}});
         let ledger = fixture_ledger.as_object().unwrap();
         let q = ThreadQuery::parse(&json!({"op":"thread","after":after,"limit":10})).unwrap();
-        let page1 = page(&fixture.path(), PEER, BEARER, REV, ledger, &q).unwrap();
+        let page1 = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, ledger, &q).unwrap();
         let rows = page1["items"].as_array().unwrap();
         let find = |guid| rows.iter().find(|row| row["guid"] == guid).unwrap();
         assert_eq!(find("earlier")["reactions"][0]["type"], "like");
@@ -540,7 +750,7 @@ mod tests {
             INSERT INTO chat_message_join VALUES (1,6);").unwrap();
         let q2 = ThreadQuery::parse(&json!({"op":"thread","after":page1["next_after"],"limit":10}))
             .unwrap();
-        let page2 = page(&fixture.path(), PEER, BEARER, REV, ledger, &q2).unwrap();
+        let page2 = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, ledger, &q2).unwrap();
         let recalled = &page2["items"][0];
         assert_eq!(recalled["guid"], "earlier");
         assert_eq!(recalled["retracted"], true);
@@ -574,7 +784,7 @@ mod tests {
             ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"scope-receipts-v1"}))
                 .unwrap();
         let old = legacy.as_object().unwrap();
-        let restored = page(&fixture.path(), PEER, BEARER, REV, old, &q).unwrap();
+        let restored = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, old, &q).unwrap();
         let items = restored["items"].as_array().unwrap();
         assert_eq!(items[1]["text"], "Old saved text");
         assert_eq!(items[2]["text"], "Older native answer");
@@ -582,12 +792,97 @@ mod tests {
         assert!(old.get(TURN).unwrap().get("reply_revision").is_none());
         let mut other = old.clone();
         other.get_mut(TURN).unwrap()["reply_revision"] = json!("another-pairing");
-        let protected = page(&fixture.path(), PEER, BEARER, REV, &other, &q).unwrap();
+        let protected = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, &other, &q).unwrap();
         assert!(protected["items"][1]["text"].is_null());
         assert!(protected["items"][2]["turn"].is_null());
         let mut ambiguous = old.clone();
         ambiguous.insert(format!("instinct:{TURN}"), old[TURN].clone());
-        let protected = page(&fixture.path(), PEER, BEARER, REV, &ambiguous, &q).unwrap();
+        let protected = page(
+            &fixture.path(),
+            &fixture.0,
+            PEER,
+            BEARER,
+            REV,
+            &ambiguous,
+            &q,
+        )
+        .unwrap();
         assert!(protected["items"][1]["turn"].is_null());
+    }
+
+    #[test]
+    fn folded_upload_is_visible_on_the_exact_header_only_when_its_bytes_match() {
+        let fixture = Fixture::new();
+        let db = Connection::open(fixture.path()).unwrap();
+        let raw=format!("MAIRON {TURN}\nReply with exactly one first line: MAIRON {TURN} | <your reply>\n\nSent with a file");
+        db.execute("INSERT INTO message VALUES ('physical-header',2,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL)",[raw]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        let cursor = probe(&fixture.path(), PEER).unwrap().wire();
+        let root = fixture.0.join("Library/Messages/Attachments");
+        fs::create_dir_all(&root).unwrap();
+        let payload = b"fixture file bytes";
+        let file = root.join("note.txt");
+        fs::write(&file, payload).unwrap();
+        db.execute_batch("INSERT INTO message VALUES ('headerless-file',3,1,NULL,NULL,NULL,1,0,0,NULL,0,NULL,NULL);
+            INSERT INTO chat_message_join VALUES (1,3);
+            INSERT INTO attachment VALUES ('note.txt','~/Library/Messages/Attachments/note.txt','text/plain',18);
+            INSERT INTO message_attachment_join VALUES (3,2);").unwrap();
+        let sha: String = Sha256::digest(payload)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let value = json!({(format!("instinct:{TURN}")):{"id":TURN,"lane":"instinct","state":"pending","text":"Sent with a file", "reply_revision":REV,
+             "lane_config":{"kind":"imessage","endpoint":null},"message_guid":"physical-header", "timeline":{"dispatch":978307201},"upload":["note.txt","file",sha]}});
+        let ledger = value.as_object().unwrap();
+        let delta = ThreadQuery::parse(&json!({"op":"thread","after":cursor})).unwrap();
+        let read = || {
+            page(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                &delta,
+            )
+            .unwrap()
+        };
+        let result = read();
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+        assert_eq!(result["items"][0]["guid"], "physical-header");
+        let token = thread_codec::attachment_token(BEARER, "headerless-file", 2);
+        assert_eq!(result["items"][0]["attachments"][0]["id"], token);
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                "physical-header",
+                &token
+            )
+            .unwrap()
+            .data,
+            payload
+        );
+        fs::write(&file, b"different file data").unwrap();
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                "physical-header",
+                &token
+            )
+            .err(),
+            Some(super::super::native_media::Error::Unknown)
+        );
+        assert_eq!(read()["items"][0]["guid"], "headerless-file");
     }
 }

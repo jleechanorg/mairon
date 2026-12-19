@@ -4,13 +4,14 @@ set -euo pipefail
 umask 077
 
 if [[ ( $# -ne 5 && $# -ne 6 ) || $(uname -s) != Darwin ]]; then
-    echo 'usage on Mac: stage-login-probe.sh SIGNED_APP EXISTING_STATE NEW_PRIVATE_DIRECTORY TEAM_ID EXECUTABLE_SHA256 [messages|automation]' >&2
+    echo 'usage on Mac: stage-login-probe.sh SIGNED_APP EXISTING_STATE NEW_PRIVATE_DIRECTORY TEAM_ID EXECUTABLE_SHA256 [messages|automation|login]' >&2
     exit 2
 fi
 app=$1 state=$2 output=$3 team=$4 hash=$5 mode=${6:-messages}
 case "$mode" in
     messages) suffix=readiness-verification; command=chat-relay-readiness ;;
     automation) suffix=automation-verification; command=chat-relay-automation-readiness ;;
+    login) suffix=login-verification; command=chat-relay-login-readiness ;;
     *) exit 2 ;;
 esac
 [[ $app = /* && $state = /* && $output = /* && -d $state && ! -L $state && $team =~ ^[A-Z0-9]{10}$ && $hash =~ ^[a-f0-9]{64}$ ]] || exit 2

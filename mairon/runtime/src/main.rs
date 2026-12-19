@@ -21,6 +21,10 @@ fn cli() -> Result<i32, String> {
     if args.len() == 1 && arg(0)? == "chat-relay-automation-readiness" {
         return chat_relay::verify_automation();
     }
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-login-readiness" {
+        return chat_relay::verify_login_profile();
+    }
     let state = Path::new(arg(1)?);
     match arg(0)? {
         #[cfg(target_os = "macos")]

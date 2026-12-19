@@ -264,7 +264,12 @@ impl Routes {
         super::native_history::probe(path, peer)
     }
 
-    pub(crate) fn native_thread_page(&self, path: &Path, query: &ThreadQuery) -> (u16, Value) {
+    pub(crate) fn native_thread_page(
+        &self,
+        path: &Path,
+        home: &Path,
+        query: &ThreadQuery,
+    ) -> (u16, Value) {
         let source = || {
             let peer = self
                 .peer
@@ -276,6 +281,7 @@ impl Routes {
                 .map_err(|_| history::HistoryError::Unavailable)?;
             super::native_history::page(
                 path,
+                home,
                 peer,
                 self.bearer.as_bytes(),
                 &self.instinct_revision,
@@ -340,7 +346,25 @@ impl Routes {
             .peer
             .as_deref()
             .ok_or(native_media::Error::Unavailable)?;
-        native_media::read_direct(database, home, peer, self.bearer.as_bytes(), guid, token)
+        match native_media::read_direct(database, home, peer, self.bearer.as_bytes(), guid, token) {
+            Err(native_media::Error::Unknown) => {
+                let ledger = self
+                    .ledger
+                    .snapshot()
+                    .map_err(|_| native_media::Error::Unavailable)?;
+                super::native_history::folded_media(
+                    database,
+                    home,
+                    peer,
+                    self.bearer.as_bytes(),
+                    &self.instinct_revision,
+                    &ledger,
+                    guid,
+                    token,
+                )
+            }
+            other => other,
+        }
     }
 
     /// Explicit fixture background tick. No request handler calls this method.

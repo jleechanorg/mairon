@@ -59,13 +59,28 @@ impl<'a> HttpsLane<'a> {
             Some("ping") => fields.len() == 2,
             Some("status") => fields.len() == 3 && body["id"].as_str().is_some_and(canonical_uuid),
             Some("send") => {
+                fields.keys().all(|key| {
+                    matches!(
+                        key.as_str(),
+                        "op" | "lane" | "id" | "text" | "attachment" | "attachments" | "reply_to"
+                    )
+                }) && body["id"].as_str().is_some_and(canonical_uuid)
+                    && !(fields.contains_key("attachment") && fields.contains_key("attachments"))
+                    && super::external_send::valid_parent(&body["reply_to"], self.id)
+                    && body["text"].as_str().is_some_and(|text| {
+                        text.chars().count() <= 12_000
+                            && !text.contains('\0')
+                            && (!text.trim().is_empty()
+                                || fields.contains_key("attachment")
+                                || fields.contains_key("attachments"))
+                    })
+            }
+            Some("media") => {
                 fields.len() == 4
                     && body["id"].as_str().is_some_and(canonical_uuid)
-                    && body["text"].as_str().is_some_and(|text| {
-                        !text.trim().is_empty()
-                            && text.chars().count() <= 12_000
-                            && !text.contains('\0')
-                    })
+                    && body["attachment"]
+                        .as_str()
+                        .is_some_and(super::external_status::valid_attachment_id)
             }
             _ => false,
         };
@@ -116,9 +131,23 @@ impl<'a> HttpsLane<'a> {
         if !self.same_credential(lane, profile) {
             return Err(Error::Scope);
         }
-        let result =
-            self.read(&json!({"op":"send","lane":self.id,"id":draft.id(),"text":draft.text()}))?;
+        let result = self.read(&draft.http_body(self.id))?;
         scoped_status(&result, self.id, draft.id(), draft.text())
+    }
+
+    pub(crate) fn attachment(
+        &self,
+        id: &str,
+        attachment: &str,
+        kind: &str,
+    ) -> Result<super::native_media::Media, Error> {
+        let request =
+            self.request(&json!({"op":"media","lane":self.id,"id":id,"attachment":attachment}))?;
+        let response = self
+            .client
+            .execute(request)
+            .map_err(|_| Error::Unavailable)?;
+        decode_attachment(response, &self.url, kind)
     }
 
     /// Only an already-held, exact lane/id/draft may consume a remote receipt.
@@ -145,11 +174,7 @@ fn scoped_status(
     {
         return Err(Error::InvalidReply);
     }
-    // Media payloads require their own scoped reader. Do not report a
-    // partial receipt as complete or copy unknown attachment descriptors.
-    if !result["media"].is_null() && !result["media"].as_array().is_some_and(Vec::is_empty) {
-        return Err(Error::InvalidReply);
-    }
+    let media = super::external_status::clean_media(&result["media"]).ok_or(Error::InvalidReply)?;
     for key in ["message_id", "reply_id"] {
         if !result[key].is_null()
             && !result[key]
@@ -160,7 +185,10 @@ fn scoped_status(
         }
     }
     let mut receipt = json!({"id":id,"lane":lane,"state":result["state"],"text":original_text});
-    for key in ["reply", "media", "message_id", "reply_id"] {
+    if result.get("media").is_some() {
+        receipt["media"] = json!(media);
+    }
+    for key in ["reply", "message_id", "reply_id"] {
         if let Some(value) = result.get(key) {
             receipt[key] = value.clone();
         }
@@ -190,6 +218,44 @@ fn pinned_client_builder() -> reqwest::blocking::ClientBuilder {
         .redirect(Policy::none())
         .connect_timeout(TIMEOUT)
         .timeout(TIMEOUT)
+}
+
+fn decode_attachment(
+    response: Response,
+    expected: &Url,
+    kind: &str,
+) -> Result<super::native_media::Media, Error> {
+    use super::native_media::{self, Media, MAX_MEDIA};
+    if response.url() != expected || !response.status().is_success() {
+        return Err(Error::Unavailable);
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_MEDIA)
+    {
+        return Err(Error::InvalidReply);
+    }
+    let raw = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(Error::InvalidReply)?;
+    let mime = native_media::media_type(Some(raw), std::path::Path::new("attachment"));
+    let mime = match kind {
+        "file" => "application/octet-stream".to_owned(),
+        "image" if mime.starts_with("image/") => mime,
+        "video" if mime.starts_with("video/") => mime,
+        _ => return Err(Error::InvalidReply),
+    };
+    let mut data = Vec::new();
+    response
+        .take(MAX_MEDIA + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| Error::Unavailable)?;
+    if data.is_empty() || data.len() > MAX_MEDIA as usize {
+        return Err(Error::InvalidReply);
+    }
+    Ok(Media { data, mime })
 }
 
 fn decode_json(response: Response, expected: &Url) -> Result<Value, Error> {
@@ -317,6 +383,57 @@ mod tests {
         assert_eq!(
             sink.accept().err().map(|e| e.kind()),
             Some(std::io::ErrorKind::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn binary_reply_checks_saved_kind_and_does_not_allow_active_image_documents() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        let exchange = |mime: &'static str, kind: &str| {
+            let source = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint =
+                Url::parse(&format!("http://{}/v1/chat", source.local_addr().unwrap())).unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = source.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut req = BufReader::new(&stream);
+                loop {
+                    let mut line = String::new();
+                    if req.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbyte").unwrap();
+            });
+            let response = pinned_client_builder()
+                .build()
+                .unwrap()
+                .post(endpoint.clone())
+                .send()
+                .unwrap();
+            let result = decode_attachment(response, &endpoint, kind);
+            server.join().unwrap();
+            result
+        };
+        let exact = exchange("image/png", "image").unwrap();
+        assert_eq!(exact.data, b"byte");
+        assert_eq!(exact.mime, "image/png");
+        assert_eq!(
+            exchange("image/svg+xml", "image").err(),
+            Some(Error::InvalidReply)
+        );
+        assert_eq!(
+            exchange("video/mp4", "image").err(),
+            Some(Error::InvalidReply)
+        );
+        assert_eq!(
+            exchange("text/html", "file").unwrap().mime,
+            "application/octet-stream"
         );
     }
 

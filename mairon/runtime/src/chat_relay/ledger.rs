@@ -435,18 +435,20 @@ impl Ledger {
     /// Claim one specific, authenticated external draft before invoking the
     /// adapter. Replays always observe the held row; no endpoint or payload
     /// from a replay can update the route. The caller holds the owner lock.
-    pub(crate) fn reserve_external_text(
+    pub(crate) fn reserve_external(
         &self,
         lane: &super::destinations::Destination,
         pairing: &[u8],
         expected_revision: &str,
-        id: &str,
-        text: &str,
+        draft: &super::external_send::Draft<'_>,
         dispatch: f64,
         may_create: bool,
     ) -> Result<bool, Error> {
+        let (id, text) = (draft.id(), draft.text());
         if !canonical_uuid(id)
-            || text.trim().is_empty()
+            || (text.trim().is_empty() && draft.signature.is_null())
+            || !super::chat_upload::valid_signature(&draft.signature)
+            || !super::external_send::valid_parent(draft.parent, lane.id())
             || text.chars().count() > 12_000
             || text.contains('\0')
             || lane.id() == "instinct"
@@ -469,8 +471,8 @@ impl Ledger {
                 || held["reply_revision"] != expected_revision
                 || held["lane_config"] != lane.ledger_config()
                 || held["app_history"] == true
-                || !held["upload"].is_null()
-                || !held["reply_to"].is_null()
+                || held["upload"] != draft.signature
+                || held["reply_to"] != *draft.parent
                 || !matches!(
                     held["state"].as_str(),
                     Some("uncertain" | "pending" | "replied")
@@ -483,8 +485,26 @@ impl Ledger {
         if !may_create {
             return Err(Error::Conflict);
         }
+        if !draft.parent.is_null() {
+            let field = draft.parent["kind"].as_str().ok_or(Error::Invalid)?;
+            let identity = &draft.parent["id"];
+            let prefix = format!("{}:", lane.id());
+            let mut matching = state.iter().filter(|(key, row)| {
+                key.starts_with(&prefix)
+                    && row[field] == *identity
+                    && row["lane"] == lane.id()
+                    && row["reply_revision"] == expected_revision
+                    && row["lane_config"] == lane.ledger_config()
+                    && matches!(row["state"].as_str(), Some("pending" | "replied"))
+                    && (field != "reply_id" || row["state"] == "replied")
+                    && row["id"] != id
+            });
+            if matching.next().is_none() || matching.next().is_some() {
+                return Err(Error::Conflict);
+            }
+        }
         state.insert(key,json!({"id":id,"lane":lane.id(),"text":text,"reply":null,"state":"uncertain","media":[],
-            "lane_config":lane.ledger_config(),"reply_revision":expected_revision,"upload":null,"reply_to":null,"timeline":{"dispatch":dispatch}}));
+            "lane_config":lane.ledger_config(),"reply_revision":expected_revision,"upload":draft.signature,"reply_to":draft.parent,"timeline":{"dispatch":dispatch}}));
         self.publish(&state)?;
         Ok(true)
     }

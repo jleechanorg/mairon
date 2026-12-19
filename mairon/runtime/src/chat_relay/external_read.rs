@@ -88,6 +88,69 @@ pub(crate) fn poll(
     })
 }
 
+pub(crate) fn attachment(
+    lane: &Destination,
+    profile: &Profile,
+    pairing: &[u8],
+    ledger: &Ledger,
+    request: &Value,
+) -> Result<super::native_media::Media, super::native_media::Error> {
+    use super::native_media::Error;
+    if lane.dot_account().is_some() {
+        return Err(Error::Unknown);
+    }
+    if request["op"] != "media"
+        || request["lane"] != lane.id()
+        || request.as_object().is_none_or(|obj| obj.len() != 4)
+    {
+        return Err(Error::Invalid);
+    }
+    let id = request["id"]
+        .as_str()
+        .filter(|id| super::ledger::canonical_uuid(id))
+        .ok_or(Error::Invalid)?;
+    let attachment = request["attachment"]
+        .as_str()
+        .filter(|id| super::external_status::valid_attachment_id(id))
+        .ok_or(Error::Invalid)?;
+    let revision = lane.revision(pairing);
+    let status = json!({"op":"status","lane":lane.id(),"id":id,"revision":revision});
+    let held =
+        Held::from_status(ledger, &status, lane, pairing).map_err(|error| match error.0 {
+            503 => Error::Unavailable,
+            _ => Error::Unknown,
+        })?;
+    let kind = held.media_kind(attachment).ok_or(Error::Unknown)?;
+    let bound = https_lane::HttpsLane::from_registry(lane, profile, pairing, &revision)
+        .map_err(|_| Error::Unavailable)?;
+    if !profile
+        .token()
+        .is_ok_and(|token| token.as_bytes() == pairing)
+        || !bound.same_credential(lane, profile)
+    {
+        return Err(Error::Unknown);
+    }
+    let media = bound
+        .attachment(id, attachment, &kind)
+        .map_err(|error| match error {
+            https_lane::Error::Unavailable => Error::Unavailable,
+            _ => Error::Unknown,
+        })?;
+    let registry = Destination::read(profile).map_err(|_| Error::Unavailable)?;
+    if !profile
+        .token()
+        .is_ok_and(|token| token.as_bytes() == pairing)
+        || !bound.same_credential(lane, profile)
+        || !registry
+            .iter()
+            .any(|candidate| candidate.id() == lane.id() && candidate.revision(pairing) == revision)
+    {
+        return Err(Error::Unknown);
+    }
+    held.observe(ledger).map_err(|_| Error::Unknown)?;
+    Ok(media)
+}
+
 fn poll_with(
     lane: &Destination,
     ledger: &Ledger,

@@ -66,23 +66,21 @@ impl Held {
             return Err(Error(409, "Receipt pairing requires verification"));
         }
         if prior["app_history"] == true
-            || !prior["upload"].is_null()
-            || !prior["reply_to"].is_null()
-            || (!prior["media"].is_null() && !prior["media"].as_array().is_some_and(Vec::is_empty))
+            || !super::chat_upload::valid_signature(&prior["upload"])
+            || !super::external_send::valid_parent(&prior["reply_to"], lane.id())
+            || (lane.dot_account().is_some()
+                && (!prior["upload"].is_null() || !prior["reply_to"].is_null()))
+            || clean_media(&prior["media"]).is_none()
         {
-            return Err(Error(
-                501,
-                "External attachments or reply targets are not implemented",
-            ));
+            return Err(Error(503, "external receipt is not verified"));
         }
-        if !prior["text"]
-            .as_str()
-            .is_some_and(|text| !text.trim().is_empty() && text.chars().count() <= 12_000)
-            || !matches!(
-                prior["state"].as_str(),
-                Some("uncertain" | "pending" | "replied")
-            )
-        {
+        if !prior["text"].as_str().is_some_and(|text| {
+            (!text.trim().is_empty() || !prior["upload"].is_null())
+                && text.chars().count() <= 12_000
+        }) || !matches!(
+            prior["state"].as_str(),
+            Some("uncertain" | "pending" | "replied")
+        ) {
             return Err(Error(503, "chat unavailable"));
         }
         let held = Self {
@@ -105,6 +103,17 @@ impl Held {
 
     pub(crate) fn cached_final(&self) -> Option<Value> {
         self.final_receipt.then(|| public_receipt(&self.prior))
+    }
+
+    pub(crate) fn media_kind(&self, attachment: &str) -> Option<String> {
+        if !self.final_receipt {
+            return None;
+        }
+        clean_media(&self.prior["media"])?
+            .into_iter()
+            .find(|item| item["id"] == attachment)?["kind"]
+            .as_str()
+            .map(str::to_owned)
     }
 
     pub(crate) fn observe(self, ledger: &Ledger) -> Result<Value, Error> {
@@ -138,6 +147,8 @@ impl Held {
             }
             if state == "replied" {
                 updated["reply"] = result["reply"].clone();
+                updated["media"] = json!(clean_media(&result["media"])
+                    .ok_or(Error(502, "destination returned unverified media"))?);
                 if let Some(track) = result["track"].as_str().filter(|track| safe_track(track)) {
                     updated["track"] = json!(track);
                 }
@@ -158,19 +169,21 @@ fn validate_receipt<'a>(prior: &Value, result: &'a Value) -> Result<&'a str, Err
     if result["id"] != prior["id"]
         || result["lane"] != prior["lane"]
         || result["text"] != prior["text"]
-        || (!result["media"].is_null() && !result["media"].as_array().is_some_and(Vec::is_empty))
     {
         return Err(invalid);
     }
+    let media = clean_media(&result["media"])
+        .ok_or(Error(502, "destination returned an invalid receipt"))?;
     let state = result["state"]
         .as_str()
         .filter(|state| matches!(*state, "pending" | "uncertain" | "replied"))
         .ok_or(Error(502, "destination returned an invalid state"))?;
     if (state == "replied"
-        && !result["reply"]
-            .as_str()
-            .is_some_and(|text| !text.trim().is_empty() && text.len() <= 65_536))
-        || (state != "replied" && (!result["reply"].is_null() || !result["reply_id"].is_null()))
+        && !result["reply"].as_str().is_some_and(|text| {
+            text.len() <= 65_536 && (!text.trim().is_empty() || !media.is_empty())
+        }))
+        || (state != "replied"
+            && (!result["reply"].is_null() || !result["reply_id"].is_null() || !media.is_empty()))
     {
         return Err(invalid);
     }
@@ -186,6 +199,33 @@ fn validate_receipt<'a>(prior: &Value, result: &'a Value) -> Result<&'a str, Err
     Ok(state)
 }
 
+pub(crate) fn valid_attachment_id(id: &str) -> bool {
+    !id.trim().is_empty() && id.len() <= 256 && id == id.trim() && !id.chars().any(char::is_control)
+}
+
+pub(crate) fn clean_media(raw: &Value) -> Option<Vec<Value>> {
+    if raw.is_null() {
+        return Some(Vec::new());
+    }
+    let entries = raw.as_array().filter(|items| items.len() <= 32)?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut output = Vec::new();
+    for item in entries {
+        let id = item["id"].as_str().filter(|id| valid_attachment_id(id))?;
+        let kind = item["kind"]
+            .as_str()
+            .filter(|kind| matches!(*kind, "image" | "video" | "file"))?;
+        if !ids.insert(id)
+            || (!item["label"].is_null()
+                && !matches!(item["label"].as_str(), Some("before" | "after")))
+        {
+            return None;
+        }
+        output.push(json!({"id":id,"kind":kind,"label":item["label"]}));
+    }
+    Some(output)
+}
+
 fn safe_track(track: &str) -> bool {
     let mut bytes = track.bytes();
     (2..=81).contains(&track.len())
@@ -196,7 +236,7 @@ fn safe_track(track: &str) -> bool {
 }
 
 fn public_receipt(row: &Value) -> Value {
-    let mut receipt = json!({"id":row["id"],"lane":row["lane"],"text":row["text"],"state":row["state"],"reply":row["reply"],"media":[]});
+    let mut receipt = json!({"id":row["id"],"lane":row["lane"],"text":row["text"],"state":row["state"],"reply":row["reply"],"media":clean_media(&row["media"]).unwrap_or_default()});
     for field in ["message_id", "reply_id"] {
         if row[field].is_string() {
             receipt[field] = row[field].clone();

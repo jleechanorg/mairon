@@ -30,7 +30,9 @@ pub(crate) fn refresh_plain(
     let turn = snapshot.get(&key).ok_or_else(unavailable)?;
     if turn["reply_revision"] != revision
         || !turn["upload"].is_null()
-        || !turn["reply_to"].is_null()
+        || (!turn["reply_to"].is_null()
+            && (turn["app_history"] != true
+                || super::app_parent::Parent::parse(&turn["reply_to"]).is_none()))
         || !turn["media"].as_array().is_some_and(Vec::is_empty)
     {
         return Err(status::Error(501, "reply media or parent is not verified"));

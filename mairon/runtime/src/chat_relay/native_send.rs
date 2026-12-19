@@ -112,6 +112,14 @@ impl<'a> Prepared<'a> {
     /// Atomically reserve before invoking the adapter; an uncertain or failed
     /// exact prior reservation is observed, never sent again.
     pub(crate) fn commit(self, ledger: &Ledger) -> Result<(), Error> {
+        self.commit_with_parent(ledger, None)
+    }
+
+    pub(crate) fn commit_with_parent(
+        self,
+        ledger: &Ledger,
+        parent: Option<&super::app_parent::Parent>,
+    ) -> Result<(), Error> {
         inspect_program(&self.program)?;
         // The profile and Messages chat may have changed while preparing the
         // turn. Never reserve for a stale target or silently pick a new one.
@@ -136,12 +144,13 @@ impl<'a> Prepared<'a> {
                 .duration_since(UNIX_EPOCH)
                 .map_or(f64::NAN, |duration| duration.as_secs_f64())
         };
-        send_receipt::dispatch(
+        send_receipt::dispatch_with_parent(
             ledger,
             &self.id,
             &self.text,
             &self.revision,
             self.from_app,
+            parent,
             unix_time,
             || {
                 imsg_process::run(
@@ -156,12 +165,13 @@ impl<'a> Prepared<'a> {
     }
 }
 
-/// An unported attachment/parent must never degrade to a plain dispatch.
+/// Validate the installed plain app shape. App parents are logical links;
+/// unported native parents and attachments never degrade into a plain send.
 pub(crate) fn plain_shape<'a>(
     body: &'a serde_json::Value,
     from_app: bool,
     revision: &str,
-) -> Result<(&'a str, &'a str), super::status::Error> {
+) -> Result<(&'a str, &'a str, Option<super::app_parent::Parent>), super::status::Error> {
     use super::status::Error;
     let fields = body.as_object().ok_or(Error(400, "invalid request"))?;
     let id = body["id"]
@@ -187,13 +197,23 @@ pub(crate) fn plain_shape<'a>(
     {
         return Err(Error(409, "Destination changed"));
     }
-    if fields
-        .keys()
-        .any(|key| !matches!(key.as_str(), "op" | "id" | "lane" | "revision" | "text"))
-    {
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "op" | "id" | "lane" | "revision" | "text" | "reply_to"
+        )
+    }) {
         return Err(Error(422, "attachment or reply target is not implemented"));
     }
-    Ok((id, draft))
+    let parent = match body.get("reply_to") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(raw) if from_app => Some(
+            super::app_parent::Parent::parse(raw)
+                .ok_or(Error(422, "attachment or reply target is not implemented"))?,
+        ),
+        Some(_) => return Err(Error(422, "attachment or reply target is not implemented")),
+    };
+    Ok((id, draft, parent))
 }
 
 fn inspect_program(path: &Path) -> Result<(), Error> {
@@ -240,6 +260,16 @@ mod tests {
         use serde_json::json;
         let base = json!({"op":"app_send","id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","lane":"instinct","text":"Fixture","revision":"paired"});
         assert_eq!(plain_shape(&base, true, "paired").unwrap().1, "Fixture");
+        let mut logical = base.clone();
+        logical["reply_to"] = json!({"id":"5eba3ff3-a664-4c02-9b3f-b462897aa039:reply","kind":"reply_id","lane":"instinct"});
+        assert_eq!(
+            plain_shape(&logical, true, "paired")
+                .unwrap()
+                .2
+                .unwrap()
+                .wire(),
+            logical["reply_to"]
+        );
         for field in ["attachment", "attachments", "reply_to"] {
             let mut unsupported = base.clone();
             unsupported[field] = json!({"synthetic":true});
@@ -340,5 +370,52 @@ printf '%s\n' '{"status":"sent"}'
         assert_eq!(turn["state"], "pending");
         assert_eq!(turn["text"], draft);
         assert!(turn["message_guid"].is_null());
+        let child = "5eba3ff3-a664-4c02-9b3f-b462897aa039";
+        let logical_parent = super::super::app_parent::Parent::parse(
+            &serde_json::json!({"id":id,"kind":"message_id","lane":"instinct"}),
+        )
+        .unwrap();
+        let missing_answer = super::super::app_parent::Parent::parse(
+            &serde_json::json!({"id":format!("{id}:reply"),"kind":"reply_id","lane":"instinct"}),
+        )
+        .unwrap();
+        let prepare = || {
+            Prepared::bind(
+                owner.profile(),
+                &db,
+                peer,
+                &stub,
+                &revision,
+                child,
+                "follow up",
+                true,
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            prepare().commit_with_parent(&ledger, Some(&missing_answer)),
+            Err(Error::Ledger(ledger::Error::Conflict))
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("count")).unwrap(),
+            "dispatched\n"
+        );
+        let payload = format!("MAIRON {child}\nReply with exactly one first line: MAIRON {child} | <your reply>\n\nConfigured destinations: fixture (Fixture Dot).\n\nfollow up");
+        fs::write(root.join("expected"), payload).unwrap();
+        for _ in 0..2 {
+            prepare()
+                .commit_with_parent(&ledger, Some(&logical_parent))
+                .unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("count")).unwrap(),
+            "dispatched\ndispatched\n"
+        );
+        let saved = ledger.snapshot().unwrap();
+        assert_eq!(
+            saved[&format!("instinct:{child}")]["reply_to"],
+            logical_parent.wire()
+        );
+        assert_eq!(saved[&format!("instinct:{child}")]["state"], "pending");
     }
 }

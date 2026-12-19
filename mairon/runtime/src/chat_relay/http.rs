@@ -1,5 +1,6 @@
 use super::{
-    history,
+    app_history, history,
+    ledger::Ledger,
     lifecycle::{Owner, OwnerError},
     messages,
     thread_codec::ThreadQuery,
@@ -19,6 +20,7 @@ pub(crate) struct FixtureHttp {
     pub(crate) server: Server,
     bearer: String,
     peer: Option<String>,
+    ledger: Ledger,
     // Kept after the server so server shutdown completes before relinquishing ownership.
     _owner: Owner,
 }
@@ -47,6 +49,7 @@ impl FixtureHttp {
             server,
             bearer,
             peer,
+            ledger: Ledger::new(state),
             _owner: owner,
         })
     }
@@ -127,6 +130,27 @@ impl FixtureHttp {
                     ),
                 },
             },
+            Operation::AppHistory => {
+                let revision = app_history::instinct_revision(
+                    self.bearer.as_bytes(),
+                    self.peer.as_deref().unwrap_or(""),
+                );
+                match self
+                    .ledger
+                    .snapshot()
+                    .map_err(|_| app_history::Error(503, "Saved history is unavailable"))
+                    .and_then(|snapshot| {
+                        app_history::read(
+                            &snapshot,
+                            &action.payload,
+                            &revision,
+                            self.bearer.as_bytes(),
+                        )
+                    }) {
+                    Ok(page) => (200, page),
+                    Err(app_history::Error(code, message)) => (code, json!({"error":message})),
+                }
+            }
             // Incomplete methods are not routed to Python or to a live backend.
             _ => (
                 501,

@@ -167,6 +167,7 @@ impl StagedService {
             .set_nonblocking(true)
             .map_err(|_| "loopback listener unavailable")?;
         super::chat_upload::reap_orphans(&login.state, std::time::SystemTime::now());
+        routes.refresh_instinct_presence(&login.database, || 0);
         Ok(Self {
             listener,
             routes: Arc::new(routes),
@@ -190,6 +191,7 @@ impl StagedService {
         let large_body_capacity = Arc::new(Semaphore::new(1));
         let mut workers = JoinSet::new();
         let mut reply_work = JoinSet::new();
+        let mut external_work: JoinSet<()> = JoinSet::new();
         let mut scan = Some(super::native_status::Scan::default());
         let mut reply_tick = tokio::time::interval(Duration::from_secs(2));
         reply_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -206,6 +208,15 @@ impl StagedService {
                 biased;
                 _ = &mut stop => break Ok(()),
                 _ = workers.join_next(), if !workers.is_empty() => {},
+                _ = external_work.join_next(), if !external_work.is_empty() => {},
+                _ = self.routes.external_refresh_requested(), if reply_scan_enabled && external_work.is_empty()=>{
+                    #[cfg(target_os="macos")]
+                    if let Context::Login(login)=&self.context {
+                        let routes=Arc::clone(&self.routes);
+                        let login=Arc::clone(login);
+                        external_work.spawn_blocking(move||routes.probe_external_presence(&login.home,||started.elapsed().as_secs()));
+                    }
+                }
                 completed = reply_work.join_next(), if !reply_work.is_empty() => {
                     scan = Some(completed.and_then(Result::ok).unwrap_or_default());
                 }
@@ -215,6 +226,7 @@ impl StagedService {
                         let routes = Arc::clone(&self.routes);
                         let context = self.context.clone();
                         reply_work.spawn_blocking(move || {
+                            routes.refresh_instinct_presence(context.database(),||started.elapsed().as_secs());
                             routes.scan_login_replies(&mut batch, context.database());
                             batch
                         });
@@ -246,11 +258,13 @@ impl StagedService {
             tokio::join!(
                 async { while workers.join_next().await.is_some() {} },
                 async { while reply_work.join_next().await.is_some() {} },
+                async { while external_work.join_next().await.is_some() {} },
             );
         })
         .await;
         workers.abort_all();
         reply_work.abort_all();
+        external_work.abort_all();
         result
     }
 }
@@ -465,17 +479,24 @@ async fn respond(
             return Ok(reply(code, body));
         }
     }
-    let login_lanes = context.scans_replies() && request.operation == wire::Operation::Lanes;
-    if !login_lanes
-        && !matches!(
-            request.operation,
-            wire::Operation::Readiness
-                | wire::Operation::Ping
-                | wire::Operation::Thread
-                | wire::Operation::Status
-                | wire::Operation::AppHistory
-        )
-    {
+    if context.scans_replies() && request.operation == wire::Operation::Lanes {
+        let now = started.elapsed().as_secs();
+        let (code, body) = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            routes.lane_snapshot(now, true)
+        })
+        .await
+        .unwrap_or((503, json!({"error":"relay unavailable"})));
+        return Ok(reply(code, body));
+    }
+    if !matches!(
+        request.operation,
+        wire::Operation::Readiness
+            | wire::Operation::Ping
+            | wire::Operation::Thread
+            | wire::Operation::Status
+            | wire::Operation::AppHistory
+    ) {
         return Ok(reply(
             501,
             json!({"error":"operation not implemented in fixture"}),

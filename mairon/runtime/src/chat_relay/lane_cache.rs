@@ -25,6 +25,15 @@ pub(crate) struct Refresh {
     serial: u64,
 }
 
+impl Refresh {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
 impl<T> LaneCache<T> {
     pub(crate) fn new(refresh_after: u64, usable_for: u64, probe_timeout: u64) -> Self {
         assert!(refresh_after > 0 && usable_for >= refresh_after && probe_timeout > 0);
@@ -40,6 +49,15 @@ impl<T> LaneCache<T> {
     /// The caller obtains lane revisions from an owner-scoped configuration
     /// snapshot, never from the client's request or from the remote response.
     pub(crate) fn prepare(&mut self, lanes: &[(String, String)], now: u64) -> Vec<Refresh> {
+        self.prepare_limit(lanes, now, usize::MAX)
+    }
+
+    pub(crate) fn prepare_limit(
+        &mut self,
+        lanes: &[(String, String)],
+        now: u64,
+        limit: usize,
+    ) -> Vec<Refresh> {
         let present: HashSet<&str> = lanes.iter().map(|(id, _)| id.as_str()).collect();
         self.cache.retain(|id, _| present.contains(id.as_str()));
         let mut work = Vec::new();
@@ -62,7 +80,8 @@ impl<T> LaneCache<T> {
             {
                 slot.in_flight = None;
             }
-            if slot.in_flight.is_none()
+            if work.len() < limit
+                && slot.in_flight.is_none()
                 && slot
                     .value
                     .as_ref()
@@ -107,5 +126,28 @@ impl<T> LaneCache<T> {
         slot.value = Some((now, value));
         slot.in_flight = None;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn external_discovery_bounds_fanout_and_enforces_the_same_scope_refresh_window() {
+        let lanes: Vec<_> = (0..12)
+            .map(|n| (format!("lane{n}"), "exact".into()))
+            .collect();
+        let mut cache = LaneCache::new(3600, 3660, 55);
+        let first = cache.prepare_limit(&lanes, 0, 8);
+        assert_eq!(first.len(), 8);
+        let next = cache.prepare_limit(&lanes, 0, 8);
+        assert_eq!(next.len(), 4);
+        for lease in first.into_iter().chain(next) {
+            assert!(cache.finish(lease, 1, true));
+        }
+        assert!(cache.prepare_limit(&lanes, 3600, 8).is_empty());
+        assert_eq!(cache.prepare_limit(&lanes, 3601, 8).len(), 8);
+        assert_eq!(cache.peek("lane0", "exact", 3601), Some(&true));
+        assert_eq!(cache.peek("lane0", "other", 3601), None);
     }
 }

@@ -227,6 +227,36 @@ impl Routes {
         }
     }
 
+    pub(crate) fn status_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.ledger.changes()
+    }
+
+    pub(crate) fn native_status_snapshot(
+        &self,
+        body: &Value,
+        database: &Path,
+        home: Option<&Path>,
+    ) -> (u16, Value) {
+        let Some(peer) = self.peer.as_deref() else {
+            return (503, json!({"error":"chat destination is unavailable"}));
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(f64::NAN, |elapsed| elapsed.as_secs_f64());
+        match super::native_status::refresh_owned(
+            &self.ledger,
+            body,
+            &self.instinct_revision,
+            database,
+            home,
+            peer,
+            now,
+        ) {
+            Ok(value) => (200, value),
+            Err(status::Error(code, message)) => (code, json!({"error":message})),
+        }
+    }
+
     /// The native plain route remains disconnected from every listener until
     /// the deployment gate is complete. Each request here is already bound by
     /// wire authorization; this layer owns the held-ID and matching-app scope.
@@ -241,24 +271,7 @@ impl Routes {
         let Some(peer) = self.peer.as_deref() else {
             return unavailable();
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(f64::NAN, |duration| duration.as_secs_f64());
         let body = action.payload;
-        if action.operation == Operation::Status {
-            return match super::native_status::refresh_owned(
-                &self.ledger,
-                &body,
-                &self.instinct_revision,
-                &login.database,
-                Some(&login.home),
-                peer,
-                now,
-            ) {
-                Ok(receipt) => (200, receipt),
-                Err(status::Error(code, message)) => reject(code, message),
-            };
-        }
         if !matches!(action.operation, Operation::Send | Operation::AppSend) {
             return reject(501, "operation not implemented");
         }

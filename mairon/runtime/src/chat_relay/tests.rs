@@ -754,7 +754,7 @@ fn cached_turn_status_never_promotes_uncertainty_or_leaks_provider_identity() {
     assert_eq!(
         observe(&turn, &matching).unwrap(),
         json!({"id":id,"lane":"instinct","state":"pending",
-        "revision":revision,"message_id":id})
+        "revision":revision,"message_id":id,"sent_at":43})
     );
     turn["state"] = json!("removed");
     assert_eq!(

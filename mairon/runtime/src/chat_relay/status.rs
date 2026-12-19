@@ -83,6 +83,11 @@ pub(crate) fn cached(
     let mut receipt = json!({"id":id,"lane":"instinct","state":state});
     if app {
         receipt["revision"] = json!(revision);
+        if matches!(state, "pending" | "replied") {
+            if let Some(time) = accepted {
+                receipt["sent_at"] = time.clone();
+            }
+        }
     } else {
         let text = turn["text"]
             .as_str()

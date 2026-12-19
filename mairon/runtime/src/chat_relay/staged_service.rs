@@ -31,6 +31,7 @@ const MARKER: &[u8] = b"mairon-isolated-relay-replay-v1\n";
 const MAX_CONNECTIONS: usize = 8;
 const MAX_MEDIA_READS: usize = 2;
 const MAX_LONG_POLLS: usize = 4;
+const MAX_STATUS_POLLS: usize = 4;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
 const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const UPLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -43,7 +44,7 @@ const READ_ONLY_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone)]
 enum Context {
-    Isolated(Arc<PathBuf>),
+    Isolated(Arc<PathBuf>, bool),
     #[cfg(target_os = "macos")]
     Login(Arc<super::login::LoginProfile>),
 }
@@ -51,7 +52,7 @@ enum Context {
 impl Context {
     fn database(&self) -> &Path {
         match self {
-            Self::Isolated(path) => path,
+            Self::Isolated(path, _) => path,
             #[cfg(target_os = "macos")]
             Self::Login(login) => &login.database,
         }
@@ -59,7 +60,7 @@ impl Context {
 
     fn home(&self) -> Option<&Path> {
         match self {
-            Self::Isolated(path) => path.parent(),
+            Self::Isolated(path, _) => path.parent(),
             #[cfg(target_os = "macos")]
             Self::Login(login) => Some(&login.home),
         }
@@ -67,7 +68,17 @@ impl Context {
 
     fn scans_replies(&self) -> bool {
         match self {
-            Self::Isolated(_) => false,
+            Self::Isolated(..) => false,
+            #[cfg(target_os = "macos")]
+            Self::Login(_) => true,
+        }
+    }
+
+    fn native_status_enabled(&self) -> bool {
+        match self {
+            Self::Isolated(_, explicitly_testing_native_status) => {
+                *explicitly_testing_native_status
+            }
             #[cfg(target_os = "macos")]
             Self::Login(_) => true,
         }
@@ -75,7 +86,7 @@ impl Context {
 
     fn thread_wait_limit(&self) -> u64 {
         match self {
-            Self::Isolated(_) => 1500,
+            Self::Isolated(..) => 1500,
             #[cfg(target_os = "macos")]
             Self::Login(_) => 10_000,
         }
@@ -83,7 +94,7 @@ impl Context {
 
     fn timeout(&self) -> Duration {
         match self {
-            Self::Isolated(_) => CONNECTION_TIMEOUT,
+            Self::Isolated(..) => CONNECTION_TIMEOUT,
             #[cfg(target_os = "macos")]
             Self::Login(_) => LOGIN_CONNECTION_TIMEOUT,
         }
@@ -129,7 +140,7 @@ impl StagedService {
         Ok(Self {
             listener,
             routes: Arc::new(routes),
-            context: Context::Isolated(Arc::new(state.join("fixture-messages.sqlite"))),
+            context: Context::Isolated(Arc::new(state.join("fixture-messages.sqlite")), false),
         })
     }
 
@@ -175,11 +186,12 @@ impl StagedService {
         let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let media_capacity = Arc::new(Semaphore::new(MAX_MEDIA_READS));
         let thread_capacity = Arc::new(Semaphore::new(MAX_LONG_POLLS));
+        let status_capacity = Arc::new(Semaphore::new(MAX_STATUS_POLLS));
         let large_body_capacity = Arc::new(Semaphore::new(1));
         let mut workers = JoinSet::new();
         let mut reply_work = JoinSet::new();
         let mut scan = Some(super::native_status::Scan::default());
-        let mut reply_tick = tokio::time::interval(Duration::from_secs(15));
+        let mut reply_tick = tokio::time::interval(Duration::from_secs(2));
         reply_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let reply_scan_enabled = self.context.scans_replies();
         let connection_timeout = self.context.timeout();
@@ -215,10 +227,11 @@ impl StagedService {
                     let context = self.context.clone();
                     let media_capacity = Arc::clone(&media_capacity);
                     let thread_capacity = Arc::clone(&thread_capacity);
+                    let status_capacity=Arc::clone(&status_capacity);
                     let large_body_capacity = Arc::clone(&large_body_capacity);
                     workers.spawn(async move {
                         let permit = Arc::new(permit);
-                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), Arc::clone(&thread_capacity), Arc::clone(&large_body_capacity), started));
+                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), context.clone(), Arc::clone(&permit), Arc::clone(&media_capacity), Arc::clone(&thread_capacity),Arc::clone(&status_capacity), Arc::clone(&large_body_capacity), started));
                         let mut protocol = http1::Builder::new();
                         protocol.timer(TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT).keep_alive(false).max_buf_size(16 * 1024);
                         let _ = timeout(connection_timeout, protocol.serve_connection(TokioIo::new(socket), handler)).await;
@@ -263,6 +276,7 @@ async fn respond(
     permit: Arc<OwnedSemaphorePermit>,
     media_capacity: Arc<Semaphore>,
     thread_capacity: Arc<Semaphore>,
+    status_capacity: Arc<Semaphore>,
     large_body_capacity: Arc<Semaphore>,
     started: Instant,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
@@ -340,7 +354,7 @@ async fn respond(
         let result = tokio::task::spawn_blocking(move || {
             let _work_permit = permit;
             let result = match &context {
-                Context::Isolated(path) => routes.direct_fixture_media(&request.payload, path),
+                Context::Isolated(path, _) => routes.direct_fixture_media(&request.payload, path),
                 #[cfg(target_os = "macos")]
                 Context::Login(login) => routes.login_media(&request.payload, login),
             };
@@ -360,6 +374,52 @@ async fn respond(
     }
     if request.operation == wire::Operation::Thread {
         return Ok(thread_response(request, &context, routes, permit, thread_capacity).await);
+    }
+    if request.operation == wire::Operation::Status
+        && context.native_status_enabled()
+        && request
+            .payload
+            .get("lane")
+            .is_none_or(|lane| lane == "instinct")
+    {
+        let wait = request
+            .payload
+            .get("wait_ms")
+            .and_then(Value::as_u64)
+            .filter(|ms| *ms <= 10_000)
+            .unwrap_or_default();
+        let wait_slot = if wait == 0 {
+            None
+        } else {
+            Arc::clone(&status_capacity)
+                .try_acquire_owned()
+                .ok()
+                .map(Arc::new)
+        };
+        let max = if wait_slot.is_some() {
+            Duration::from_millis(wait)
+        } else {
+            Duration::ZERO
+        };
+        let change = routes.status_changes();
+        let (code, body) = super::status_wait::poll(max, change, || {
+            let routes = Arc::clone(&routes);
+            let context = context.clone();
+            let permit = Arc::clone(&permit);
+            let wait_slot = wait_slot.clone();
+            let payload = request.payload.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    let _wait_slot = wait_slot;
+                    routes.native_status_snapshot(&payload, context.database(), context.home())
+                })
+                .await
+                .unwrap_or((503, json!({"error":"relay unavailable"})))
+            }
+        })
+        .await;
+        return Ok(reply(code, body));
     }
     #[cfg(target_os = "macos")]
     if let Context::Login(login) = &context {
@@ -392,7 +452,7 @@ async fn respond(
         }
         if matches!(
             request.operation,
-            wire::Operation::Send | wire::Operation::AppSend | wire::Operation::Status
+            wire::Operation::Send | wire::Operation::AppSend
         ) {
             let login = Arc::clone(login);
             let response = tokio::task::spawn_blocking(move || {
@@ -642,6 +702,75 @@ mod tests {
         assert!(no_permit.is_none());
         drop((first, held));
         assert!(collect(input(), Some(capacity)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn authenticated_status_wire_waits_until_a_native_pair_reply_is_durable() {
+        let fixture = ProfileFixture::new();
+        let peer = "+12025550103";
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        let revision = super::super::app_history::instinct_revision(STUB_TOKEN.as_bytes(), peer);
+        fixture.write("synthetic-fixture", MARKER);
+        fixture.write("bearer", STUB_TOKEN.as_bytes());
+        fixture.write("peer", peer.as_bytes());
+        let database = fixture.0.join("fixture-messages.sqlite");
+        let db = rusqlite::Connection::open(&database).unwrap();
+        db.execute_batch("CREATE TABLE chat(chat_identifier,service_name,style,guid); CREATE TABLE handle(id);
+            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type,date,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,service);
+            CREATE TABLE chat_message_join(chat_id,message_id);
+            INSERT INTO chat VALUES ('+12025550103','iMessage',45,'fixture-chat');
+            INSERT INTO handle VALUES ('+12025550103');
+            INSERT INTO message VALUES ('fixture-out',NULL,1,0,0,3,'Fixture outbound',NULL,NULL,0,0,'iMessage');
+            INSERT INTO chat_message_join VALUES (1,1);").unwrap();
+        let initial = json!({(format!("instinct:{id}")):{"id":id,"lane":"instinct","state":"pending","app_history":true,"text":"Fixture pending","reply_revision":revision,"lane_config":{"kind":"imessage","endpoint":null},"message_guid":"fixture-out","media":[],"timeline":{"dispatch":978307201,"accepted":978307204}}});
+        fixture.write("chat-ledger.json", initial.to_string().as_bytes());
+        let mut service = StagedService::prepare(&fixture.0).unwrap();
+        // Only compiled in this test. The replay CLI does not enable writes.
+        service.context = Context::Isolated(Arc::new(database), true);
+        let (ready, listen) = oneshot::channel();
+        let (stop, stopping) = oneshot::channel();
+        let worker = tokio::spawn(
+            service.serve(|address| ready.send(address).unwrap(), async {
+                let _ = stopping.await;
+            }),
+        );
+        let address = listen.await.unwrap();
+        let payload =
+            json!({"op":"status","lane":"instinct","id":id,"revision":revision,"wait_ms":1800})
+                .to_string();
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        stream.write_all(format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\nContent-Length: {}\r\n\r\n{payload}",payload.len()).as_bytes()).await.unwrap();
+        let mut body = Vec::new();
+        let mut wait = std::pin::pin!(stream.read_to_end(&mut body));
+        assert!(timeout(Duration::from_millis(110), &mut wait)
+            .await
+            .is_err());
+        db.execute("INSERT INTO message VALUES ('fixture-reply',1,0,0,0,7,?1,NULL,'fixture-out',0,0,'iMessage')",[format!("MAIRON {id} | Wire fixture response")]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        timeout(Duration::from_secs(1), wait)
+            .await
+            .unwrap()
+            .unwrap();
+        let wire = std::str::from_utf8(&body).unwrap();
+        assert!(wire.starts_with("HTTP/1.1 200"));
+        let receipt: Value = serde_json::from_str(wire.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(receipt["state"], "replied");
+        assert_eq!(receipt["message_id"], id);
+        assert_eq!(receipt["sent_at"], 978307204);
+        assert!(receipt.get("message_guid").is_none());
+        let saved: Value =
+            serde_json::from_slice(&fs::read(fixture.0.join("chat-ledger.json")).unwrap()).unwrap();
+        assert_eq!(
+            saved[&format!("instinct:{id}")]["reply_guid"],
+            "fixture-reply"
+        );
+        assert_eq!(
+            saved[&format!("instinct:{id}")]["reply"],
+            "Wire fixture response"
+        );
+        stop.send(()).unwrap();
+        worker.await.unwrap().unwrap();
     }
 
     #[tokio::test]

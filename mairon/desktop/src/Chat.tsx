@@ -49,6 +49,7 @@ import {
   saveComposer,
   saveThread,
   saveTurns,
+  shouldPollTurn,
   threadList,
   uncoveredTurns,
   withoutTurn,
@@ -83,6 +84,7 @@ type TurnResponse = {
   message_id?: string;
   reply_id?: string;
   reply_to?: ChatReplyTarget;
+  verification?: unknown;
 };
 type AttachmentInput = { kind: string; name: string; data: string };
 type DeliveryError = Error & { notSent?: boolean };
@@ -787,8 +789,19 @@ export default function Chat({ icon }: { icon: string }) {
   );
   const applyReceipt = useCallback(
     (laneId: string, id: string, result: TurnResponse) => {
-      const { delivery_failure: diagnostic, ...receipt } = result;
+      const { delivery_failure: diagnostic, verification, ...receipt } = result;
       const change: Partial<ChatTurn> = { ...receipt };
+      if (verification === "archived" && laneId !== "instinct") {
+        change.archived = true;
+        const old = turnsRef.current[laneId]?.find((turn) => turn.id === id);
+        if (old) setQuotes((current) => {
+          const active = current[laneId];
+          const target = active?.kind === "reply_id" ? old.replyId : old.messageId;
+          return active?.lane === laneId && active.id === target
+            ? { ...current, [laneId]: null }
+            : current;
+        });
+      }
       if (result.state === "failed" || result.state === "uncertain") {
         const cause = deliveryCause(diagnostic);
         if (cause) change.error = cause;
@@ -816,7 +829,7 @@ export default function Chat({ icon }: { icon: string }) {
           if (
             stopped ||
             !turnsRef.current[lane]?.some(
-              (t) => t.id === id && ["pending", "uncertain"].includes(t.state),
+              (t) => t.id === id && shouldPollTurn(t),
             )
           )
             break;
@@ -835,7 +848,7 @@ export default function Chat({ icon }: { icon: string }) {
               throw Error("Mismatched receipt");
             if (stopped) break;
             applyReceipt(lane, id, result);
-            if (result.state === "replied" || result.state === "failed") break;
+            if ((lane !== "instinct" && result.verification === "archived") || result.state === "replied" || result.state === "failed") break;
             delay = lane === "instinct" ? POLL_MIN : 2200;
           } catch {
             delay = Math.min(POLL_MAX, Math.max(POLL_ERROR_MIN, delay * 2));
@@ -848,7 +861,7 @@ export default function Chat({ icon }: { icon: string }) {
     const timer = setInterval(() => {
       for (const messages of Object.values(turnsRef.current))
         for (const turn of messages) {
-          if (turn.state === "uncertain" || turn.state === "pending")
+          if (shouldPollTurn(turn))
             void poll(turn);
         }
     }, 250);
@@ -1176,7 +1189,7 @@ export default function Chat({ icon }: { icon: string }) {
   };
 
   const quoteReply = (turn: ChatTurn, kind: "reply_id" | "message_id") => {
-    if (lane?.threaded_replies !== true) return;
+    if (turn.archived || lane?.threaded_replies !== true) return;
     const id = kind === "reply_id" ? turn.replyId : turn.messageId;
     const quoted = kind === "reply_id" ? turn.reply : turn.text;
     if (!id || !quoted || turn.lane !== selectedLane) return;
@@ -1233,7 +1246,9 @@ export default function Chat({ icon }: { icon: string }) {
         <View className="chat-message__meta">
           <Text>{formatTime(turn.createdAt)}</Text>
           <Text className={"chat-state chat-state--" + turn.state}>
-            {turn.state === "queued"
+            {turn.archived
+              ? "Archived"
+              : turn.state === "queued"
               ? "Queued"
               : turn.state === "replied"
                 ? "Sent"
@@ -1407,7 +1422,13 @@ export default function Chat({ icon }: { icon: string }) {
           <button onClick={() => cancelQueued(turn)}>Cancel</button>
         </div>
       )}
-      {turn.state === "uncertain" && (
+      {turn.archived && turn.state !== "replied" && (
+        <View className="chat-delivery-note">
+          <Clock3 size={14} />
+          <Text>Archived before a reply was verified. No new check was made.</Text>
+        </View>
+      )}
+      {!turn.archived && turn.state === "uncertain" && (
         <View className="chat-delivery-note">
           <Clock3 size={14} />
           <Text>

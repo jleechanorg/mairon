@@ -33,6 +33,7 @@ export type ChatTurn = {
   messageId?: string;
   replyId?: string;
   revision?: string;
+  archived?: true;
 };
 
 export type ChatReplyTarget = {
@@ -191,10 +192,22 @@ export function withoutTurn(
   return { ...turns, [lane]: (turns[lane] ?? []).filter((turn) => turn.id !== id) };
 }
 
+export function shouldPollTurn(turn: ChatTurn): boolean {
+  return !turn.archived && (turn.state === "pending" || turn.state === "uncertain");
+}
+
 export function mergeTurn(
   previous: ChatTurn,
   next: Partial<ChatTurn>,
 ): ChatTurn {
+  if (previous.archived) return previous;
+  if (next.archived) {
+    return {
+      id: previous.id, lane: previous.lane, text: previous.text, createdAt: previous.createdAt,
+      archived: true, state: next.state ?? previous.state,
+      reply: next.state === "replied" ? next.reply : null,
+    };
+  }
   const merged = { ...previous, ...next, id: previous.id, lane: previous.lane };
   const priorRank = STATES[previous.state];
   const nextState = next.state ?? previous.state;

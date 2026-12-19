@@ -215,6 +215,9 @@ fn poll_with(
     request: &Value,
     read: impl FnOnce(&Held) -> Result<Option<Value>, Error>,
 ) -> Result<Value, Error> {
+    if let Some(receipt) = super::external_status::archived(ledger, request, lane, revision)? {
+        return Ok(receipt);
+    }
     let held = Held::from_status(ledger, request, lane, revision)?;
     if let Some(receipt) = held.cached_final() {
         return Ok(receipt);
@@ -296,5 +299,70 @@ mod tests {
             .unwrap(),
             answer
         );
+        let historic = json!({(format!("{}:{id}",lane.id())):{"id":id,"text":"Known fixture draft","reply":"Archived fixture response","state":"replied","lane":lane.id(),"lane_config":lane.ledger_config(),"message_id":"old-external-msg","reply_id":"old-external-reply"}});
+        fs::write(&stored, historic.to_string()).unwrap();
+        let from_archive = poll_with(&lane, &ledger, &rev, &received, |_| {
+            panic!("archived reply must not query a provider")
+        })
+        .unwrap();
+        assert_eq!(from_archive["verification"], "archived");
+        assert_eq!(from_archive["reply"], "Archived fixture response");
+        assert!(from_archive.get("message_id").is_none() && from_archive.get("reply_id").is_none());
+        let request = json!({"op":"send","id":id,"text":"Known fixture draft","lane":lane.id(),"revision":rev});
+        let draft = super::super::external_send::Draft::parse(&request, &lane, &rev).unwrap();
+        let replay = super::super::external_send::execute_text(
+            &lane,
+            &ledger,
+            pairing,
+            &rev,
+            &draft,
+            10.0,
+            || panic!("archived send must not preflight"),
+            |(): ()| panic!("archived send must not redispatch"),
+        )
+        .unwrap();
+        assert_eq!(replay, from_archive);
+        assert_eq!(fs::read_to_string(&stored).unwrap(), historic.to_string());
+        let changed =
+            json!({"op":"send","id":id,"text":"A different draft","lane":lane.id(),"revision":rev});
+        let changed = super::super::external_send::Draft::parse(&changed, &lane, &rev).unwrap();
+        assert_eq!(
+            super::super::external_send::execute_text(
+                &lane,
+                &ledger,
+                pairing,
+                &rev,
+                &changed,
+                10.0,
+                || panic!("bound ID conflict must not preflight"),
+                |(): ()| panic!("bound ID conflict must not redispatch"),
+            ),
+            Err(Error(409, "message ID is already bound to another turn"))
+        );
+        let stale =
+            json!({"op":"status","id":id,"lane":lane.id(),"revision":"not-the-current-revision"});
+        assert_eq!(
+            poll_with(&lane, &ledger, &rev, &stale, |_| panic!(
+                "stale archive must not contact a provider"
+            )),
+            Err(Error(409, "Destination changed"))
+        );
+        let key = format!("{}:{id}", lane.id());
+        for (field, value) in [
+            ("upload", json!({"historical":"bytes"})),
+            ("reply_to", json!({"historical":"parent"})),
+            ("media", json!([{"id":"old-media","kind":"image"}])),
+        ] {
+            let mut ineligible = historic.clone();
+            ineligible[&key][field] = value;
+            fs::write(&stored, ineligible.to_string()).unwrap();
+            assert_eq!(
+                poll_with(&lane, &ledger, &rev, &received, |_| panic!(
+                    "ineligible archive must not contact a provider"
+                )),
+                Err(Error(409, "Archived external receipt cannot be verified"))
+            );
+            assert_eq!(fs::read_to_string(&stored).unwrap(), ineligible.to_string());
+        }
     }
 }

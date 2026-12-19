@@ -301,6 +301,20 @@ pub(crate) fn execute_text<T>(
     };
     let prefix = format!("{}:{}", lane.id(), draft.id);
     let saved = ledger.snapshot().map_err(|_| unavailable())?;
+    if let Some(held) = saved
+        .get(&prefix)
+        .filter(|held| held["reply_revision"].is_null())
+    {
+        if held["text"] != draft.text
+            || held["upload"] != draft.signature
+            || held["reply_to"] != *draft.parent
+        {
+            return Err(Error(409, "message ID is already bound to another turn"));
+        }
+        if let Some(receipt) = super::external_status::archived(ledger, &request, lane, revision)? {
+            return Ok(receipt);
+        }
+    }
     if saved.contains_key(&prefix) || saved.contains_key(draft.id) {
         let fresh = ledger
             .reserve_external(lane, pairing, revision, draft, now, false)

@@ -7,6 +7,18 @@ use std::path::Path;
 
 const UNAVAILABLE: &str = "chat destination is unavailable";
 
+pub(crate) fn bound_revision(
+    lane: &Destination,
+    pairing: &[u8],
+    home: &Path,
+) -> Result<String, Error> {
+    if lane.dot_account().is_some() {
+        dot_lane::DotLane::revision(lane, pairing, home).map_err(|_| Error(503, UNAVAILABLE))
+    } else {
+        Ok(lane.revision(pairing))
+    }
+}
+
 pub(crate) fn ping(
     lane: &Destination,
     profile: &Profile,
@@ -17,11 +29,7 @@ pub(crate) fn ping(
     if lane.dot_account().is_some() {
         let bound = dot_lane::DotLane::from_registry(lane, pairing, revision, home)
             .map_err(|_| Error(503, UNAVAILABLE))?;
-        return match bound.probe() {
-            dot_lane::Presence::Available => Ok(json!({"ok":true})),
-            dot_lane::Presence::Busy => Ok(json!({"ok":true,"busy":true})),
-            dot_lane::Presence::Unverified => Err(Error(503, UNAVAILABLE)),
-        };
+        return dot_send_capabilities(&bound);
     }
     let bound = https_lane::HttpsLane::from_registry(lane, profile, pairing, revision)
         .map_err(|_| Error(503, UNAVAILABLE))?;
@@ -29,6 +37,20 @@ pub(crate) fn ping(
         .ping()
         .map(|report| public_capabilities(&report))
         .map_err(|_| Error(503, UNAVAILABLE))
+}
+
+pub(crate) fn dot_send_capabilities(bound: &dot_lane::DotLane) -> Result<Value, Error> {
+    if !bound.has_send_destination() {
+        return Err(Error(
+            409,
+            "Dot lane has no verified private chat destination",
+        ));
+    }
+    match bound.probe() {
+        dot_lane::Presence::Available => Ok(json!({"ok":true})),
+        dot_lane::Presence::Busy => Ok(json!({"ok":true,"busy":true})),
+        dot_lane::Presence::Unverified => Err(Error(503, UNAVAILABLE)),
+    }
 }
 
 pub(crate) fn poll(
@@ -40,7 +62,7 @@ pub(crate) fn poll(
     ledger: &Ledger,
     request: &Value,
 ) -> Result<Value, Error> {
-    poll_with(lane, ledger, pairing, request, |held| {
+    poll_with(lane, ledger, revision, request, |held| {
         let receipt = if lane.dot_account().is_some() {
             let bound = dot_lane::DotLane::from_registry(lane, pairing, revision, home)
                 .map_err(|_| Error(503, UNAVAILABLE))?;
@@ -79,7 +101,9 @@ pub(crate) fn poll(
             .as_bytes()
             != pairing
             || !registry.iter().any(|candidate| {
-                candidate.id() == lane.id() && candidate.revision(pairing) == revision
+                candidate.id() == lane.id()
+                    && bound_revision(candidate, pairing, home)
+                        .is_ok_and(|actual| actual == revision)
             })
         {
             return Err(Error(409, "Destination changed"));
@@ -88,31 +112,36 @@ pub(crate) fn poll(
     })
 }
 
-pub(crate) fn lane_wire(lane: &Destination, pairing: &[u8], probe: Option<&Value>) -> Value {
+pub(crate) fn lane_wire(
+    lane: &Destination,
+    pairing: &[u8],
+    revision: Option<&str>,
+    probe: Option<&Value>,
+) -> Value {
     let mut wire = lane.unverified(pairing);
+    if let Some(revision) = revision {
+        wire["revision"] = json!(revision);
+    }
+
     let Some(caps) = probe.filter(|caps| caps["ok"] == true) else {
         return wire;
     };
     wire["online"] = json!(true);
     wire["presence_state"] = json!("online");
     wire["busy"] = json!(caps["busy"] == true);
-    if caps["attachments"] == true {
-        let limit = if caps["multiple_attachments"] == true {
-            caps.get("max_attachments").map_or(10, |max| {
-                max.as_u64().filter(|n| (1..=20).contains(n)).unwrap_or(1)
-            })
-        } else {
-            1
-        };
-        wire["attachments"] = json!(true);
-        wire["multiple_attachments"] = json!(limit > 1);
-        wire["max_attachments"] = json!(limit);
-        wire["attachment_kinds"] = caps
-            .get("attachment_kinds")
-            .cloned()
-            .unwrap_or(json!(["image", "video", "file"]));
+    // The timed cache holds the already normalized result from ping; do
+    // not reinterpret malformed provider fields independently here.
+    for key in [
+        "attachments",
+        "multiple_attachments",
+        "max_attachments",
+        "attachment_kinds",
+        "threaded_replies",
+    ] {
+        if let Some(value) = caps.get(key) {
+            wire[key] = value.clone();
+        }
     }
-    wire["threaded_replies"] = json!(caps["threaded_replies"] == true);
     wire
 }
 
@@ -144,7 +173,7 @@ pub(crate) fn attachment(
     let revision = lane.revision(pairing);
     let status = json!({"op":"status","lane":lane.id(),"id":id,"revision":revision});
     let held =
-        Held::from_status(ledger, &status, lane, pairing).map_err(|error| match error.0 {
+        Held::from_status(ledger, &status, lane, &revision).map_err(|error| match error.0 {
             503 => Error::Unavailable,
             _ => Error::Unknown,
         })?;
@@ -182,11 +211,11 @@ pub(crate) fn attachment(
 fn poll_with(
     lane: &Destination,
     ledger: &Ledger,
-    pairing: &[u8],
+    revision: &str,
     request: &Value,
     read: impl FnOnce(&Held) -> Result<Option<Value>, Error>,
 ) -> Result<Value, Error> {
-    let held = Held::from_status(ledger, request, lane, pairing)?;
+    let held = Held::from_status(ledger, request, lane, revision)?;
     if let Some(receipt) = held.cached_final() {
         return Ok(receipt);
     }
@@ -197,32 +226,9 @@ fn poll_with(
 }
 
 fn public_capabilities(report: &Value) -> Value {
-    let mut safe = json!({"ok":true});
-    for key in [
-        "busy",
-        "attachments",
-        "multiple_attachments",
-        "threaded_replies",
-    ] {
-        if let Some(value) = report[key].as_bool() {
-            safe[key] = json!(value);
-        }
-    }
-    if let Some(max) = report["max_attachments"]
-        .as_u64()
-        .filter(|max| (1..=20).contains(max))
-    {
-        safe["max_attachments"] = json!(max);
-    }
-    if let Some(kinds) = report["attachment_kinds"].as_array().filter(|array| {
-        array.len() <= 3
-            && array
-                .iter()
-                .all(|kind| matches!(kind.as_str(), Some("image" | "video" | "file")))
-    }) {
-        safe["attachment_kinds"] = json!(kinds);
-    }
-    safe
+    let mut view = json!({"ok":true});
+    super::external_caps::Capabilities::from_ping(report).write_wire(&mut view);
+    view
 }
 
 #[cfg(test)]
@@ -234,7 +240,7 @@ mod tests {
             public_capabilities(
                 &json!({"ok":true,"private":"not a capability","busy":true,"attachments":true,"max_attachments":21,"attachment_kinds":["image","other"],"threaded_replies":false})
             ),
-            json!({"ok":true,"busy":true,"attachments":true,"threaded_replies":false})
+            json!({"ok":true,"busy":true,"attachments":true,"multiple_attachments":false,"max_attachments":1,"attachment_kinds":["image"],"threaded_replies":false})
         );
     }
 
@@ -266,7 +272,7 @@ mod tests {
         let received = json!({"op":"status","id":id,"lane":lane.id(),"revision":rev});
         let ledger = Ledger::new(&state);
         assert_eq!(
-            poll_with(&lane, &ledger, pairing, &received, |_| panic!(
+            poll_with(&lane, &ledger, &rev, &received, |_| panic!(
                 "unknown state cannot contact an adapter"
             )),
             Err(Error(404, "message not found"))
@@ -276,15 +282,15 @@ mod tests {
         fs::write(&stored, data.to_string()).unwrap();
         fs::set_permissions(&stored, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
-            poll_with(&lane, &ledger, pairing, &received, |_| Ok(None)).unwrap()["state"],
+            poll_with(&lane, &ledger, &rev, &received, |_| Ok(None)).unwrap()["state"],
             "uncertain"
         );
         assert_eq!(fs::read_to_string(&stored).unwrap(), data.to_string());
-        let answer=poll_with(&lane,&ledger,pairing,&received,|held|Ok(Some(json!({"id":held.id(),"lane":lane.id(),"text":held.text(),"state":"replied","reply":"Verified fixture response"})))).unwrap();
+        let answer=poll_with(&lane,&ledger,&rev,&received,|held|Ok(Some(json!({"id":held.id(),"lane":lane.id(),"text":held.text(),"state":"replied","reply":"Verified fixture response"})))).unwrap();
         assert_eq!(answer["state"], "replied");
         assert!(answer.get("lane_config").is_none());
         assert_eq!(
-            poll_with(&lane, &ledger, pairing, &received, |_| panic!(
+            poll_with(&lane, &ledger, &rev, &received, |_| panic!(
                 "final receipt cannot call an adapter"
             ))
             .unwrap(),

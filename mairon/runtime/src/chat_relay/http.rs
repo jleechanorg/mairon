@@ -183,7 +183,10 @@ impl Routes {
         let Some(lane) = registry.iter().find(|lane| lane.id() == lane_id) else {
             return reject(503, "chat destination is unavailable");
         };
-        let revision = lane.revision(pairing);
+        let revision = match super::external_read::bound_revision(lane, pairing, &login.home) {
+            Ok(revision) => revision,
+            Err(status::Error(code, reason)) => return reject(code, reason),
+        };
         if body
             .get("revision")
             .is_some_and(|supplied| supplied != &revision)
@@ -582,7 +585,11 @@ impl Routes {
         };
         let rows: Vec<_> = configured
             .iter()
-            .map(|lane| (lane.id().to_owned(), lane.revision(pairing)))
+            .filter_map(|lane| {
+                super::external_read::bound_revision(lane, pairing, home)
+                    .ok()
+                    .map(|revision| (lane.id().to_owned(), revision))
+            })
             .collect();
         let tickets = {
             let Ok(mut stored) = self.external_presence.lock() else {
@@ -606,7 +613,10 @@ impl Routes {
                         || !Destination::read(profile).is_ok_and(|routes| {
                             routes.iter().any(|candidate| {
                                 candidate.id() == ticket.id()
-                                    && candidate.revision(pairing) == ticket.revision()
+                                    && super::external_read::bound_revision(
+                                        candidate, pairing, home,
+                                    )
+                                    .is_ok_and(|current| current == ticket.revision())
                             })
                         })
                     {
@@ -620,7 +630,7 @@ impl Routes {
         });
     }
 
-    pub(crate) fn lane_snapshot(&self, now: u64, login: bool) -> (u16, Value) {
+    pub(crate) fn lane_snapshot(&self, now: u64, owner_home: Option<&Path>) -> (u16, Value) {
         let Ok(cache) = self.instinct_presence.lock() else {
             return (503, json!({"error":"chat unavailable"}));
         };
@@ -641,19 +651,18 @@ impl Routes {
             "revision":self.instinct_revision,"attachments":true,"multiple_attachments":false,"max_attachments":1,"attachment_kinds":["image","video","file"],"threaded_replies":true,"app_history":true}),
         ];
         let pairing = self.bearer.as_bytes();
-        if login {
+        if let Some(home) = owner_home {
             // Return the fast local lane before a remote probe finishes. A
             // read only signals demand; the bounded owned worker does I/O.
             self.external_refresh.notify_one();
             if let Ok(cache) = self.external_presence.lock() {
                 lanes.extend(configured.iter().map(|lane| {
-                    super::external_read::lane_wire(
-                        lane,
-                        pairing,
-                        cache
-                            .peek(lane.id(), &lane.revision(pairing), now)
-                            .and_then(Option::as_ref),
-                    )
+                    let revision = super::external_read::bound_revision(lane, pairing, home).ok();
+                    let cached = revision
+                        .as_deref()
+                        .and_then(|revision| cache.peek(lane.id(), revision, now))
+                        .and_then(Option::as_ref);
+                    super::external_read::lane_wire(lane, pairing, revision.as_deref(), cached)
                 }));
             } else {
                 lanes.extend(configured.iter().map(|lane| lane.unverified(pairing)));
@@ -717,7 +726,7 @@ impl Routes {
                     (503, json!({"error": "chat destination is unavailable"}))
                 }
             }
-            Operation::Lanes => self.lane_snapshot(now, false),
+            Operation::Lanes => self.lane_snapshot(now, None),
             Operation::Thread => match ThreadQuery::parse(&action.payload) {
                 Err(_) => (
                     400,

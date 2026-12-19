@@ -495,7 +495,7 @@ async fn respond(
         let now = started.elapsed().as_secs();
         let (code, body) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            routes.lane_snapshot(now, true)
+            routes.lane_snapshot(now, context.home())
         })
         .await
         .unwrap_or((503, json!({"error":"relay unavailable"})));

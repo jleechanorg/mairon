@@ -229,9 +229,36 @@ fn inspect_program(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+fn header(id: &str) -> String {
+    format!("MAIRON {id}\nReply with exactly one first line: MAIRON {id} | <your reply>")
+}
+
+/// A native outgoing row cannot claim a turn on UUID alone. Use the exact
+/// canonical header plus held draft, allowing only the existing route context
+/// line between them. No historical labels or private account data are parsed.
+pub(crate) fn matches_outgoing(id: &str, draft: &str, text: &str) -> bool {
+    let expected = header(id);
+    let Some(body) = text
+        .strip_prefix(&expected)
+        .and_then(|tail| tail.strip_prefix("\n\n"))
+    else {
+        return false;
+    };
+    if body == draft.trim() {
+        return true;
+    }
+    let Some((routes, sent)) = body.split_once("\n\n") else {
+        return false;
+    };
+    routes.starts_with("Configured destinations: ")
+        && routes.ends_with('.')
+        && !routes.chars().any(char::is_control)
+        && routes.len() <= 65_536
+        && sent == draft.trim()
+}
+
 fn outbound(id: &str, draft: &str, destinations: &[Destination]) -> String {
-    let mut payload =
-        format!("MAIRON {id}\nReply with exactly one first line: MAIRON {id} | <your reply>");
+    let mut payload = header(id);
     if !destinations.is_empty() {
         let labels: Vec<_> = destinations
             .iter()

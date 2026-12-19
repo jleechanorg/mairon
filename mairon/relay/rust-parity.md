@@ -43,7 +43,7 @@ The future sealed package uses a bundle-relative `BundleProgram` in `Contents/Li
 
 ## Bounded native reply adoption
 
-After production startup is allowed and the listener is held, one supervised background task advances at most four held same-pairing turns every 15 seconds. It rotates through the pending set, checks only the paired Messages SQLite chat read-only, and is drained with request workers on shutdown. A reply with both an explicit exact ID and the same native outgoing edge is adopted once; conflicting, missing, older, revoked and media-partial evidence leaves the original state unchanged. An offline replay mirrors the verified paired row shape (with fabricated values) and checks that the adopted answer remains after owner reacquisition, with no Messages DB writes. No live ledger has been reconciled by this build.
+After production startup is allowed and the listener is held, one supervised background task advances at most four held same-pairing turns every 15 seconds. It rotates through the pending set, checks only the paired Messages SQLite chat read-only, and is drained with request workers on shutdown. A reply with both an explicit exact ID and the same native outgoing edge is adopted once; conflicting, missing, older, revoked and media-partial evidence leaves the original state unchanged. If the process receipt is missing, a unique exact held draft in a locally sent, error-free outgoing Messages row can pin the native GUID and record local acceptance, but not delivery. An offline replay mirrors the verified paired row shape (with fabricated values) and checks that the adopted answer remains after owner reacquisition, with no Messages DB writes. No live ledger has been reconciled by this build.
 
 ## Gate for a real handoff
 

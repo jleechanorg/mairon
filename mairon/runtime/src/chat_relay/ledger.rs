@@ -196,6 +196,61 @@ impl Ledger {
         self.publish(&snapshot)
     }
 
+    /// Adopt a local acceptance proof already verified against the outgoing
+    /// Messages row for this exact held turn. It never asserts delivery.
+    pub(crate) fn pin_native_acceptance(
+        &self,
+        id: &str,
+        revision: &str,
+        guid: &str,
+        accepted: f64,
+    ) -> Result<bool, Error> {
+        if !canonical_uuid(id)
+            || guid.trim().is_empty()
+            || guid.len() > 128
+            || guid.chars().any(char::is_control)
+            || !accepted.is_finite()
+            || accepted < 0.0
+        {
+            return Err(Error::Invalid);
+        }
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut state = self.snapshot()?;
+        if state.contains_key(id) {
+            return Ok(false);
+        }
+        let Some(row) = state.get_mut(&format!("instinct:{id}")) else {
+            return Ok(false);
+        };
+        if row["id"] != id
+            || row["lane"] != "instinct"
+            || row["reply_revision"] != revision
+            || row["lane_config"] != json!({"kind":"imessage","endpoint":null})
+            || !matches!(row["state"].as_str(), Some("uncertain" | "pending"))
+        {
+            return Ok(false);
+        }
+        if !row["message_guid"].is_null() {
+            return Ok(row["message_guid"] == guid);
+        }
+        let time = row
+            .get_mut("timeline")
+            .and_then(Value::as_object_mut)
+            .ok_or(Error::Conflict)?;
+        if !time
+            .get("dispatch")
+            .and_then(Value::as_f64)
+            .is_some_and(|stamp| stamp.is_finite() && stamp <= accepted)
+        {
+            return Err(Error::Invalid);
+        }
+        time.entry("accepted").or_insert_with(|| json!(accepted));
+        row["message_guid"] = json!(guid);
+        row["state"] = json!("pending");
+        self.publish(&state)?;
+        Ok(true)
+    }
+
     /// Apply only a plain reply read from the exact configured peer and turn.
     /// This transitions a receipt; it never calls any dispatch or adapter code.
     pub(crate) fn record_plain_reply(
@@ -206,6 +261,23 @@ impl Ledger {
         track: Option<&str>,
         received: f64,
     ) -> Result<bool, Error> {
+        self.record_native_reply(id, revision, reply, track, received, None)
+    }
+
+    pub(crate) fn record_native_reply(
+        &self,
+        id: &str,
+        revision: &str,
+        reply: &str,
+        track: Option<&str>,
+        received: f64,
+        reply_guid: Option<&str>,
+    ) -> Result<bool, Error> {
+        if reply_guid.is_some_and(|guid| {
+            guid.trim().is_empty() || guid.len() > 128 || guid.chars().any(char::is_control)
+        }) {
+            return Err(Error::Invalid);
+        }
         if !canonical_uuid(id)
             || !received.is_finite()
             || received < 0.0
@@ -229,6 +301,12 @@ impl Ledger {
             || !matches!(turn["state"].as_str(), Some("pending" | "uncertain"))
         {
             return Ok(false);
+        }
+        if let Some(guid) = reply_guid {
+            if !turn["reply_guid"].is_null() && turn["reply_guid"] != guid {
+                return Ok(false);
+            }
+            turn["reply_guid"] = json!(guid);
         }
         let app = turn["app_history"] == true;
         let timeline = turn

@@ -25,11 +25,11 @@ pub(crate) fn refresh_plain(
 ) -> Result<Value, status::Error> {
     let unavailable = || status::Error(503, "reply readback unavailable");
     let snapshot = ledger.snapshot().map_err(|_| unavailable())?;
-    let receipt = status::cached(&snapshot, request, revision)?;
+    let mut receipt = status::cached(&snapshot, request, revision)?;
     if !matches!(receipt["state"].as_str(), Some("pending" | "uncertain")) {
         return Ok(receipt);
     }
-    let id = receipt["id"].as_str().ok_or_else(unavailable)?;
+    let id = request["id"].as_str().ok_or_else(unavailable)?;
     let key = format!("instinct:{id}");
     let turn = snapshot.get(&key).ok_or_else(unavailable)?;
     if turn["reply_revision"] != revision
@@ -45,21 +45,46 @@ pub(crate) fn refresh_plain(
         .as_f64()
         .filter(|val| val.is_finite() && *val >= 0.0)
         .ok_or_else(unavailable)?;
-    let known_guid = turn["message_guid"]
+    let mut known_guid = turn["message_guid"]
         .as_str()
-        .filter(|guid| !guid.is_empty() && guid.len() <= 128);
-    let Some(answer) = read_paired_reply(database, peer, id, known_guid, dispatch).map_err(
-        |problem| match problem {
+        .filter(|guid| valid_guid(guid))
+        .map(str::to_owned);
+    if known_guid.is_none() {
+        if let Some(draft) = turn["text"].as_str() {
+            // A read failure may still leave the separate exact tagged route
+            // available. No absence/failure is ever persisted from this path.
+            if let Ok(Some((guid, accepted))) =
+                acquire_outgoing(database, peer, id, draft, dispatch)
+            {
+                if accepted <= observed
+                    && ledger
+                        .pin_native_acceptance(id, revision, &guid, accepted)
+                        .map_err(|_| unavailable())?
+                {
+                    known_guid = Some(guid);
+                    receipt = status::cached(
+                        &ledger.snapshot().map_err(|_| unavailable())?,
+                        request,
+                        revision,
+                    )?;
+                }
+            }
+        }
+    }
+    let Some(answer) = read_paired_reply(database, peer, id, known_guid.as_deref(), dispatch)
+        .map_err(|problem| match problem {
             ReadError::Unavailable => unavailable(),
             ReadError::Ambiguous => status::Error(409, "reply evidence is ambiguous"),
             ReadError::Unported => status::Error(501, "reply content is not verified"),
-        },
-    )?
+        })?
     else {
         return Ok(receipt);
     };
-    let (body, track) = track_trailer(&answer);
-    match ledger.record_plain_reply(id, revision, body, track, observed) {
+    if answer.timestamp > observed {
+        return Ok(receipt);
+    }
+    let (body, track) = track_trailer(&answer.text);
+    match ledger.record_native_reply(id, revision, body, track, observed, Some(&answer.guid)) {
         Err(_) => return Err(unavailable()),
         Ok(_) => (), // Existing terminal outcomes win on a concurrent update.
     }
@@ -82,13 +107,84 @@ impl From<rusqlite::Error> for ReadError {
     }
 }
 
+fn valid_guid(guid: &str) -> bool {
+    !guid.trim().is_empty() && guid.len() <= 128 && !guid.chars().any(char::is_control)
+}
+
+fn acquire_outgoing(
+    path: &Path,
+    peer: &str,
+    id: &str,
+    draft: &str,
+    dispatch: f64,
+) -> Result<Option<(String, f64)>, ReadError> {
+    let mut db = messages::open_readonly(path).map_err(|_| ReadError::Unavailable)?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    db.progress_handler(1024, Some(move || Instant::now() >= deadline));
+    let txn = db.transaction()?;
+    let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| ReadError::Unavailable)?;
+    let mut stmt = txn.prepare(
+        "SELECT m.guid,m.date,
+         CASE WHEN length(CAST(m.text AS BLOB))<=131072 THEN m.text END,
+         CASE WHEN length(m.attributedBody)<=1048576 THEN m.attributedBody END
+         FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
+         WHERE j.chat_id=?1 AND m.is_from_me=1 AND m.service='iMessage'
+           AND m.is_sent=1 AND COALESCE(m.error,0)=0
+           AND COALESCE(m.date_edited,0)=0 AND COALESCE(m.date_retracted,0)=0
+           AND COALESCE(m.cache_has_attachments,0)=0
+           AND COALESCE(m.associated_message_type,0) NOT BETWEEN 2000 AND 3999
+           AND (instr(m.text,?2)>0 OR instr(m.attributedBody,CAST(?2 AS BLOB))>0)
+         LIMIT 9",
+    )?;
+    let marker = format!("MAIRON {id}");
+    let mut rows = stmt.query(params![chat, marker])?;
+    let mut observed = None;
+    let mut total = 0;
+    while let Some(row) = rows.next()? {
+        total += 1;
+        if total > 8 {
+            return Err(ReadError::Ambiguous);
+        }
+        let Some(stamp) = mac_timestamp(row.get::<_, Option<i64>>(1)?.unwrap_or_default())
+            .filter(|value| *value >= dispatch)
+        else {
+            continue;
+        };
+        let text: Option<String> = row.get(2)?;
+        let blob: Option<Vec<u8>> = row.get(3)?;
+        let Some(text) = text
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .or_else(|| blob.as_deref().and_then(decode_typed_stream))
+        else {
+            continue;
+        };
+        if !super::native_send::matches_outgoing(id, draft, text) {
+            continue;
+        }
+        let guid: String = row.get(0)?;
+        if !valid_guid(&guid) || observed.is_some() {
+            return Err(ReadError::Ambiguous);
+        }
+        observed = Some((guid, stamp));
+    }
+    Ok(observed)
+}
+
+#[derive(Debug, PartialEq)]
+struct Match {
+    guid: String,
+    text: String,
+    timestamp: f64,
+}
+
 fn read_paired_reply(
     database: &Path,
     peer: &str,
     id: &str,
     known_guid: Option<&str>,
     dispatch: f64,
-) -> Result<Option<String>, ReadError> {
+) -> Result<Option<Match>, ReadError> {
     let mut db = messages::open_readonly(database).map_err(|_| ReadError::Unavailable)?;
     let deadline = Instant::now() + Duration::from_secs(1);
     db.progress_handler(1024, Some(move || Instant::now() >= deadline));
@@ -114,7 +210,7 @@ fn read_paired_reply(
         "SELECT m.ROWID,m.date,
                 CASE WHEN length(CAST(m.text AS BLOB)) <= 65536 THEN m.text END,
                 CASE WHEN length(m.attributedBody) <= 1048576 THEN m.attributedBody END,
-                m.thread_originator_guid,COALESCE(m.cache_has_attachments,0)
+                m.thread_originator_guid,COALESCE(m.cache_has_attachments,0),m.guid
          FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
          JOIN handle h ON h.ROWID=m.handle_id
          WHERE j.chat_id=?1 AND h.id=?2 AND m.is_from_me=0 AND m.service='iMessage'
@@ -138,10 +234,11 @@ fn read_paired_reply(
         if count > 16 {
             return Err(ReadError::Ambiguous);
         }
-        let absolute = mac_timestamp(row.get::<_, Option<i64>>(1)?.unwrap_or_default());
-        if absolute.is_none_or(|timestamp| timestamp < dispatch) {
+        let Some(timestamp) = mac_timestamp(row.get::<_, Option<i64>>(1)?.unwrap_or_default())
+            .filter(|stamp| *stamp >= dispatch)
+        else {
             continue;
-        }
+        };
         let text: Option<String> = row.get(2)?;
         let blob: Option<Vec<u8>> = row.get(3)?;
         let Some(text) = text
@@ -182,7 +279,15 @@ fn read_paired_reply(
         if candidate.is_some() {
             return Err(ReadError::Ambiguous);
         }
-        candidate = Some(answer.to_owned());
+        let guid: String = row.get(6)?;
+        if !valid_guid(&guid) {
+            return Err(ReadError::Ambiguous);
+        }
+        candidate = Some(Match {
+            guid,
+            text: answer.to_owned(),
+            timestamp,
+        });
     }
     Ok(candidate)
 }
@@ -462,7 +567,11 @@ mod tests {
         );
         assert_eq!(
             read_paired_reply(&fixture.phone, PEER, ID, Some("sent-native"), BASE + 3.0),
-            Ok(Some("Native answer".into()))
+            Ok(Some(Match {
+                guid: "exact-native-edge".into(),
+                text: "Native answer".into(),
+                timestamp: BASE + 7.0
+            }))
         );
     }
 
@@ -526,5 +635,56 @@ mod tests {
         assert_eq!(row["state"], "replied");
         assert_eq!(row["reply"], "Verified fixture answer");
         assert_eq!(row["message_guid"], guid);
+    }
+
+    #[test]
+    fn eligible_sent_row_pins_guid_then_adopts_native_reply_without_process_ack() {
+        let fixture = Fixture::new();
+        let owner = Owner::acquire(&fixture.root).unwrap();
+        let ledger = Ledger::new(&fixture.root);
+        assert!(matches!(
+            ledger.reserve(ID, "Held fixture text", REV, BASE + 100.0, true),
+            Ok(Reservation::Reserved(_))
+        ));
+        let db = Connection::open(&fixture.phone).unwrap();
+        db.execute_batch(
+            "ALTER TABLE message ADD COLUMN is_sent; ALTER TABLE message ADD COLUMN error;",
+        )
+        .unwrap();
+        let insert_outgoing = |guid, text, sent| {
+            db.execute("INSERT INTO message VALUES (?1,700000000000,?2,NULL,NULL,0,NULL,1,'iMessage',0,0,0,?3,0)",params![guid,text,sent]).unwrap();
+            db.execute(
+                "INSERT INTO chat_message_join VALUES (1,?1)",
+                [db.last_insert_rowid()],
+            )
+            .unwrap();
+        };
+        let envelope = |text| {
+            format!("MAIRON {ID}\nReply with exactly one first line: MAIRON {ID} | <your reply>\n\n{text}")
+        };
+        insert_outgoing("wrong-text", envelope("Another draft"), true);
+        insert_outgoing("not-sent", envelope("Held fixture text"), false);
+        let request = json!({"op":"status","lane":"instinct","id":ID,"revision":REV});
+        let pending =
+            || refresh_plain(&ledger, &request, REV, &fixture.phone, PEER, BASE + 720.0).unwrap();
+        assert_eq!(pending()["state"], "uncertain");
+        insert_outgoing("eligible-guid", envelope("Held fixture text"), true);
+        assert_eq!(pending()["state"], "pending");
+        let key = format!("instinct:{ID}");
+        let saved = &ledger.snapshot().unwrap()[&key];
+        assert_eq!(saved["message_guid"], "eligible-guid");
+        assert_eq!(saved["timeline"]["accepted"], BASE + 700.0);
+        db.execute("INSERT INTO message VALUES ('verified-reply',701000000000,'A native reply',NULL,'eligible-guid',0,1,0,'iMessage',0,0,0,1,0)",[]).unwrap();
+        db.execute(
+            "INSERT INTO chat_message_join VALUES (1,?1)",
+            [db.last_insert_rowid()],
+        )
+        .unwrap();
+        assert_eq!(pending()["state"], "replied");
+        drop(owner);
+        let _owner = Owner::acquire(&fixture.root).unwrap();
+        let restored = Ledger::new(&fixture.root).snapshot().unwrap();
+        assert_eq!(restored[&key]["reply"], "A native reply");
+        assert_eq!(restored[&key]["reply_guid"], "verified-reply");
     }
 }

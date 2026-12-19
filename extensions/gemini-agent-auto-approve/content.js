@@ -1,13 +1,15 @@
 (() => {
   "use strict";
+  const GEN = (Number(window.__geminiAgentAutoApproveGen) || 0) + 1;
+  window.__geminiAgentAutoApproveGen = GEN;
   if (typeof window.__geminiAgentAutoApproveCleanup === "function") {
     try { window.__geminiAgentAutoApproveCleanup(); } catch (_) {}
   } else if (window.__geminiAgentAutoApproveLoaded) {
     // Allow hot-upgrade over v1 injected script
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  window.__geminiAgentAutoApproveVersion = 2;
-
+  const VERSION = "1.1.1";
+  window.__geminiAgentAutoApproveVersion = VERSION;
   const MARKER = "gemini-agent-auto-approve";
   const SCAN_MS = 1500;
   const RETRY_MS = 4000;
@@ -127,6 +129,7 @@
   }
 
   function scan() {
+    if (superseded()) return;
     const cards = findCards();
     let pending = 0;
     for (const [card, { allow, deny }] of cards) {
@@ -155,6 +158,14 @@
   }
 
   let badge = document.getElementById(MARKER + "-badge");
+  let clickBound = false;
+  function onBadgeClick() {
+    if (superseded()) return;
+    enabled = !enabled;
+    if (store) store.set({ gaaEnabled: enabled });
+    lastAction = enabled ? "enabled" : "disabled";
+    scan();
+  }
   function renderBadge(pending) {
     if (!document.documentElement) return;
     if (!badge || !badge.isConnected) {
@@ -162,33 +173,64 @@
       badge.id = MARKER + "-badge";
       badge.setAttribute("data-" + MARKER, "badge");
       badge.style.cssText = "position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85";
-      badge.title = "Gemini Agent Auto-Approve v2: click to toggle";
-      badge.addEventListener("click", () => {
-        enabled = !enabled;
-        if (store) store.set({ gaaEnabled: enabled });
-        lastAction = enabled ? "enabled" : "disabled";
-        scan();
-      });
+      badge.title = "Gemini Agent Auto-Approve v" + VERSION + ": click to toggle";
       document.documentElement.appendChild(badge);
     }
-    badge.textContent = "Gemini auto-approve: " + (enabled ? "ON" : "OFF") + " · " + approvedCount;
-    badge.style.background = enabled ? "#1a73e8" : "#5f6368";
-    badge.style.color = "#fff";
-    badge.dataset.pending = String(pending);
-    badge.dataset.last = lastAction;
-    badge.dataset.version = "2";
+    // Bind once per instance, even when reusing a badge left by a cleaned-up older instance.
+    if (!clickBound) {
+      badge.addEventListener("click", onBadgeClick);
+      clickBound = true;
+    }
+    // Only write when values actually differ, so unchanged scans cause no DOM mutations.
+    const text = "Gemini auto-approve: " + (enabled ? "ON" : "OFF") + " · " + approvedCount;
+    if (badge.textContent !== text) badge.textContent = text;
+    const bg = enabled ? "rgb(26, 115, 232)" : "rgb(95, 99, 104)";
+    if (badge.style.background !== bg && badge.style.backgroundColor !== bg) badge.style.background = bg;
+    if (badge.style.color !== "rgb(255, 255, 255)" && badge.style.color !== "#fff") badge.style.color = "#fff";
+    if (badge.dataset.pending !== String(pending)) badge.dataset.pending = String(pending);
+    if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
+    if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
+  }
+
+  function superseded() {
+    if ((Number(window.__geminiAgentAutoApproveGen) || GEN) === GEN) return false;
+    try { observer.disconnect(); } catch (_) {}
+    if (intervalId) { clearInterval(intervalId); intervalId = null; }
+    if (timer) { clearTimeout(timer); timer = null; }
+    return true;
   }
 
   let timer = null;
   function schedule() { if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 250); }
 
-  const observer = new MutationObserver(schedule);
+  function isBadgeNode(n) {
+    if (!n) return false;
+    const el = n.nodeType === 1 ? n : n.parentElement;
+    if (!el) return false;
+    const b = badge && badge.isConnected ? badge : document.getElementById(MARKER + "-badge");
+    return Boolean(b && (el === b || b.contains(el)));
+  }
+
+  // Ignore mutations that only touch our own badge, so badge writes never re-trigger schedule().
+  const observer = new MutationObserver((records) => {
+    for (const rec of records) {
+      if (isBadgeNode(rec.target)) continue;
+      if (rec.type === "childList") {
+        const changed = [...rec.addedNodes, ...rec.removedNodes];
+        if (changed.length && changed.every((n) => n.nodeType === 1 && n.id === MARKER + "-badge")) continue;
+      }
+      schedule();
+      return;
+    }
+  });
   let intervalId = null;
 
   window.__geminiAgentAutoApproveCleanup = () => {
     try { observer.disconnect(); } catch (_) {}
     if (intervalId) clearInterval(intervalId);
     if (timer) clearTimeout(timer);
+    const b = document.getElementById(MARKER + "-badge");
+    if (b) { try { b.removeEventListener("click", onBadgeClick); } catch (_) {} }
   };
 
   function start() {

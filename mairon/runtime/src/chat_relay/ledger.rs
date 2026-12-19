@@ -64,6 +64,25 @@ impl Ledger {
         dispatch: f64,
         app_history: bool,
     ) -> Result<Reservation, Error> {
+        self.reserve_with_parent(id, text, revision, dispatch, app_history, None)
+    }
+
+    /// An app reply is an in-app association, not an Apple Messages native
+    /// edge. Validate the server-issued parent identity atomically with the
+    /// new dispatch record. Only a fresh reservation can invoke an adapter.
+    pub(crate) fn reserve_with_parent(
+        &self,
+        id: &str,
+        text: &str,
+        revision: &str,
+        dispatch: f64,
+        app_history: bool,
+        parent: Option<&super::app_parent::Parent>,
+    ) -> Result<Reservation, Error> {
+        if parent.is_some() && !app_history {
+            return Err(Error::Invalid);
+        }
+        let reply_to = parent.map_or(Value::Null, super::app_parent::Parent::wire);
         if !canonical_uuid(id)
             || text.trim().is_empty()
             || text.chars().count() > 12000
@@ -82,10 +101,12 @@ impl Ledger {
             (None, Some(_)) => return Err(Error::Conflict), // Read or migrate legacy by explicit policy, not at startup.
             (Some(turn), None)
                 if turn["state"] != "removed"
+                    && turn["id"] == id
+                    && turn["lane_config"] == json!({"kind":"imessage","endpoint":null})
                     && turn["text"] == text
                     && turn["lane"] == "instinct"
                     && turn["reply_revision"] == revision
-                    && turn["reply_to"].is_null()
+                    && turn["reply_to"] == reply_to
                     && turn["upload"].is_null()
                     && (turn["app_history"] == true) == app_history =>
             {
@@ -94,9 +115,12 @@ impl Ledger {
             (Some(_), None) => return Err(Error::Conflict),
             (None, None) => (),
         }
+        if parent.is_some_and(|parent| !parent.matches(&snapshot, id, revision, dispatch)) {
+            return Err(Error::Conflict);
+        }
         let mut turn = json!({"id":id,"lane":"instinct","text":text,"reply":null,
             "state":"uncertain","media":[],"lane_config":{"kind":"imessage","endpoint":null},
-            "reply_revision":revision,"reply_to":null,"upload":null,"timeline":{"dispatch":dispatch}});
+            "reply_revision":revision,"reply_to":reply_to,"upload":null,"timeline":{"dispatch":dispatch}});
         if app_history {
             turn["app_history"] = json!(true);
         }

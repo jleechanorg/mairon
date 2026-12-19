@@ -570,47 +570,59 @@ class Imessage:
             output.append({"id": identifier, "kind": kind, "label": label})
         return output
 
-    def indexed_replies(self, database, identifiers):
-        """Use read-only, exact peer + turn lookups for text receipts outside the recent window."""
-        found = {}
+    def indexed_replies(self, database, identifiers, *, connection=None, chat_id=None):
+        """Read-only exact peer/UUID text receipts, optionally on a scoped connection."""
         if not self.peer or not identifiers:
-            return found
+            return {}
+        if connection is not None:
+            return self._indexed_replies(connection, identifiers, chat_id)
         try:
-            with closing(
-                sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)
-            ) as db:
-                for identifier in identifiers:
-                    rows = db.execute(
-                        """SELECT m.text, m.attributedBody FROM message m
-                           JOIN chat_message_join j ON j.message_id = m.rowid
-                           JOIN chat c ON c.rowid = j.chat_id
-                           JOIN handle h ON h.rowid = m.handle_id
-                           WHERE c.chat_identifier = ? AND h.id = ?
-                             AND m.is_from_me = 0 AND m.service = 'iMessage'
-                             AND m.cache_has_attachments = 0
-                             AND (m.text LIKE ?
-                                  OR instr(m.attributedBody, CAST(? AS BLOB)) > 0)
-                           ORDER BY m.date ASC, m.rowid ASC LIMIT 4""",
-                        (
-                            self.peer,
-                            self.peer,
-                            "MAIRON " + identifier + " |%",
-                            "MAIRON " + identifier,
-                        ),
-                    )
-                    for text, body in rows:
-                        text = text or decode_attributed_body(body)
-                        match = REPLY.match(text.strip()) if text else None
-                        if (
-                            match
-                            and match.group(1).lower() == identifier
-                            and match.group(2).strip()
-                        ):
-                            found[identifier] = reply_result(match.group(2).strip(), [])
-                            break
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+                return self._indexed_replies(db, identifiers, chat_id)
         except sqlite3.Error:
             # Older schemas or unavailable Messages access use the CLI reader.
             return {}
+
+    def _indexed_replies(self, db, identifiers, chat_id):
+        found = {}
+        # The HTTP reader scans a bounded candidate set using the paired chat's
+        # join index. Position is never reply evidence: require the same exact
+        # inbound peer and UUID, and leave conflicts/misses to the watcher.
+        if chat_id is None:
+            base = """SELECT m.text, m.attributedBody FROM message m
+                      JOIN chat_message_join j ON j.message_id = m.rowid
+                      JOIN chat c ON c.rowid = j.chat_id
+                      JOIN handle h ON h.rowid = m.handle_id
+                      WHERE c.chat_identifier = ? AND h.id = ?"""
+            scope = (self.peer, self.peer)
+        else:
+            base = """WITH paired_tail AS MATERIALIZED (
+                          SELECT message_id FROM chat_message_join WHERE chat_id = ?
+                          ORDER BY message_id DESC LIMIT 256
+                      )
+                      SELECT m.text, m.attributedBody FROM paired_tail j
+                      JOIN message m ON m.rowid = j.message_id
+                      JOIN handle h ON h.rowid = m.handle_id WHERE h.id = ?"""
+            scope = (chat_id, self.peer)
+        for identifier in identifiers:
+            rows = db.execute(
+                base + """ AND m.is_from_me = 0 AND m.service = 'iMessage'
+                     AND m.cache_has_attachments = 0
+                     AND (m.text LIKE ?
+                          OR instr(m.attributedBody, CAST(? AS BLOB)) > 0)
+                   ORDER BY m.date ASC, m.rowid ASC LIMIT 4""",
+                (*scope, "MAIRON " + identifier + " |%", "MAIRON " + identifier),
+            )
+            for text, body in rows:
+                text = text or decode_attributed_body(body)
+                match = REPLY.match(text.strip()) if text else None
+                if match and match.group(1).lower() == identifier and match.group(2).strip():
+                    if identifier in found:
+                        found.pop(identifier)
+                        break
+                    found[identifier] = reply_result(match.group(2).strip(), [])
+                    if chat_id is None:
+                        break
         return found
 
     def outgoing_errors(self, database, guids):
@@ -1112,6 +1124,121 @@ def create_handler(
             bearer.encode(), json.dumps(identity, sort_keys=True).encode(), "sha256"
         ).hex()
 
+    status_claim_lock = threading.Lock()
+    status_claimed = set()
+    status_slots = threading.BoundedSemaphore(4)
+
+    def wait_for_scoped_status(turn_key, identifier, request, wait_ms):
+        """Wait for or adopt the one held native text reply without calling imsg."""
+        interval = 0.25
+        query_budget = 0.075
+        deadline = time.monotonic() + (wait_ms / 1000 if wait_ms else query_budget)
+
+        def eligible(item, *, fast):
+            if not item or item.get("id") != identifier or item.get("lane") != "instinct":
+                return False
+            if item.get("state") not in ("pending", "uncertain"):
+                return False
+            if fast:
+                accepted = (item.get("timeline") or {}).get("accepted")
+                if item["state"] != "pending" or type(accepted) not in (int, float) or not math.isfinite(accepted):
+                    return False
+            lane = destinations.lane("instinct")
+            if item.get("lane_config") != {"kind": lane["kind"], "endpoint": lane.get("endpoint")}:
+                return False
+            revision = lane_revision(lane)
+            if "revision" in request and request["revision"] != revision:
+                return False
+            return not item.get("app_history") or (
+                request.get("revision") == revision and item.get("reply_revision") == revision
+            )
+
+        def acquire_before_deadline(lock):
+            remaining = deadline - time.monotonic()
+            return remaining > 0 and lock.acquire(timeout=remaining)
+
+        def act_if_current(result=None, *, fast=True):
+            if not acquire_before_deadline(store.lock):
+                return False
+            try:
+                lock = store.turn_lock(turn_key)
+            finally:
+                store.lock.release()
+            if not acquire_before_deadline(lock):
+                return False
+            try:
+                if not acquire_before_deadline(store.lock):
+                    return False
+                try:
+                    ledger = store.read()
+                    item = ledger.get(turn_key)
+                    if time.monotonic() >= deadline or not eligible(item, fast=fast):
+                        return False
+                    if result is not None and accept_reply(item, result):
+                        store.commit(turn_key, ledger)
+                    return True
+                finally:
+                    store.lock.release()
+            finally:
+                lock.release()
+
+        def pause():
+            # Don't acquire the store Condition just to sleep: even contention
+            # on an unrelated commit must not extend the status probe budget.
+            time.sleep(min(interval, max(0, deadline - time.monotonic())))
+
+        def wait_on_existing_ledger():
+            # Preserve the full remaining long-poll opportunity when native
+            # lookup cannot help, including for a valid unproven send. Never
+            # open the native DB merely to wait for the existing watcher.
+            while wait_ms and act_if_current(fast=False):
+                pause()
+
+        # Resolve the live turn, lane, and app-history revision *before* entering
+        # the read path. Check them again under the turn lock at publication.
+        if not database or not peer or not act_if_current():
+            wait_on_existing_ledger()
+            return
+        with status_claim_lock:
+            claim = turn_key not in status_claimed and status_slots.acquire(blocking=False)
+            if claim:
+                status_claimed.add(turn_key)
+        if not claim:
+            wait_on_existing_ledger()
+            return
+        try:
+            if time.monotonic() >= deadline:
+                return
+            uri = Path(database).as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0)) as db:
+                last_version = None
+                while act_if_current():
+                    # One autocommit connection, same-connection data_version.
+                    # Sample before the lookup so a racing commit cannot be missed.
+                    query_ends = min(deadline, time.monotonic() + query_budget)
+                    db.set_progress_handler(lambda: int(time.monotonic() >= query_ends), 512)
+                    version = db.execute("PRAGMA data_version").fetchone()[0]
+                    if version != last_version:
+                        last_version = version
+                        paired_chat, _ = reader.chat(db)
+                        answer = imsg.indexed_replies(database, {identifier}, connection=db,
+                                                      chat_id=paired_chat).get(identifier)
+                        if answer is not None:
+                            act_if_current(answer)
+                            return
+                    if not wait_ms or time.monotonic() >= deadline:
+                        return
+                    pause()
+        except (sqlite3.Error, ChatUnavailable):
+            # No text proof is not a delivery outcome. Release the native-read
+            # slot before waiting for the watcher to publish its own receipt.
+            pass
+        finally:
+            with status_claim_lock:
+                status_claimed.remove(turn_key)
+                status_slots.release()
+        wait_on_existing_ledger()
+
     def lane_status(lane_id):
         lane = destinations.lane(lane_id)
         attachments = lane["kind"] == "imessage"
@@ -1504,8 +1631,7 @@ def create_handler(
                     wait = body.get("wait_ms", 0)
                     if type(wait) is not int or not 0 <= wait <= 10000:
                         raise ValueError
-                    if wait:
-                        store.wait_for_reply(turn_key, wait / 1000)
+                    wait_for_scoped_status(turn_key, identifier, body, wait)
                 with store.turn_lock(turn_key):
                     ledger = store.snapshot()
                     item = ledger.get(turn_key)

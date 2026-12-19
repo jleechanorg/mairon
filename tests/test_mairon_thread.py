@@ -4,7 +4,9 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -12,7 +14,7 @@ from pathlib import Path
 from subprocess import CompletedProcess
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-from mairon_chat import create_handler
+from mairon_chat import Imessage, Store, create_handler, reconcile_replies
 from mairon_thread import APPLE_EPOCH_MS, Index, correlate, decode_attributed_body
 
 PEER = "zq9xkv7@example.test"
@@ -131,6 +133,7 @@ class Fixture(unittest.TestCase):
         self.state = Path(self.tmp.name) / "state"
         self.state.mkdir()
         self.chat = ChatDB(str(Path(self.tmp.name) / "chat.db"))
+        self.addCleanup(self.chat.db.close)
         self.runner = Runner()
         self.ledger = {}
         self.server = None
@@ -163,7 +166,8 @@ class Fixture(unittest.TestCase):
                 payload = response.read()
                 return response.status, (payload if raw else json.loads(payload))
         except urllib.error.HTTPError as error:
-            return error.code, json.loads(error.read())
+            with error:
+                return error.code, json.loads(error.read())
 
     def thread(self, **body):
         code, page = self.post({"op": "thread", "lane": "instinct", **body})
@@ -191,6 +195,290 @@ class Fixture(unittest.TestCase):
             if not more["has_more"]:
                 break
         return store, cursor
+
+
+class BackgroundStatusTests(Fixture):
+    def test_status_adopts_delayed_native_peer_reply_without_resending(self):
+        # The local HTTP handler exercises its production background mode, but
+        # no watcher is started: only a scoped status read may see this row.
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        _, outgoing_guid = self.header_row(T1, "one reserved send")
+        self.turn(T1, "one reserved send", message_guid=outgoing_guid,
+                  timeline={"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000})
+        self.turn(T2, "unrelated accepted send", timeline={"accepted": BASE_MS / 1000})
+        self.serve(background=True)
+        request = {"op": "status", "lane": "instinct", "id": T1, "wait_ms": 0}
+        self.chat.msg(f"MAIRON {T1} | wrong sender", sender=OTHER)
+        self.chat.msg(f"MAIRON {T2} | unrelated incoming")
+        self.assertEqual(self.post(request)[1]["state"], "pending")
+        arriving = threading.Timer(0.12, lambda: self.chat.msg(f"MAIRON {T1} | exact late reply"))
+        arriving.start()
+        self.addCleanup(arriving.join)
+        started = time.monotonic()
+        code, body = self.post({**request, "wait_ms": 6000})
+        self.assertEqual((code, body["state"], body.get("reply")),
+                         (200, "replied", "exact late reply"))
+        self.assertLess(time.monotonic() - started, 3.0)
+        stored = json.loads((self.state / "chat-ledger.json").read_text())
+        self.assertEqual(stored["instinct:" + T2]["state"], "pending")
+        self.assertEqual(self.runner.calls, [])
+
+
+    def test_status_scope_controls_leave_database_and_ledger_untouched(self):
+        timeline = {"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000}
+        self.turn(T1, "app draft", timeline=timeline, app_history=True)
+        self.turn(T2, "another app draft", state="removed", timeline=timeline, app_history=True)
+        self.turn(T3, "terminal draft", state="replied", timeline=timeline)
+        self.serve(background=True)
+        revision = self.post({"op": "lanes"})[1]["lanes"][0]["revision"]
+        store = Store(self.state)
+        data = store.snapshot()
+        for ident in (T1, T2):
+            data["instinct:" + ident]["reply_revision"] = revision
+        store.write(data)
+        before = store.path.read_bytes()
+        self.runner.calls.clear()
+        with mock.patch.object(Imessage, "indexed_replies", side_effect=AssertionError("native read")) as read:
+            for ident, extra, status, state in (
+                (T1, {"revision": "0" * 64}, 409, None),
+                (T2, {"revision": revision}, 200, "removed"),
+                (T3, {}, 200, "replied"),
+                ("55555555-5555-4555-8555-555555555555", {}, 404, None),
+            ):
+                with self.subTest(ident=ident):
+                    got, answer = self.post({"op": "status", "lane": "instinct", "id": ident,
+                                             "wait_ms": 800, **extra})
+                    self.assertEqual((got, answer.get("state")), (status, state))
+            read.assert_not_called()
+        self.assertEqual(store.path.read_bytes(), before)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_scope_checks_one_to_one_and_reads_preexisting_reply_at_zero_wait(self):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        self.turn(T1, "held draft", timeline={"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000})
+        group = self.chat.chat(PEER, style=43)
+        self.chat.msg(f"MAIRON {T1} | wrong chat", chat=group)
+        self.chat.msg(f"MAIRON {T1} | wrong direction", me=True)
+        self.chat.msg(f"MAIRON {T1} | wrong peer", sender=OTHER)
+        self.chat.msg(f"MAIRON {T1} | correct paired reply", body=True)
+        self.serve(background=True)
+        code, item = self.post({"op": "status", "lane": "instinct", "id": T1, "wait_ms": 0})
+        self.assertEqual((code, item["state"], item["reply"]), (200, "replied", "correct paired reply"))
+        self.assertEqual(self.runner.calls, [])
+
+    def test_conflicting_exact_texts_are_not_adopted_on_the_fast_path(self):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        self.turn(T1, "held draft", timeline={"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000})
+        self.chat.msg(f"MAIRON {T1} | first candidate")
+        self.chat.msg(f"MAIRON {T1} | conflicting candidate")
+        self.serve(background=True)
+        before = (self.state / "chat-ledger.json").read_bytes()
+        code, item = self.post({"op": "status", "lane": "instinct", "id": T1})
+        self.assertEqual((code, item["state"], item["reply"]), (200, "pending", None))
+        self.assertEqual((self.state / "chat-ledger.json").read_bytes(), before)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_commit_after_first_lookup_is_detected_on_same_database_connection(self):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        self.turn(T1, "held draft", timeline={"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000})
+        self.serve(background=True)
+        original = Imessage.indexed_replies
+        connections = []
+
+        def lookup(imsg, *args, **kwargs):
+            result = original(imsg, *args, **kwargs)
+            connections.append(kwargs["connection"])
+            if len(connections) == 1:
+                self.assertEqual(result, {})
+                # Commit after the first empty SELECT but before it returns to
+                # the status loop. The next data_version must observe it.
+                self.chat.msg(f"MAIRON {T1} | committed after empty query")
+            return result
+
+        with mock.patch.object(Imessage, "indexed_replies", new=lookup):
+            code, item = self.post({"op": "status", "lane": "instinct", "id": T1, "wait_ms": 1400})
+        self.assertEqual((code, item["state"], item["reply"]),
+                         (200, "replied", "committed after empty query"))
+        self.assertEqual(len(connections), 2)
+        self.assertIs(connections[0], connections[1])
+        self.assertEqual(self.runner.calls, [])
+
+    def test_dispatch_only_and_unaccepted_pending_never_probe_or_adopt(self):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        for ident, state, timeline in (
+            (T1, "uncertain", {"dispatch": BASE_MS / 1000}),
+            (T2, "pending", {"dispatch": BASE_MS / 1000}),
+            (T3, "uncertain", {"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000}),
+        ):
+            self.turn(ident, "held", state=state, timeline=timeline)
+            self.chat.msg(f"MAIRON {ident} | above proof threshold only for the watcher")
+        self.serve(background=True)
+        before = (self.state / "chat-ledger.json").read_bytes()
+        with mock.patch.object(Imessage, "indexed_replies", side_effect=AssertionError("native read")) as read:
+            for ident, state in ((T1, "uncertain"), (T2, "pending"), (T3, "uncertain")):
+                code, body = self.post({"op": "status", "lane": "instinct", "id": ident, "wait_ms": 25})
+                self.assertEqual((code, body["state"], body["reply"]), (200, state, None))
+            read.assert_not_called()
+        self.assertEqual((self.state / "chat-ledger.json").read_bytes(), before)
+        self.assertEqual(self.runner.calls, [])
+
+    def test_database_error_preserves_long_poll_for_delayed_watcher_commit(self):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        self.turn(T1, "held", timeline={"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000})
+        store = Store(self.state)
+        with mock.patch("mairon_chat.Store", return_value=store):
+            self.serve(background=True)
+        probe_failed = threading.Event()
+        results = []
+
+        def bad_read(*args, **kwargs):
+            probe_failed.set()
+            raise sqlite3.OperationalError("fixture schema unavailable")
+
+        def watcher_runner(command, **kwargs):
+            if command[1] == "history":
+                return CompletedProcess(command, 0, json.dumps({"sender": PEER, "is_from_me": False,
+                    "text": f"MAIRON {T1} | from the delayed watcher"}), "")
+            return self.runner(command, **kwargs)
+
+        def request():
+            results.append(self.post({"op": "status", "lane": "instinct", "id": T1, "wait_ms": 1400}))
+
+        with mock.patch.object(Imessage, "indexed_replies", side_effect=bad_read) as read:
+            thread = threading.Thread(target=request, daemon=True)
+            thread.start()
+            self.assertTrue(probe_failed.wait(1.0))
+            time.sleep(0.07)  # Commit after the failing probe, in the same HTTP wait.
+            self.assertEqual(reconcile_replies(store, Imessage(PEER, run=watcher_runner)), 1)
+            thread.join(3)
+            self.assertFalse(thread.is_alive())
+            read.assert_called_once()
+        self.assertEqual([(status, body["state"], body["reply"]) for status, body in results],
+                         [(200, "replied", "from the delayed watcher")])
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_concurrent_status_waiters_only_scan_once_for_one_turn(self):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        self.turn(T1, "held draft", timeline={"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000})
+        self.chat.msg(f"MAIRON {T1} | exact answer")
+        self.serve(background=True)
+        original = Imessage.indexed_replies
+        entered = threading.Event()
+        resume = threading.Event()
+        invocations = []
+        results = []
+
+        def read(imsg, *args, **kwargs):
+            invocations.append(1)
+            entered.set()
+            self.assertTrue(resume.wait(2))
+            return original(imsg, *args, **kwargs)
+
+        def wait():
+            results.append(self.post({"op": "status", "lane": "instinct", "id": T1, "wait_ms": 2200}))
+
+        with mock.patch.object(Imessage, "indexed_replies", new=read):
+            one = threading.Thread(target=wait, daemon=True)
+            one.start()
+            self.assertTrue(entered.wait(2))
+            two = threading.Thread(target=wait, daemon=True)
+            two.start()
+            try:
+                time.sleep(0.06)  # Let the second waiter contend while native read is held.
+            finally:
+                resume.set()
+                one.join(3)
+                two.join(3)
+            self.assertFalse(one.is_alive() or two.is_alive())
+        self.assertEqual(invocations, [1])
+        self.assertEqual([(code, item["reply"]) for code, item in results], [(200, "exact answer")] * 2)
+        self.assertEqual(self.runner.calls, [])
+
+    def check_competing_transition_wins(self, remove):
+        self.chat.db.execute("ALTER TABLE message ADD COLUMN service TEXT DEFAULT 'iMessage'")
+        self.chat.db.commit()
+        timeline = {"dispatch": BASE_MS / 1000, "accepted": BASE_MS / 1000}
+        self.turn(T1, "held app draft", timeline=timeline, app_history=True)
+        self.turn(T2, "separate held draft", timeline=timeline)
+        self.chat.msg(f"MAIRON {T1} | status lookup result")
+        store = Store(self.state)
+        with mock.patch("mairon_chat.Store", return_value=store):
+            self.serve(background=True)
+        revision = self.post({"op": "lanes"})[1]["lanes"][0]["revision"]
+        self.runner.calls.clear()
+        data = store.snapshot()
+        data["instinct:" + T1]["reply_revision"] = revision
+        store.write(data)
+        captured = threading.Event()
+        resume = threading.Event()
+        result = []
+        original = Imessage.indexed_replies
+        target = "instinct:" + T1
+
+        def lookup(imsg, *args, **kwargs):
+            candidates = original(imsg, *args, **kwargs)
+            self.assertIn(T1, candidates)
+            captured.set()
+            self.assertTrue(resume.wait(2))
+            return candidates
+
+        def watcher_history(command, **kwargs):
+            if command[1] == "history":
+                return CompletedProcess(command, 0, json.dumps({"sender": PEER, "is_from_me": False,
+                    "text": f"MAIRON {T1} | watcher won"}), "")
+            return self.runner(command, **kwargs)
+
+        def ask_status():
+            result.append(self.post({"op": "status", "lane": "instinct", "id": T1,
+                                     "revision": revision, "wait_ms": 3600}))
+
+        with mock.patch.object(Imessage, "indexed_replies", new=lookup), \
+                mock.patch.object(store, "commit", wraps=store.commit) as commit:
+            waiter = threading.Thread(target=ask_status, daemon=True)
+            waiter.start()
+            try:
+                self.assertTrue(captured.wait(2))
+                other = "instinct:" + T2
+                lock = store.turn_lock(other)
+                self.assertTrue(lock.acquire(timeout=0.2), "unrelated turn is blocked during native read")
+                try:
+                    copy = store.snapshot()
+                    copy[other]["evidence_marker"] = True
+                    store.commit(other, copy)
+                finally:
+                    lock.release()
+                if remove:
+                    code, _ = self.post({"op": "app_remove", "lane": "instinct", "id": T1, "revision": revision})
+                    self.assertEqual(code, 200)
+                else:
+                    self.assertEqual(reconcile_replies(store, Imessage(PEER, run=watcher_history)), 1)
+            finally:
+                resume.set()
+                waiter.join(timeout=4)
+            self.assertFalse(waiter.is_alive())
+            writes = [call for call in commit.call_args_list if call.args[0] == target]
+            self.assertEqual(len(writes), 1)
+        expected = "removed" if remove else "replied"
+        self.assertEqual((result[0][0], result[0][1]["state"]), (200, expected))
+        final = store.snapshot()
+        self.assertEqual(final[target]["state"], expected)
+        self.assertTrue(final["instinct:" + T2]["evidence_marker"])
+        if not remove:
+            self.assertEqual(final[target]["reply"], "watcher won")
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_watcher_wins_during_blocked_status_lookup_without_duplicate_commit(self):
+        self.check_competing_transition_wins(remove=False)
+
+    def test_tombstone_wins_during_blocked_status_lookup(self):
+        self.check_competing_transition_wins(remove=True)
 
 
 class ReaderTests(Fixture):

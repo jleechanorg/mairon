@@ -123,7 +123,7 @@ pub(crate) fn dispatch_plain(
     dispatch(ledger, id, text, revision, false, clock, adapter)
 }
 
-fn dispatch(
+pub(crate) fn dispatch(
     ledger: &Ledger,
     id: &str,
     text: &str,

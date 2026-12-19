@@ -873,7 +873,11 @@ fn dispatched_adapter_result_survives_restart_without_redispatch_or_private_outp
                     imsg_process::run(
                         Path::new("/bin/sh"),
                         &[OsString::from("-c"), OsString::from(script)],
-                        Duration::from_millis(120),
+                        if kind == "adapter_timeout" {
+                            Duration::from_millis(120)
+                        } else {
+                            Duration::from_secs(3)
+                        },
                         1024,
                     )
                 },

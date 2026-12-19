@@ -14,6 +14,7 @@ mod ledger;
 mod lifecycle;
 mod messages;
 mod native_media;
+mod native_send;
 mod native_status;
 mod reconciliation;
 mod send_receipt;

@@ -51,6 +51,11 @@ review and keep unrelated work moving. If the review requires a named reviewer o
 review does not meet that requirement. Never self-review, reuse a verdict for a different head, or waive a
 required check to get a merge through.
 
+Static subagent self-review is authorized to satisfy the independent review gate on `ai_pet`, `worldai_2d`, and
+Mairon (Jeffrey, 2026-12-18): a cold-prompt independent subagent review from a fresh context that did not write
+the change, covering the full diff and proof at the exact head. This is not the author reviewing its own work.
+`worldai_2d` cloud agents run Godot on the operator's Mac or Linux over Tailscale, not GitHub Actions CI.
+
 Do not use chunked or multipart transfers. Hand off one attachment, one gist URL, or one PR. Verify the
 destination and its audience before uploading; never move restricted content to a broader audience to make a
 handoff work. If the selected method cannot fit, switch to another authorized single-file or link route or

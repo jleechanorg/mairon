@@ -10,11 +10,25 @@ use std::{
 
 const MAX_SETTING: usize = 8192;
 
+/// Read and validate the existing relay state without claiming its listener.
+pub(crate) struct Profile {
+    directory: File,
+}
+
 /// Lock ownership outlives the listener and watcher. Closing the descriptor,
 /// even on a crash, releases it. Never unlink the lock inode at shutdown.
 pub(crate) struct Owner {
-    _lock: File,
-    directory: File,
+    lock: File,
+    profile: Profile,
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly share the open file description before
+        // close-on-exec takes effect. Release clean shutdown's lock explicitly.
+        // SAFETY: this live descriptor is owned by this guard.
+        let _ = unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,13 +40,8 @@ pub(crate) enum OwnerError {
 
 impl Owner {
     pub(crate) fn acquire(state: &Path) -> Result<Self, OwnerError> {
-        let directory = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(state)
-            .map_err(|_| OwnerError::Unavailable)?;
-        owner_private(&directory, true)?;
-        let lock = open_below(&directory, c".relay-owner.lock", true)
+        let profile = Profile::open(state)?;
+        let lock = open_below(&profile.directory, c".relay-owner.lock", true)
             .map_err(|_| OwnerError::Unavailable)?;
         owner_private(&lock, false)?;
         // SAFETY: lock is a live descriptor, held by this struct until drop.
@@ -43,10 +52,27 @@ impl Owner {
                 Err(OwnerError::Unavailable)
             };
         }
-        Ok(Self {
-            _lock: lock,
-            directory,
-        })
+        Ok(Self { lock, profile })
+    }
+
+    pub(crate) fn token(&self) -> Result<String, OwnerError> {
+        self.profile.token()
+    }
+
+    pub(crate) fn peer(&self) -> Result<Option<String>, OwnerError> {
+        self.profile.peer()
+    }
+}
+
+impl Profile {
+    pub(crate) fn open(state: &Path) -> Result<Self, OwnerError> {
+        let directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(state)
+            .map_err(|_| OwnerError::Unavailable)?;
+        owner_private(&directory, true)?;
+        Ok(Self { directory })
     }
 
     pub(crate) fn token(&self) -> Result<String, OwnerError> {

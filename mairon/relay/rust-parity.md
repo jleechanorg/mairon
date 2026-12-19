@@ -23,6 +23,12 @@ The checked `imsg` v0.5.0 command uses an explicit iMessage-only service and rep
 
 The Rust fixture records the typed adapter failure and available exit or signal in the same ledger transaction as the result. A failure proven to occur before sending can move the turn to `failed`; a timeout, ambiguous AppleScript error, partial attachment outcome, or unreadable receipt remains `uncertain` with a cause. Neither outcome replays the original turn after restart. App and desktop status display safe, locally worded descriptions rather than adapter output, which can contain message text, recipient details or paths. Production dispatch and GUID-based polling still need their own parity and replay proof.
 
+## Candidate identity and read-only staging
+
+On the authorized Mac account, `mairon/relay/stage-readiness.sh` stages a signed scratch bundle from a clean, exact checkout using an existing explicitly selected signing identity. It does not install, register, change privacy settings or start a listener. Inspect the staged SHA, identifier, team and designated requirement before using its `chat-relay-readiness STATE` command. The command reads only the existing owner's private pairing files and Messages SQLite store; it never starts a listener, calls `imsg`, or opens a ledger for writing. `listener: not_started` is expected even when `messages: ready`.
+
+A scratch build or a command run from a Terminal/SSH context is not an Aqua/launchd consent receipt. Prove the final packaged helper's own TCC identity in the intended per-user login job before claiming readiness. The service entry point, login persistence, one-listener tests, paired application and end-to-end rollout are still gated.
+
 ## Gate for a real handoff
 
 The current relay, its login context, the owner's OS settings, `/v1/chat` origin and paired Mac user app stay untouched until a tested replacement and an owner-agreed window exist. Inspect canonical and installed drift through receipts or a sanitized synthetic fixture, never by packaging live state. Maintain the same credentials, store, conversation and Serve routes. The older Python supervisor PR stays unmerged as fallback.

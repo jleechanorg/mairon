@@ -1,4 +1,4 @@
-#[cfg(test)]
+#[cfg(any(test, target_os = "macos"))]
 mod chat_relay;
 mod gateway;
 mod placement;
@@ -19,6 +19,8 @@ fn cli() -> Result<i32, String> {
     };
     let state = Path::new(arg(1)?);
     match arg(0)? {
+        #[cfg(target_os = "macos")]
+        "chat-relay-readiness" if args.len() == 2 => chat_relay::verify_current_profile(state),
         "setup" if args.len() == 3 => {
             registry::setup(state, Path::new(arg(2)?))?;
             Ok(0)

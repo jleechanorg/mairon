@@ -1,6 +1,7 @@
 use std::{
+    ffi::{CStr, CString},
     fs::{File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
@@ -127,6 +128,88 @@ impl Profile {
         }
     }
 
+    /// Open or create only a fixed owner-private child below the held directory.
+    pub(crate) fn child(&self, name: &CStr, create: bool) -> Result<Option<Self>, OwnerError> {
+        if !safe_leaf(name) {
+            return Err(OwnerError::UnsafeState);
+        }
+        let current = self.directory.as_raw_fd();
+        if create
+            && unsafe { libc::mkdirat(current, name.as_ptr(), 0o700) } != 0
+            && io::Error::last_os_error().kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(OwnerError::Unavailable);
+        }
+        let descriptor = unsafe {
+            libc::openat(
+                current,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return if !create && io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(OwnerError::UnsafeState)
+            };
+        }
+        let directory = unsafe { File::from_raw_fd(descriptor) };
+        owner_private(&directory, true)?;
+        Ok(Some(Self { directory }))
+    }
+
+    pub(crate) fn lock_private(&self, name: &CStr) -> Result<File, OwnerError> {
+        if !safe_leaf(name) {
+            return Err(OwnerError::UnsafeState);
+        }
+        let file = open_below(&self.directory, name, true).map_err(|_| OwnerError::Unavailable)?;
+        owner_private(&file, false)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(OwnerError::AlreadyOwned);
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn replace_private_file(&self, name: &CStr, bytes: &[u8]) -> Result<(), OwnerError> {
+        if !safe_leaf(name) {
+            return Err(OwnerError::UnsafeState);
+        }
+        match open_below(&self.directory, name, false) {
+            Ok(file) => owner_private(&file, false)?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return Err(OwnerError::UnsafeState),
+        }
+        let mut nonce = [0u8; 16];
+        getrandom::getrandom(&mut nonce).map_err(|_| OwnerError::Unavailable)?;
+        let tmp = CString::new(format!(
+            ".mairon-review-tmp-{:032x}",
+            u128::from_be_bytes(nonce)
+        ))
+        .map_err(|_| OwnerError::Unavailable)?;
+        let root = self.directory.as_raw_fd();
+        let descriptor = unsafe {
+            libc::openat(
+                root,
+                tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600,
+            )
+        };
+        if descriptor < 0 {
+            return Err(OwnerError::Unavailable);
+        }
+        let mut file = unsafe { File::from_raw_fd(descriptor) };
+        let stored = file.write_all(bytes).and_then(|_| file.sync_all()).is_ok();
+        if !stored || unsafe { libc::renameat(root, tmp.as_ptr(), root, name.as_ptr()) } != 0 {
+            let _ = unsafe { libc::unlinkat(root, tmp.as_ptr(), 0) };
+            return Err(OwnerError::Unavailable);
+        }
+        self.directory
+            .sync_all()
+            .map_err(|_| OwnerError::Unavailable)
+    }
+
     fn read_setting(&self, name: &std::ffi::CStr) -> Result<Option<String>, OwnerError> {
         self.read_private_file(name, MAX_SETTING)?
             .map(|bytes| {
@@ -157,6 +240,15 @@ impl Profile {
         }
         Ok(Some(bytes))
     }
+}
+
+fn safe_leaf(name: &CStr) -> bool {
+    let bytes = name.to_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 255
+        && bytes != b"."
+        && bytes != b".."
+        && !bytes.contains(&b'/')
 }
 
 fn open_directory(state: &Path) -> Result<File, OwnerError> {

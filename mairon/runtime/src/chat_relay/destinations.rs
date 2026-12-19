@@ -79,6 +79,10 @@ impl Destination {
             .map(Option::unwrap_or_default)
     }
 
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
     /// Exact byte representation for compatibility with Python's paired
     /// lane revision. The target, token filename, and Dot account stay private.
     pub(crate) fn revision(&self, bearer: &[u8]) -> String {

@@ -2,6 +2,7 @@ mod app_history;
 mod destinations;
 mod history;
 mod http;
+mod https_lane;
 mod imsg_contract;
 mod imsg_process;
 mod lane_cache;

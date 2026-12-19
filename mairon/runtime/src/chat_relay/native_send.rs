@@ -156,6 +156,46 @@ impl<'a> Prepared<'a> {
     }
 }
 
+/// An unported attachment/parent must never degrade to a plain dispatch.
+pub(crate) fn plain_shape<'a>(
+    body: &'a serde_json::Value,
+    from_app: bool,
+    revision: &str,
+) -> Result<(&'a str, &'a str), super::status::Error> {
+    use super::status::Error;
+    let fields = body.as_object().ok_or(Error(400, "invalid request"))?;
+    let id = body["id"]
+        .as_str()
+        .filter(|id| ledger::canonical_uuid(id))
+        .ok_or(Error(400, "invalid request"))?;
+    let draft = body["text"]
+        .as_str()
+        .filter(|text| {
+            !text.trim().is_empty() && text.chars().count() <= 12_000 && !text.contains('\0')
+        })
+        .ok_or(Error(400, "invalid request"))?;
+    if body["op"] != (if from_app { "app_send" } else { "send" })
+        || body.get("lane").is_some_and(|lane| lane != "instinct")
+        || (from_app && body["lane"] != "instinct")
+    {
+        return Err(Error(400, "invalid request"));
+    }
+    if (from_app && body["revision"] != revision)
+        || body
+            .get("revision")
+            .is_some_and(|provided| provided != revision)
+    {
+        return Err(Error(409, "Destination changed"));
+    }
+    if fields
+        .keys()
+        .any(|key| !matches!(key.as_str(), "op" | "id" | "lane" | "revision" | "text"))
+    {
+        return Err(Error(422, "attachment or reply target is not implemented"));
+    }
+    Ok((id, draft))
+}
+
 fn inspect_program(path: &Path) -> Result<(), Error> {
     let meta = path.symlink_metadata().map_err(|_| Error::Adapter)?;
     if !path.is_absolute()
@@ -194,6 +234,28 @@ mod tests {
         fs,
         os::unix::fs::{DirBuilderExt, PermissionsExt},
     };
+
+    #[test]
+    fn native_plain_route_never_drops_attachments_reply_targets_or_scope() {
+        use serde_json::json;
+        let base = json!({"op":"app_send","id":"3fa85f64-5717-4562-b3fc-2c963f66afa6","lane":"instinct","text":"Fixture","revision":"paired"});
+        assert_eq!(plain_shape(&base, true, "paired").unwrap().1, "Fixture");
+        for field in ["attachment", "attachments", "reply_to"] {
+            let mut unsupported = base.clone();
+            unsupported[field] = json!({"synthetic":true});
+            assert_eq!(
+                plain_shape(&unsupported, true, "paired"),
+                Err(super::super::status::Error(
+                    422,
+                    "attachment or reply target is not implemented"
+                ))
+            );
+        }
+        assert_eq!(
+            plain_shape(&base, true, "changed"),
+            Err(super::super::status::Error(409, "Destination changed"))
+        );
+    }
 
     #[test]
     fn installed_plain_contract_replays_literal_arguments_once_in_a_synthetic_child() {

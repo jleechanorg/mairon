@@ -14,11 +14,14 @@ use std::{
     io::Write,
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 pub(crate) const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ENCODED: usize = 4 * MAX_BYTES.div_ceil(3);
 const MAX_ATTACHMENTS: usize = 20;
+const PRIVATE_PREFIX: &str = ".mairon-rust-upload-";
+const ORPHAN_AGE: Duration = Duration::from_secs(86_400);
 const STANDARD: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new()
@@ -202,6 +205,78 @@ pub(crate) fn stage(state: &Path, upload: &Upload<'_>) -> Result<Staged, Error> 
     Ok(staged)
 }
 
+/// Run only from the successfully acquired login listener, while its exact
+/// owner lock is held. Leave the incumbent's files and recent work alone.
+pub(crate) fn reap_orphans(state: &Path, now: SystemTime) -> usize {
+    let Ok(directories) = fs::read_dir(state) else {
+        return 0;
+    };
+    let mut reaped = 0;
+    for entry in directories.take(256).flatten() {
+        if reaped == 16 {
+            break;
+        }
+        let name = entry.file_name();
+        let Some(nonce) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(PRIVATE_PREFIX))
+        else {
+            continue;
+        };
+        if nonce.len() != 32
+            || !nonce
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            continue;
+        }
+        let directory = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&directory) else {
+            continue;
+        };
+        if !meta.is_dir()
+            || meta.uid() != unsafe { libc::getuid() }
+            || meta.mode() & 0o077 != 0
+            || !meta
+                .modified()
+                .ok()
+                .and_then(|stamp| now.duration_since(stamp).ok())
+                .is_some_and(|elapsed| elapsed >= ORPHAN_AGE)
+        {
+            continue;
+        }
+        let Ok(mut children) = fs::read_dir(&directory) else {
+            continue;
+        };
+        if let Some(child) = children.next() {
+            let Ok(child) = child else {
+                continue;
+            };
+            if children.next().is_some() {
+                continue;
+            }
+            let path = child.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file()
+                || meta.uid() != unsafe { libc::getuid() }
+                || meta.mode() & 0o077 != 0
+                || meta.nlink() != 1
+            {
+                continue;
+            }
+            if fs::remove_file(path).is_err() {
+                continue;
+            }
+        }
+        if fs::remove_dir(directory).is_ok() {
+            reaped += 1;
+        }
+    }
+    reaped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,5 +326,43 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(fs::read_dir(&fixture).unwrap().count(), 0);
         fs::remove_dir(fixture).unwrap();
+    }
+    #[test]
+    fn restart_cleanup_removes_only_old_private_rust_artifacts() {
+        use std::os::unix::fs::symlink;
+        let state = crate::chat_relay::tests::fixture_temp_root()
+            .join(format!("mairon-upload-reap-{}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&state).unwrap();
+        let old = state.join(format!("{PRIVATE_PREFIX}{:032x}", 1));
+        let old_empty = state.join(format!("{PRIVATE_PREFIX}{:032x}", 2));
+        let with_link = state.join(format!("{PRIVATE_PREFIX}{:032x}", 3));
+        let incumbent = state.join(".mairon-upload-123");
+        for dir in [&old, &old_empty, &with_link, &incumbent] {
+            DirBuilder::new().mode(0o700).create(dir).unwrap();
+        }
+        let bytes = b"fixture-only";
+        let mut file = OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(old.join("owned.png"))
+            .unwrap();
+        file.write_all(bytes).unwrap();
+        let other = incumbent.join("incumbent.png");
+        fs::write(&other, bytes).unwrap();
+        symlink(&other, with_link.join("link.png")).unwrap();
+        let now = SystemTime::now();
+        assert_eq!(reap_orphans(&state, now), 0);
+        assert_eq!(
+            reap_orphans(&state, now + ORPHAN_AGE + Duration::from_secs(1)),
+            2
+        );
+        assert_eq!(fs::read(&other).unwrap(), bytes);
+        assert!(with_link
+            .join("link.png")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink());
+        fs::remove_dir_all(state).unwrap();
     }
 }

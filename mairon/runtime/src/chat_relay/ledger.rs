@@ -105,9 +105,6 @@ impl Ledger {
         if !upload.is_null() && (app_history || !super::chat_upload::single_signature(upload)) {
             return Err(Error::Invalid);
         }
-        if parent.is_some() && !app_history {
-            return Err(Error::Invalid);
-        }
         let reply_to = parent.map_or(Value::Null, super::app_parent::Parent::wire);
         if !canonical_uuid(id)
             || (text.trim().is_empty() && upload.is_null())
@@ -142,7 +139,9 @@ impl Ledger {
             (Some(_), None) => return Err(Error::Conflict),
             (None, None) => (),
         }
-        if parent.is_some_and(|parent| !parent.matches(&snapshot, id, revision, dispatch)) {
+        if parent.is_some_and(|parent| {
+            !parent.matches_scope(&snapshot, id, revision, dispatch, app_history)
+        }) {
             return Err(Error::Conflict);
         }
         let mut turn = json!({"id":id,"lane":"instinct","text":text,"reply":null,

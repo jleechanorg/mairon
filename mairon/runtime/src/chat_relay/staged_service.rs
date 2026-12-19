@@ -155,6 +155,7 @@ impl StagedService {
         listener
             .set_nonblocking(true)
             .map_err(|_| "loopback listener unavailable")?;
+        super::chat_upload::reap_orphans(&login.state, std::time::SystemTime::now());
         Ok(Self {
             listener,
             routes: Arc::new(routes),

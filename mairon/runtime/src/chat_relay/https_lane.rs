@@ -5,7 +5,7 @@ use reqwest::{
     redirect::Policy,
     Url,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{io::Read, time::Duration};
 
 const MAX_REPLY: usize = 65_536;
@@ -72,7 +72,7 @@ impl<'a> HttpsLane<'a> {
             .map_err(|_| Error::Unavailable)
     }
 
-    pub(crate) fn read(&self, body: &Value) -> Result<Value, Error> {
+    fn read(&self, body: &Value) -> Result<Value, Error> {
         let request = self.request(body)?;
         let response = self
             .client
@@ -80,6 +80,69 @@ impl<'a> HttpsLane<'a> {
             .map_err(|_| Error::Unavailable)?;
         decode_json(response, &self.url)
     }
+
+    pub(crate) fn ping(&self) -> Result<Value, Error> {
+        let result = self.read(&json!({"op":"ping","lane":self.id}))?;
+        if result["ok"] != true {
+            return Err(Error::Unavailable);
+        }
+        Ok(result)
+    }
+
+    /// Only an already-held, exact lane/id/draft may consume a remote receipt.
+    pub(crate) fn status(&self, id: &str, original_text: &str) -> Result<Value, Error> {
+        let result = self.read(&json!({"op":"status","lane":self.id,"id":id}))?;
+        scoped_status(&result, self.id, id, original_text)
+    }
+}
+
+fn scoped_status(
+    result: &Value,
+    lane: &str,
+    id: &str,
+    original_text: &str,
+) -> Result<Value, Error> {
+    if result["id"] != id
+        || (!result["lane"].is_null() && result["lane"] != lane)
+        || result["text"] != original_text
+        || !matches!(
+            result["state"].as_str(),
+            Some("pending" | "replied" | "uncertain")
+        )
+        || (result["state"] == "replied" && !result["reply"].is_string())
+    {
+        return Err(Error::InvalidReply);
+    }
+    // Media payloads require their own scoped reader. Do not report a
+    // partial receipt as complete or copy unknown attachment descriptors.
+    if !result["media"].is_null() && !result["media"].as_array().is_some_and(Vec::is_empty) {
+        return Err(Error::InvalidReply);
+    }
+    for key in ["message_id", "reply_id"] {
+        if !result[key].is_null()
+            && !result[key]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 512)
+        {
+            return Err(Error::InvalidReply);
+        }
+    }
+    let mut receipt = json!({"id":id,"lane":lane,"state":result["state"],"text":original_text});
+    for key in ["reply", "media", "message_id", "reply_id"] {
+        if let Some(value) = result.get(key) {
+            receipt[key] = value.clone();
+        }
+    }
+    if let Some(track) = result["track"].as_str() {
+        let mut chars = track.bytes();
+        if (2..=81).contains(&track.len())
+            && chars.next().is_some_and(|b| b.is_ascii_alphanumeric())
+            && chars.all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        {
+            receipt["track"] = json!(track);
+        }
+    }
+    Ok(receipt)
 }
 
 fn client() -> Result<Client, Error> {
@@ -205,6 +268,27 @@ mod tests {
         assert_eq!(
             sink.accept().err().map(|e| e.kind()),
             Some(std::io::ErrorKind::WouldBlock)
+        );
+    }
+
+    #[test]
+    fn status_must_match_the_original_turn_and_cannot_echo_private_transport_fields() {
+        let mut remote = json!({"id":"expected","state":"replied","text":"same draft","reply":"reply","message_id":"receipt","endpoint":"private"});
+        let got = scoped_status(&remote, "fixture", "expected", "same draft").unwrap();
+        assert_eq!(got["lane"], "fixture");
+        assert!(got.get("endpoint").is_none());
+        assert_eq!(
+            scoped_status(&remote, "fixture", "other", "same draft"),
+            Err(Error::InvalidReply)
+        );
+        assert_eq!(
+            scoped_status(&remote, "fixture", "expected", "changed draft"),
+            Err(Error::InvalidReply)
+        );
+        remote["lane"] = json!("other");
+        assert_eq!(
+            scoped_status(&remote, "fixture", "expected", "same draft"),
+            Err(Error::InvalidReply)
         );
     }
 }

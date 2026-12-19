@@ -1,5 +1,6 @@
 mod app_history;
 mod destinations;
+mod dot_lane;
 mod history;
 mod http;
 mod https_lane;

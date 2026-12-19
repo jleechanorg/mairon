@@ -107,6 +107,16 @@ impl Held {
         self.final_receipt.then(|| public_receipt(&self.prior))
     }
 
+    pub(crate) fn observe(self, ledger: &Ledger) -> Result<Value, Error> {
+        let current = ledger
+            .snapshot()
+            .map_err(|_| Error(503, "chat unavailable"))?;
+        if current.get(&self.key) != Some(&self.prior) {
+            return Err(Error(409, "receipt changed"));
+        }
+        Ok(public_receipt(&self.prior))
+    }
+
     /// Only an adapter-verified result from the already-bound request may be
     /// passed here. The exact turn and previously saved state still have to
     /// match on disk. A transient read cannot retract a known acceptance.

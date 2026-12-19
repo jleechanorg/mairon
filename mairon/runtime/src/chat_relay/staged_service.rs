@@ -363,6 +363,23 @@ async fn respond(
     }
     #[cfg(target_os = "macos")]
     if let Context::Login(login) = &context {
+        if matches!(
+            request.operation,
+            wire::Operation::Ping | wire::Operation::Status
+        ) && request
+            .payload
+            .get("lane")
+            .is_some_and(|lane| lane != "instinct")
+        {
+            let login = Arc::clone(login);
+            let response = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                routes.respond_login_external_read(request, &login)
+            })
+            .await;
+            let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
+            return Ok(reply(code, body));
+        }
         if request.operation == wire::Operation::AppRemove {
             let response = tokio::task::spawn_blocking(move || {
                 let _permit = permit;

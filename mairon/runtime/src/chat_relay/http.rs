@@ -151,6 +151,67 @@ impl Routes {
         &self.bearer
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn respond_login_external_read(
+        &self,
+        action: wire::Request,
+        login: &super::login::LoginProfile,
+    ) -> (u16, Value) {
+        let reject = |code, reason| (code, json!({"error":reason}));
+        let body = action.payload;
+        let Some(lane_id) = body["lane"]
+            .as_str()
+            .filter(|lane| lane.len() <= 64 && !lane.is_empty())
+        else {
+            return reject(400, "invalid request");
+        };
+        let profile = self._owner.profile();
+        let pairing = self.bearer.as_bytes();
+        if !profile
+            .token()
+            .is_ok_and(|token| token.as_bytes() == pairing)
+        {
+            return reject(409, "Destination changed");
+        }
+        let Ok(registry) = Destination::read(profile) else {
+            return reject(503, "destination configuration is unavailable");
+        };
+        let Some(lane) = registry.iter().find(|lane| lane.id() == lane_id) else {
+            return reject(503, "chat destination is unavailable");
+        };
+        let revision = lane.revision(pairing);
+        if body
+            .get("revision")
+            .is_some_and(|supplied| supplied != &revision)
+        {
+            return reject(409, "Destination changed");
+        }
+        let result = match action.operation {
+            Operation::Ping
+                if body.as_object().is_some_and(|body| {
+                    body.keys()
+                        .all(|key| matches!(key.as_str(), "op" | "lane" | "revision"))
+                }) =>
+            {
+                super::external_read::ping(lane, profile, pairing, &revision, &login.home)
+            }
+            Operation::Status => super::external_read::poll(
+                lane,
+                profile,
+                pairing,
+                &revision,
+                &login.home,
+                &self.ledger,
+                &body,
+            ),
+            _ => return reject(400, "invalid request"),
+        };
+        match result {
+            Ok(value) => (200, value),
+            Err(status::Error(code, reason)) => reject(code, reason),
+        }
+    }
+
     /// The native plain route remains disconnected from every listener until
     /// the deployment gate is complete. Each request here is already bound by
     /// wire authorization; this layer owns the held-ID and matching-app scope.

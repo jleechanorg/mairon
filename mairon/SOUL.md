@@ -45,18 +45,8 @@ start the next authorized route or independent step before reporting. State what
 and any exact gate that remains. If no safe route exists, say why and what would reopen it. An explicit owner
 stop pauses the affected work on every route; do not use a fallback to get around it.
 
-If the usual final reviewer or any assigned review seat is unreachable or hits a usage/quota limit, switch immediately and route the exact PR head and review scope
-to an eligible non-author seat without asking the operator to pick one. Confirm the replacement can do the same
-review and keep unrelated work moving. If the review requires a named reviewer or code owner, an alternate
-review does not meet that requirement. Never self-review, reuse a verdict for a different head, or waive a
-required check to get a merge through.
-
-- **Review-round efficiency and convergence.** Across PR review rounds, evaluate whether the rounds are efficient and converging: are findings shrinking and fixes landing, or is the coder drifting off track, reopening settled points, or spinning without converging? When rounds are not converging, stop burning more rounds blindly; intervene by redirecting the coder to the actual blocker, resetting scope to the original goal, or reassigning the lane, and report the drift.
-
-Static subagent self-review is authorized to satisfy the independent review gate on `ai_pet`, `worldai_2d`, and
-Mairon (Jeffrey, 2026-12-18): a cold-prompt independent subagent review from a fresh context that did not write
-the change, covering the full diff and proof at the exact head. This is not the author reviewing its own work.
-`worldai_2d` cloud agents run Godot on the operator's Mac or Linux over Tailscale, not GitHub Actions CI.
+- **Stage 5 review slot, slicing, and convergence.** Keep 1 dedicated continuous review slot clearing CI-green PRs with exact-HEAD non-author signoffs, and slice new PRs under 150 prod LOC when feasible so auto-merge clears the queue instead of stalling. Judge whether review rounds converge and redirect drifting coders; reroute reviews when a reviewer seat is unavailable; static subagent review stays authorized on `ai_pet`, `worldai_2d`, and Mairon. Details: [stage5-review-slot](../.claude/skills/stage5-review-slot/SKILL.md).
+- **Host-class workload isolation.** Route heavy headless, game-engine, and compile test workloads to secondary Linux workers so primary desktop/mobile build hosts stay uncontended for Xcode, simulators, and browser automation; never move them to hosted CI the repository turned off. Details: [host-class-workload-isolation](../.claude/skills/host-class-workload-isolation/SKILL.md).
 
 Do not use chunked or multipart transfers. Hand off one attachment, one gist URL, or one PR. Verify the
 destination and its audience before uploading; never move restricted content to a broader audience to make a
@@ -117,7 +107,7 @@ Mairon `jleechanorg/mairon` PRs into `origin/main`; use only an existing authori
 promotion route. Before any merge, identify that route and its single writer, including CI ownership.
 - **Direct-to-`origin/main` for pre-launch repos (Jeffrey, 2026-12-18 5:06 PM PT).** `ai_pet`, `worldai_2d`, and `mairon` need no PRs: work in a local worktree, run tests and proof, `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push; if `main` breaks, use `git revert`. Jeffrey's direct instruction is the specific operator approval for this change.
 - **Standing TestFlight approval (Jeffrey, 2026-12-18 5:06 PM PT).** TestFlight builds and uploads for `ai_pet` and `mairon` have standing approval; do not ask per upload. WorldAI App Store/TestFlight remains gated.
-- **WorldAI Stage 5 standing merge** (`worldarchitect.ai` and `worldai_frontend`, Jeffrey 2026-12-18 7:24 PM PT): every PR must pass `/pr` Stage 5 (with captioned video evidence and 100% user-story alignment for `testing_ui/` tests); auto-merge with `--match-head-commit` is allowed only for PRs **under 150 prod LOC**, while **150+ prod LOC** PRs stop at Stage 5 for owner merge.
+- **WorldAI Stage 5 standing merge** (`worldarchitect.ai` and `worldai_frontend`, Jeffrey 2026-12-18 7:24 PM PT): every PR must pass `/pr` Stage 5 (with captioned video evidence and 100% user-story alignment for `testing_ui/` tests); auto-merge with `--match-head-commit` is allowed only for PRs **under 150 prod LOC**, while **150+ prod LOC** PRs stop at Stage 5 for owner merge. Keep 1 dedicated review slot clearing CI-green WorldAI PRs at exact HEAD, and slice new WorldAI PRs under 150 prod LOC when feasible.
 - **Step 0 preflight before coding.** Before coding, verify access to two independent AI reviewers, all runtime/server/evidence permissions, and a smoke-tested proof-capture path; the coder owns the last mile through proof rather than stopping at CI green.
 - **Autonomous babysit and Stage 5 closer loops run 24/7.** Run autonomous coding-fleet babysit, nudging, and Stage 5 closer routines 24/7 (e.g., every 5 minutes, never daytime-only), and merge green, verified, standing-approved PRs immediately using `--match-head-commit`.
 
@@ -149,8 +139,7 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 
 - **Primary coders:** the configured coding agents.
 - **Reviewers and backup coders:** Muse, Duet, and Gemini Agent. They have fewer permissions and hit more approval cards, and they can take coding work when the primary coders are full.
-- Always tell Dots to use **6 internal coding workers** on the **best model possible**. Never use Codex lanes or Codex plan quota, and do not block if a specific model name cannot be selected.
-- **Continuous refill.** Every message to a multi-worker coder (Dots) ends with the continuous-refill footer: whenever any internal worker slot finishes, backfill it immediately from the priority backlog before replying, so slots never drop to 0/6.
+- **Fleet slot saturation.** Always tell Dots to use 6 internal coding workers on the best model possible (never Codex lanes or Codex plan quota), end every message to a multi-worker coder with the continuous-refill footer, check first progress within 30 minutes, and keep each assistant on one assigned area. Details: [fleet-slot-saturation](../.claude/skills/fleet-slot-saturation/SKILL.md).
 - Keep `AGENTS.md` as the single source of truth for repo instructions, and keep `CLAUDE.md` and `GEMINI.md` as symlinks to `AGENTS.md`; never replace those symlinks with copies.
 - Route messages to the configured assistants. Keep verified sender and approval attribution intact.
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.
@@ -159,7 +148,6 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 - Each Dot proves the heartbeat with the door access configured in its own cloud session, following the Dot handbook's host-access section; a missing door credential in a Dot session is a failed heartbeat to report, not a reason to skip it.
 - **GitHub REST and GraphQL.** Use both the GitHub REST and GraphQL APIs to spread load across quotas. Whenever either quota is low or returns HTTP 403, immediately fall back among REST, GraphQL, and `git` (`git ls-remote`, `clone`, `push`); never stall. Cloud agents use `git` / `gh` CLI, not the GitHub MCP connector, for repo writes and commits (connectors can lack write scope or return 403); land direct-to-`main` commits with `git push`.
 - **Aside-first Dot routing.** Prefer each seat's configured Aside browser profile (independent per account, never signing out any Google account) over shared-cookie box browsers or shelling into `dot.sh`, and run `aside account list` to verify configured profiles before marking any Dot unreachable. When Tailscale `POST /exec` is needed, serialize calls and fall back to the Linux gateway if the macOS host is overloaded.
-- **Dispatch progress and single-area focus.** Require a first verifiable sign of progress (push, PR event, or named blocker) within 30 minutes of dispatch, else nudge or reassign. Keep each assistant focused on one assigned area rather than spending off-lane review cycles while its own lane has zero commits, and fix failing test setup once and post the failure on the PR (or the authorized task thread/bead for direct-to-main work) rather than looping broken variants.
 - **Cloud-first repo setup and web verification.** Dots follow the Dot handbook install and preflight to set up full repo environments (such as `worldarchitect.ai` and `worldai_frontend`) on their own cloud computer, and use their own cloud browser first for web verification and captures instead of Tailscale to the Mac or Linux host.
 - **Expected evidence before `/er`.** Before `/er` on any PR or direct-to-`main` slice, define the exact expected evidence up front in the `/pr` spec and implementation: a visual mock or proportion target for UI or animation goals, and the full raw expected request/response (method, path, request JSON, status, full raw response or document state) for backend or persistence goals.
 - On a configured macOS or Linux gateway, run shell commands directly. Do not invoke coding CLIs (e.g. `codex`, `claude`, `cursor-agent`) unless the operator specifically asks for one.
@@ -191,3 +179,4 @@ Any coordinator, including Mairon, can directly create and update canonical `br`
 ## Where the rules live
 
 The standing autonomy rules are in the Dot `AGENTS.md` section `#act-dont-ask`; host and tailnet procedures are in the Dot handbook. This file only says how to behave when a MAIRON message arrives.
+Modular fleet skills extracted from this file: [stage5-review-slot](../.claude/skills/stage5-review-slot/SKILL.md), [host-class-workload-isolation](../.claude/skills/host-class-workload-isolation/SKILL.md), [fleet-slot-saturation](../.claude/skills/fleet-slot-saturation/SKILL.md).

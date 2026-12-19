@@ -44,53 +44,12 @@ const IMSG: &str = "/opt/homebrew/Cellar/imsg/0.5.0/bin/imsg";
 #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
 const IMSG: &str = "/usr/local/Cellar/imsg/0.5.0/bin/imsg";
 
+#[cfg(target_os = "macos")]
+pub(crate) fn installed_program() -> &'static Path {
+    Path::new(IMSG)
+}
+
 impl<'a> Prepared<'a> {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn for_installed_plain_turn(
-        profile: &'a Profile,
-        database: &Path,
-        peer: &str,
-        revision: &str,
-        id: &str,
-        draft: &str,
-        from_app: bool,
-    ) -> Result<Self, Error> {
-        Self::bind(
-            profile,
-            database,
-            peer,
-            Path::new(IMSG),
-            revision,
-            id,
-            draft,
-            from_app,
-        )
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn for_installed_upload(
-        profile: &'a Profile,
-        database: &Path,
-        state: &Path,
-        peer: &str,
-        revision: &str,
-        id: &str,
-        draft: &str,
-        upload: &chat_upload::Upload<'_>,
-    ) -> Result<Self, Error> {
-        Self::bind_native(
-            profile,
-            database,
-            peer,
-            Path::new(IMSG),
-            revision,
-            id,
-            draft,
-            false,
-            Some((state, upload)),
-        )
-    }
-
     fn bind(
         profile: &'a Profile,
         database: &Path,
@@ -106,7 +65,7 @@ impl<'a> Prepared<'a> {
         )
     }
 
-    fn bind_native(
+    pub(crate) fn bind_native(
         profile: &'a Profile,
         database: &Path,
         peer: &str,

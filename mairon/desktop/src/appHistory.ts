@@ -57,6 +57,21 @@ export async function collectAppHistory(revision: string, fetchPage: (cursor?: s
   return entries;
 }
 
+/** A locally accepted send already owns its ID. Observe only that ID, never send it again. */
+export async function waitForAppReply(id: string, revision: string,
+                                     status: (waitMs: number) => Promise<unknown>,
+                                     current: () => boolean): Promise<boolean> {
+  for (let attempt = 0; attempt < 2 && current(); attempt++) {
+    const raw = await status(6000);
+    if (!current() || !raw || typeof raw !== "object") return false;
+    const result = raw as {id?: unknown; revision?: unknown; state?: unknown};
+    if (result.id !== id || result.revision !== revision) return false;
+    if (result.state === "replied" || result.state === "removed") return true;
+    if (result.state !== "pending") return false;
+  }
+  return false;
+}
+
 export function appRows(entries: AppEntry[]): HistoryRow[] {
   const sorted = [...entries].sort(entryOrder), byID = new Map(sorted.map((row) => [row.id, row]));
   const children = new Map<string, AppEntry[]>(), visited = new Set<string>(), result: HistoryRow[] = [];

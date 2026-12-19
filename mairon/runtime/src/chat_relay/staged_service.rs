@@ -45,6 +45,11 @@ const READ_ONLY_LIMIT: usize = 64 * 1024;
 #[derive(Clone)]
 enum Context {
     Isolated(Arc<PathBuf>, bool),
+    #[cfg(test)]
+    NativeSendProof {
+        database: Arc<PathBuf>,
+        program: Arc<PathBuf>,
+    },
     #[cfg(target_os = "macos")]
     Login(Arc<super::login::LoginProfile>),
 }
@@ -53,6 +58,8 @@ impl Context {
     fn database(&self) -> &Path {
         match self {
             Self::Isolated(path, _) => path,
+            #[cfg(test)]
+            Self::NativeSendProof { database, .. } => database,
             #[cfg(target_os = "macos")]
             Self::Login(login) => &login.database,
         }
@@ -61,6 +68,8 @@ impl Context {
     fn home(&self) -> Option<&Path> {
         match self {
             Self::Isolated(path, _) => path.parent(),
+            #[cfg(test)]
+            Self::NativeSendProof { database, .. } => database.parent(),
             #[cfg(target_os = "macos")]
             Self::Login(login) => Some(&login.home),
         }
@@ -69,6 +78,8 @@ impl Context {
     fn scans_replies(&self) -> bool {
         match self {
             Self::Isolated(..) => false,
+            #[cfg(test)]
+            Self::NativeSendProof { .. } => false,
             #[cfg(target_os = "macos")]
             Self::Login(_) => true,
         }
@@ -79,6 +90,8 @@ impl Context {
             Self::Isolated(_, explicitly_testing_native_status) => {
                 *explicitly_testing_native_status
             }
+            #[cfg(test)]
+            Self::NativeSendProof { .. } => true,
             #[cfg(target_os = "macos")]
             Self::Login(_) => true,
         }
@@ -87,6 +100,8 @@ impl Context {
     fn thread_wait_limit(&self) -> u64 {
         match self {
             Self::Isolated(..) => 1500,
+            #[cfg(test)]
+            Self::NativeSendProof { .. } => 1500,
             #[cfg(target_os = "macos")]
             Self::Login(_) => 10_000,
         }
@@ -95,8 +110,27 @@ impl Context {
     fn timeout(&self) -> Duration {
         match self {
             Self::Isolated(..) => CONNECTION_TIMEOUT,
+            #[cfg(test)]
+            Self::NativeSendProof { .. } => CONNECTION_TIMEOUT,
             #[cfg(target_os = "macos")]
             Self::Login(_) => LOGIN_CONNECTION_TIMEOUT,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn native_send_paths(&self) -> Option<(&Path, &Path, &Path)> {
+        match self {
+            Self::Isolated(..) => None,
+            #[cfg(test)]
+            Self::NativeSendProof { database, program } => {
+                Some((database, database.parent()?, program))
+            }
+            #[cfg(target_os = "macos")]
+            Self::Login(login) => Some((
+                &login.database,
+                &login.state,
+                super::native_send::installed_program(),
+            )),
         }
     }
 }
@@ -369,6 +403,8 @@ async fn respond(
             let _work_permit = permit;
             let result = match &context {
                 Context::Isolated(path, _) => routes.direct_fixture_media(&request.payload, path),
+                #[cfg(test)]
+                Context::NativeSendProof { database, .. } => routes.direct_fixture_media(&request.payload, database),
                 #[cfg(target_os = "macos")]
                 Context::Login(login) => routes.login_media(&request.payload, login),
             };
@@ -476,20 +512,20 @@ async fn respond(
             let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
             return Ok(reply(code, body));
         }
-        if matches!(
-            request.operation,
-            wire::Operation::Send | wire::Operation::AppSend
-        ) {
-            let login = Arc::clone(login);
-            let response = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let _body_permit = body_permit;
-                routes.respond_native_plain(request, &login)
-            })
-            .await;
-            let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
-            return Ok(reply(code, body));
-        }
+    }
+    #[cfg(any(target_os = "macos", test))]
+    if matches!(request.operation, wire::Operation::Send | wire::Operation::AppSend)
+        && context.native_send_paths().is_some()
+    {
+        let response = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _body_permit = body_permit;
+            let (database, state, program) = context.native_send_paths().expect("native send context checked");
+            routes.respond_native_send(request, database, state, program)
+        })
+        .await;
+        let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
+        return Ok(reply(code, body));
     }
     if context.scans_replies() && request.operation == wire::Operation::Lanes {
         let now = started.elapsed().as_secs();
@@ -804,6 +840,147 @@ mod tests {
         );
         stop.send(()).unwrap();
         worker.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn app_send_restart_and_reply_use_the_same_native_wire_without_resend() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = ProfileFixture::new();
+        let peer = "+12025550103";
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        let text = "Fixture draft, exactly once";
+        let revision = super::super::app_history::instinct_revision(STUB_TOKEN.as_bytes(), peer);
+        fixture.write("synthetic-fixture", MARKER);
+        fixture.write("bearer", STUB_TOKEN.as_bytes());
+        fixture.write("peer", peer.as_bytes());
+        let database = Arc::new(fixture.0.join("fixture-messages.sqlite"));
+        let program = Arc::new(fixture.0.join("fixture-imsg"));
+        fixture.write("fixture-imsg", br#"#!/bin/sh
+set -eu
+[ "$#" -eq 8 ] && [ "$1" = send ] && [ "$2" = --chat-id ] && [ "$3" = 1 ] && [ "$4" = --service ] && [ "$5" = imessage ] && [ "$6" = --text ] && [ "$8" = --json ] || exit 23
+root=$(dirname "$0")
+printf '%s\n' dispatched >> "$root/count"
+printf '%s' "$7" > "$root/outbound"
+printf '%s\n' '{"status":"sent"}'
+"#);
+        fs::set_permissions(program.as_ref(), fs::Permissions::from_mode(0o700)).unwrap();
+        let db = rusqlite::Connection::open(database.as_ref()).unwrap();
+        db.execute_batch("CREATE TABLE chat(chat_identifier,service_name,style,guid); CREATE TABLE handle(id);
+            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type,date,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,service,is_sent,error);
+            CREATE TABLE chat_message_join(chat_id,message_id);
+            INSERT INTO chat VALUES ('+12025550103','iMessage',45,'fixture-chat');
+            INSERT INTO handle VALUES ('+12025550103');").unwrap();
+        let start = || async {
+            let mut service = StagedService::prepare(&fixture.0).unwrap();
+            service.context = Context::NativeSendProof {
+                database: Arc::clone(&database),
+                program: Arc::clone(&program),
+            };
+            let (ready, listen) = oneshot::channel();
+            let (stop, stopping) = oneshot::channel();
+            let task = tokio::spawn(
+                service.serve(|address| ready.send(address).unwrap(), async {
+                    let _ = stopping.await;
+                }),
+            );
+            (listen.await.unwrap(), stop, task)
+        };
+        async fn post(address: SocketAddr, bearer: &str, body: Value) -> (u16, Value) {
+            let payload = body.to_string();
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let message = format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {bearer}\r\nContent-Length: {}\r\n\r\n{payload}", payload.len());
+            stream.write_all(message.as_bytes()).await.unwrap();
+            let mut response = String::new();
+            timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            let (header, body) = response.split_once("\r\n\r\n").unwrap();
+            (
+                header.split_whitespace().nth(1).unwrap().parse().unwrap(),
+                serde_json::from_str(body).unwrap(),
+            )
+        }
+        let send =
+            json!({"op":"app_send","lane":"instinct","id":id,"revision":revision,"text":text});
+        let status =
+            json!({"op":"status","lane":"instinct","revision":revision,"id":id,"wait_ms":1500});
+        let (address, stop, task) = start().await;
+        assert_ne!(address.port(), super::super::login::LOOPBACK_PORT);
+        assert_eq!(
+            post(address, "invalid-fixture-token", send.clone()).await.0,
+            401
+        );
+        let mut stale = send.clone();
+        stale["revision"] = json!("old-fixture-revision");
+        assert_eq!(post(address, STUB_TOKEN, stale).await.0, 409);
+        assert!(!fixture.0.join("count").exists());
+        let (code, accepted) = post(address, STUB_TOKEN, send.clone()).await;
+        assert_eq!(code, 200, "{accepted}");
+        assert_eq!(accepted["state"], "pending");
+        assert_eq!(accepted["message_id"], id);
+        assert!(accepted["sent_at"].is_number());
+        assert!(accepted.get("message_guid").is_none());
+        assert!(StagedService::prepare(&fixture.0).is_err());
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+        assert!(TcpStream::connect(address).await.is_err());
+        let (address, stop, task) = start().await;
+        assert_eq!(
+            post(address, STUB_TOKEN, send.clone()).await,
+            (200, accepted.clone())
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("count")).unwrap(),
+            "dispatched\n"
+        );
+        let outgoing = fs::read_to_string(fixture.0.join("outbound")).unwrap();
+        assert!(super::super::native_send::matches_outgoing(
+            id, text, &outgoing
+        ));
+        let timestamp = || {
+            (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+                - 978307200_000_000_000) as i64
+        };
+        let first = timestamp();
+        db.execute(
+            "INSERT INTO message VALUES ('wire-out',NULL,1,0,0,?1,?2,NULL,NULL,0,0,'iMessage',1,0)",
+            rusqlite::params![first, outgoing],
+        )
+        .unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,1)", [])
+            .unwrap();
+        let pending = tokio::spawn(post(address, STUB_TOKEN, status));
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!pending.is_finished());
+        let next = timestamp();
+        db.execute("INSERT INTO message VALUES ('wire-reply',1,0,0,0,?1,?2,NULL,'wire-out',0,0,'iMessage',1,0)", rusqlite::params![next,format!("MAIRON {id} | One fixture reply")]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        let (code, result) = pending.await.unwrap();
+        assert_eq!(code, 200, "{result}");
+        assert_eq!(result["state"], "replied");
+        assert_eq!(result["reply_id"], format!("{id}:reply"));
+        assert!(result.get("reply").is_none());
+        let (code, history) = post(
+            address,
+            STUB_TOKEN,
+            json!({"op":"app_history","lane":"instinct","revision":revision}),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert_eq!(history["entries"][0]["text"], text);
+        assert_eq!(history["entries"][0]["answer"], "One fixture reply");
+        assert_eq!(post(address, STUB_TOKEN, send).await, (200, result));
+        assert_eq!(
+            fs::read_to_string(fixture.0.join("count")).unwrap(),
+            "dispatched\n"
+        );
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test]

@@ -115,7 +115,7 @@ Mairon `jleechanorg/mairon` PRs into `origin/main`; use only an existing authori
 promotion route. Before any merge, identify that route and its single writer, including CI ownership.
 - **Direct-to-`origin/main` for pre-launch repos (Jeffrey, 2026-12-18 5:06 PM PT).** `ai_pet`, `worldai_2d`, and `mairon` need no PRs: work in a local worktree, run tests and proof, `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push; if `main` breaks, use `git revert`. Jeffrey's direct instruction is the specific operator approval for this change.
 - **Standing TestFlight approval (Jeffrey, 2026-12-18 5:06 PM PT).** TestFlight builds and uploads for `ai_pet` and `mairon` have standing approval; do not ask per upload. WorldAI App Store/TestFlight remains gated.
-- **WorldAI Stage 5 standing merge** (`worldarchitect.ai` PRs of at most 150 prod LOC, Jeffrey 2026-12-18 12:39 PM PT): requires `/pr` Stage 5 **with captioned video evidence**, and all `testing_ui/` tests must align **100% with user stories**.
+- **WorldAI Stage 5 standing merge** (`worldarchitect.ai` and `worldai_frontend`, Jeffrey 2026-12-18 7:24 PM PT): every PR must pass `/pr` Stage 5 (with captioned video evidence and 100% user-story alignment for `testing_ui/` tests); auto-merge with `--match-head-commit` is allowed only for PRs **under 150 prod LOC**, while **150+ prod LOC** PRs stop at Stage 5 for owner merge.
 - **Stage 5 closer loop (every 5 minutes).** Run the Stage 5 closer loop every 5 minutes and merge green, verified, standing-approved PRs immediately, using `--match-head-commit`.
 
 If merging automatically promotes, verify promotion authority, account, exact target, audience and locks

@@ -23,12 +23,24 @@ pub(crate) fn refresh_plain(
     peer: &str,
     observed: f64,
 ) -> Result<Value, status::Error> {
+    refresh_owned(ledger, request, revision, database, None, peer, observed)
+}
+
+pub(crate) fn refresh_owned(
+    ledger: &Ledger,
+    request: &Value,
+    revision: &str,
+    database: &Path,
+    owner_home: Option<&Path>,
+    peer: &str,
+    observed: f64,
+) -> Result<Value, status::Error> {
     let unavailable = || status::Error(503, "reply readback unavailable");
     let snapshot = ledger.snapshot().map_err(|_| unavailable())?;
     if let Some(id) = request["id"].as_str().filter(|id| canonical_uuid(id)) {
         if let Some(turn) = legacy_candidate(&snapshot, id) {
             validate_legacy_request(request, revision)?;
-            return read_legacy_status(database, peer, id, turn, observed);
+            return read_legacy_status(database, owner_home, peer, id, turn, observed);
         }
         if snapshot
             .get(&format!("instinct:{id}"))
@@ -446,7 +458,7 @@ fn legacy_candidate<'a>(ledger: &'a serde_json::Map<String, Value>, id: &str) ->
             || turn["lane_config"] == json!({"kind":"imessage","endpoint":null}))
         && turn["app_history"] != true
         && turn["reply_revision"].is_null()
-        && turn["upload"].is_null())
+        && (turn["upload"].is_null() || super::chat_upload::single_signature(&turn["upload"])))
     .then_some(turn)
 }
 
@@ -483,17 +495,24 @@ fn held_dispatch(turn: &Value) -> Option<f64> {
 fn confirm_legacy_pair(
     db: &rusqlite::Connection,
     chat: i64,
+    home: Option<&Path>,
     peer: &str,
     id: &str,
     turn: &Value,
 ) -> Result<Option<Match>, ReadError> {
-    let draft = turn["text"]
-        .as_str()
-        .filter(|draft| !draft.trim().is_empty() && draft.chars().count() <= 12_000)
-        .ok_or(ReadError::Unported)?;
     let dispatch = held_dispatch(turn).ok_or(ReadError::Unported)?;
-    let (outgoing, at) =
-        acquire_outgoing_in(db, chat, id, draft, dispatch)?.ok_or(ReadError::Unported)?;
+    let (outgoing, at) = if turn["upload"].is_null() {
+        let draft = turn["text"]
+            .as_str()
+            .filter(|draft| !draft.trim().is_empty() && draft.chars().count() <= 12_000)
+            .ok_or(ReadError::Unported)?;
+        acquire_outgoing_in(db, chat, id, draft, dispatch)?.ok_or(ReadError::Unported)?
+    } else {
+        let home = home.ok_or(ReadError::Unported)?;
+        super::native_history::verified_legacy_upload(db, chat, home, peer, id, turn, dispatch)
+            .map_err(|_| ReadError::Unavailable)?
+            .ok_or(ReadError::Unported)?
+    };
     if !turn["message_guid"].is_null() && turn["message_guid"] != outgoing {
         return Err(ReadError::Ambiguous);
     }
@@ -508,8 +527,22 @@ fn confirm_legacy_pair(
     Ok(Some(answer))
 }
 
+pub(crate) fn verify_historical_uploaded_association(
+    db: &rusqlite::Connection,
+    chat: i64,
+    home: &Path,
+    peer: &str,
+    id: &str,
+    turn: &Value,
+) -> Option<(String, Option<String>)> {
+    let outgoing = turn["message_guid"].as_str()?;
+    let reply = confirm_legacy_pair(db, chat, Some(home), peer, id, turn).ok()?;
+    Some((outgoing.to_owned(), reply.map(|reply| reply.guid)))
+}
+
 fn read_legacy_status(
     database: &Path,
+    home: Option<&Path>,
     peer: &str,
     id: &str,
     turn: &Value,
@@ -526,7 +559,7 @@ fn read_legacy_status(
     db.progress_handler(1024, Some(move || Instant::now() >= deadline));
     let txn = db.transaction().map_err(|_| unavailable())?;
     let (chat, _) = messages::resolve_chat(&txn, peer).map_err(|_| unavailable())?;
-    let reply = confirm_legacy_pair(&txn, chat, peer, id, turn).map_err(|error| {
+    let reply = confirm_legacy_pair(&txn, chat, home, peer, id, turn).map_err(|error| {
         if error == ReadError::Unavailable {
             unavailable()
         } else {
@@ -618,7 +651,7 @@ pub(crate) fn read_reply_media(
         }
     };
     let answer = if legacy.is_some() {
-        let answer = confirm_legacy_pair(&txn, chat, peer, id, turn)
+        let answer = confirm_legacy_pair(&txn, chat, Some(home), peer, id, turn)
             .map_err(map_error)?
             .ok_or(Error::Unknown)?;
         legacy_descriptors(turn, &answer).ok_or(Error::Unknown)?;
@@ -817,7 +850,8 @@ mod tests {
             legacy_candidate(state.as_object().unwrap(), ID),
             Some(&turn)
         );
-        let receipt = read_legacy_status(&fixture.phone, PEER, ID, &turn, BASE + 9.0).unwrap();
+        let receipt =
+            read_legacy_status(&fixture.phone, None, PEER, ID, &turn, BASE + 9.0).unwrap();
         assert_eq!(receipt["reply"], "Historical reply");
         for field in ["revision", "message_id", "reply_id"] {
             assert!(receipt.get(field).is_none());
@@ -825,7 +859,7 @@ mod tests {
         let mut wrong = turn.clone();
         wrong["text"] = json!("Foreign draft");
         assert_eq!(
-            read_legacy_status(&fixture.phone, PEER, ID, &wrong, BASE + 9.0),
+            read_legacy_status(&fixture.phone, None, PEER, ID, &wrong, BASE + 9.0),
             Err(status::Error(
                 409,
                 "legacy receipt pairing could not be verified"
@@ -834,7 +868,7 @@ mod tests {
         db.execute("DELETE FROM chat_message_join WHERE message_id=2", [])
             .unwrap();
         assert_eq!(
-            read_legacy_status(&fixture.phone, PEER, ID, &turn, BASE + 9.0),
+            read_legacy_status(&fixture.phone, None, PEER, ID, &turn, BASE + 9.0),
             Err(status::Error(
                 409,
                 "legacy receipt pairing could not be verified"

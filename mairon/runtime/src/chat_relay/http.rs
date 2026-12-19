@@ -246,11 +246,12 @@ impl Routes {
             .map_or(f64::NAN, |duration| duration.as_secs_f64());
         let body = action.payload;
         if action.operation == Operation::Status {
-            return match super::native_status::refresh_plain(
+            return match super::native_status::refresh_owned(
                 &self.ledger,
                 &body,
                 &self.instinct_revision,
                 &login.database,
+                Some(&login.home),
                 peer,
                 now,
             ) {

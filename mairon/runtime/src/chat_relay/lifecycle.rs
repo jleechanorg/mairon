@@ -55,6 +55,10 @@ impl Owner {
         Ok(Self { lock, profile })
     }
 
+    pub(crate) fn profile(&self) -> &Profile {
+        &self.profile
+    }
+
     pub(crate) fn token(&self) -> Result<String, OwnerError> {
         self.profile.token()
     }
@@ -102,6 +106,20 @@ impl Profile {
     }
 
     fn read_setting(&self, name: &std::ffi::CStr) -> Result<Option<String>, OwnerError> {
+        self.read_private_file(name, MAX_SETTING)?
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map(|s| s.trim().to_owned())
+                    .map_err(|_| OwnerError::UnsafeState)
+            })
+            .transpose()
+    }
+
+    pub(crate) fn read_private_file(
+        &self,
+        name: &std::ffi::CStr,
+        limit: usize,
+    ) -> Result<Option<Vec<u8>>, OwnerError> {
         let file = match open_below(&self.directory, name, false) {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -109,15 +127,13 @@ impl Profile {
         };
         owner_private(&file, false)?;
         let mut bytes = Vec::new();
-        file.take((MAX_SETTING + 1) as u64)
+        file.take((limit + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| OwnerError::Unavailable)?;
-        if bytes.len() > MAX_SETTING {
+        if bytes.len() > limit {
             return Err(OwnerError::UnsafeState);
         }
-        String::from_utf8(bytes)
-            .map(|s| Some(s.trim().to_owned()))
-            .map_err(|_| OwnerError::UnsafeState)
+        Ok(Some(bytes))
     }
 }
 

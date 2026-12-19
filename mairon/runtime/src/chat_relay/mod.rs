@@ -1,4 +1,5 @@
 mod app_history;
+mod destinations;
 mod history;
 mod http;
 mod imsg_contract;

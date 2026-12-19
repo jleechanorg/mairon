@@ -1,5 +1,7 @@
 use super::{
-    app_history, history, imsg_process,
+    app_history,
+    destinations::Destination,
+    history, imsg_process,
     lane_cache::LaneCache,
     ledger::Ledger,
     lifecycle::{Owner, OwnerError},
@@ -174,15 +176,28 @@ impl FixtureHttp {
                     Some(_) => (false, "offline"),
                     None => (false, "unverified"),
                 };
-                // Only the built-in lane is implemented on this fixture server.
-                (
-                    200,
-                    json!({"lanes":[{"id":"instinct", "name":"Instinct", "kind":"imessage",
+                drop(cache);
+                let Ok(configured) = Destination::read(self._owner.profile()) else {
+                    return (
+                        503,
+                        json!({"error":"destination configuration is unavailable"}),
+                    );
+                };
+                let mut lanes = vec![
+                    json!({"id":"instinct", "name":"Instinct", "kind":"imessage",
                     "online":online, "presence_state":presence, "busy":false,
                     "revision":self.instinct_revision, "attachments":true, "multiple_attachments":false,
                     "max_attachments":1, "attachment_kinds":["image","video","file"],
-                    "threaded_replies":true, "app_history":true}]}),
-                )
+                    "threaded_replies":true, "app_history":true}),
+                ];
+                // A configured route is not online or writable without the exact
+                // fresh authenticated probe. The fixture never contacts these routes.
+                lanes.extend(
+                    configured
+                        .iter()
+                        .map(|lane| lane.unverified(self.bearer.as_bytes())),
+                );
+                (200, json!({"lanes":lanes}))
             }
             Operation::Thread => match ThreadQuery::parse(&action.payload) {
                 Err(_) => (

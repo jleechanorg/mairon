@@ -1,5 +1,6 @@
 use super::{
     app_history, history,
+    lane_cache::LaneCache,
     ledger::Ledger,
     lifecycle::{Owner, OwnerError},
     messages,
@@ -11,6 +12,7 @@ use std::{
     io::{ErrorKind, Read},
     net::TcpListener,
     path::Path,
+    sync::Mutex,
 };
 use tiny_http::{Header, Request, Response, Server};
 
@@ -21,6 +23,8 @@ pub(crate) struct FixtureHttp {
     bearer: String,
     peer: Option<String>,
     ledger: Ledger,
+    instinct_presence: Mutex<LaneCache<messages::Readiness>>,
+    instinct_revision: String,
     // Kept after the server so server shutdown completes before relinquishing ownership.
     _owner: Owner,
 }
@@ -37,6 +41,8 @@ impl FixtureHttp {
         let owner = Owner::acquire(state).map_err(BindError::Owner)?;
         let bearer = owner.token().map_err(BindError::Owner)?;
         let peer = owner.peer().map_err(BindError::Owner)?;
+        let instinct_revision =
+            app_history::instinct_revision(bearer.as_bytes(), peer.as_deref().unwrap_or(""));
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(|err| {
             if err.kind() == ErrorKind::AddrInUse {
                 BindError::Occupied
@@ -50,11 +56,41 @@ impl FixtureHttp {
             bearer,
             peer,
             ledger: Ledger::new(state),
+            instinct_presence: Mutex::new(LaneCache::new(5, 15, 30)),
+            instinct_revision,
             _owner: owner,
         })
     }
 
-    pub(crate) fn reply(&self, mut req: Request, database: &Path) {
+    /// Explicit fixture background tick. No request handler calls this method.
+    pub(crate) fn refresh_instinct_presence(&self, database: &Path, clock: impl Fn() -> u64) {
+        self.refresh_instinct_with(clock, || {
+            messages::readiness(database, self.peer.as_deref())
+        });
+    }
+
+    pub(crate) fn refresh_instinct_with(
+        &self,
+        clock: impl Fn() -> u64,
+        probe: impl FnOnce() -> messages::Readiness,
+    ) {
+        let configured = [("instinct".to_owned(), self.instinct_revision.clone())];
+        let started = clock();
+        let Ok(mut cache) = self.instinct_presence.lock() else {
+            return;
+        };
+        let Some(ticket) = cache.prepare(&configured, started).pop() else {
+            return;
+        };
+        drop(cache);
+        let observed = probe();
+        let finished = clock();
+        if let Ok(mut cache) = self.instinct_presence.lock() {
+            cache.finish(ticket, finished, observed);
+        }
+    }
+
+    pub(crate) fn reply(&self, mut req: Request, database: &Path, now: u64) {
         let method = req.method().as_str().to_owned();
         let path = req.url().to_owned();
         // Duplicate headers are ambiguous and never authorize a request.
@@ -80,7 +116,7 @@ impl FixtureHttp {
         });
         let (status, body) = match parsed {
             Err(wire::Rejection(code, error)) => (code, json!({"error": error})),
-            Ok(action) => self.respond_to_fixture_action(action, database),
+            Ok(action) => self.respond_to_fixture_action(action, database, now),
         };
         let response = Response::from_string(body.to_string())
             .with_status_code(status)
@@ -89,7 +125,12 @@ impl FixtureHttp {
         let _ = req.respond(response);
     }
 
-    fn respond_to_fixture_action(&self, action: wire::Request, database: &Path) -> (u16, Value) {
+    fn respond_to_fixture_action(
+        &self,
+        action: wire::Request,
+        database: &Path,
+        now: u64,
+    ) -> (u16, Value) {
         match action.operation {
             Operation::Readiness => {
                 let (status, messages) = messages::readiness(database, self.peer.as_deref()).wire();
@@ -107,6 +148,26 @@ impl FixtureHttp {
                 } else {
                     (503, json!({"error": "chat destination is unavailable"}))
                 }
+            }
+            Operation::Lanes => {
+                let Ok(cache) = self.instinct_presence.lock() else {
+                    return (503, json!({"error": "chat unavailable"}));
+                };
+                let (online, presence) = match cache.peek("instinct", &self.instinct_revision, now)
+                {
+                    Some(messages::Readiness::Ready) => (true, "online"),
+                    Some(_) => (false, "offline"),
+                    None => (false, "unverified"),
+                };
+                // Only the built-in lane is implemented on this fixture server.
+                (
+                    200,
+                    json!({"lanes":[{"id":"instinct", "name":"Instinct", "kind":"imessage",
+                    "online":online, "presence_state":presence, "busy":false,
+                    "revision":self.instinct_revision, "attachments":true, "multiple_attachments":false,
+                    "max_attachments":1, "attachment_kinds":["image","video","file"],
+                    "threaded_replies":true, "app_history":true}]}),
+                )
             }
             Operation::Thread => match ThreadQuery::parse(&action.payload) {
                 Err(_) => (

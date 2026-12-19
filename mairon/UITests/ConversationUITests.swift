@@ -727,8 +727,12 @@ final class ConversationUITests: XCTestCase {
         snap("foreground-recovery-unverified")
         try write("release-discovery-recovered")
         try write("phase", "discovery-recovered")
+        // History and destination discovery are separate requests. A fresh row
+        // can render before the 15-second discovery retry has cleared the badge.
+        XCTAssertTrue(app.staticTexts["assistant · available"].waitForExistence(timeout: 23),
+                      "the destination badge should recover without outbox activity")
         let readback = app.staticTexts["Fresh row after automatic recovery"]
-        XCTAssertTrue(readback.waitForExistence(timeout: 23), "status and thread should recover without outbox activity")
+        XCTAssertTrue(readback.waitForExistence(timeout: 7), "the recovered thread should show the fresh row")
         XCTAssertFalse(stale.exists)
         XCTAssertFalse(offline.exists)
         XCTAssertTrue(exists("lanes-served-discovery-recovered"))

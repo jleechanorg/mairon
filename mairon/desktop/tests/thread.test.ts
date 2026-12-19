@@ -351,3 +351,16 @@ test("timeline parser preserves true cursor fault flags and rejects ambiguous ty
   assert.throws(() => parseThreadPage({ ...golden, stale: "false" }), /Invalid thread page/);
   assert.throws(() => parseThreadPage({ ...golden, reset: null }), /Invalid thread page/);
 });
+
+test("saved app follows one accepted reply with at most two long status reads", async () => {
+  const { waitForAppReply } = await import("../src/appHistory.ts");
+  const id = "3fa85f64-5717-4562-b3fc-2c963f66afa6", revision = "fixture-revision";
+  const waits: number[] = [];
+  assert.equal(await waitForAppReply(id, revision, async ms => {
+    waits.push(ms);
+    return {id, revision, state: waits.length === 1 ? "pending" : "replied"};
+  }, () => true), true);
+  assert.deepEqual(waits, [6000, 6000]);
+  assert.equal(await waitForAppReply(id, revision, async () => ({id, revision:"wrong", state:"replied"}), () => true), false);
+  assert.equal(await waitForAppReply(id, revision, async () => { throw Error("inactive called status") }, () => false), false);
+});

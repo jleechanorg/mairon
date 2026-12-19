@@ -37,7 +37,7 @@ pub(crate) struct Routes {
     external_presence: Mutex<LaneCache<Option<Value>>>,
     external_refresh: tokio::sync::Notify,
     instinct_revision: String,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     native_send_lock: Mutex<()>,
     // A listening service owns this guard until it has drained all requests.
     _owner: Owner,
@@ -145,7 +145,7 @@ impl Routes {
             external_presence: Mutex::new(LaneCache::new(3600, 3660, 55)),
             external_refresh: tokio::sync::Notify::new(),
             instinct_revision,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             native_send_lock: Mutex::new(()),
             _owner: owner,
         })
@@ -291,14 +291,15 @@ impl Routes {
         }
     }
 
-    /// The native plain route remains disconnected from every listener until
-    /// the deployment gate is complete. Each request here is already bound by
-    /// wire authorization; this layer owns the held-ID and matching-app scope.
-    #[cfg(target_os = "macos")]
-    pub(crate) fn respond_native_plain(
+    /// Bound to the paired Messages store. The only non-test caller passes
+    /// the fixed installed adapter from the sealed Mac login entrypoint.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn respond_native_send(
         &self,
         action: wire::Request,
-        login: &super::login::LoginProfile,
+        database: &Path,
+        state: &Path,
+        program: &Path,
     ) -> (u16, Value) {
         let unavailable = || (503, json!({"error":"chat destination is unavailable"}));
         let reject = |code, message| (code, json!({"error":message}));
@@ -353,27 +354,10 @@ impl Routes {
             };
         }
         let profile = self._owner.profile();
-        let preflight = match &upload {
-            Some(upload) => super::native_send::Prepared::for_installed_upload(
-                profile,
-                &login.database,
-                &login.state,
-                peer,
-                &self.instinct_revision,
-                id,
-                draft,
-                upload,
-            ),
-            None => super::native_send::Prepared::for_installed_plain_turn(
-                profile,
-                &login.database,
-                peer,
-                &self.instinct_revision,
-                id,
-                draft,
-                from_app,
-            ),
-        };
+        let preflight = super::native_send::Prepared::bind_native(
+            profile, database, peer, program, &self.instinct_revision, id, draft, from_app,
+            upload.as_ref().map(|upload| (state, upload)),
+        );
         let Ok(prepared) = preflight else {
             return (
                 503,

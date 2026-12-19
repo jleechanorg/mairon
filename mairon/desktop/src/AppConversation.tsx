@@ -1,10 +1,12 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from "react";
 import {chat} from "./api";
-import {appRows, collectAppHistory, AppHistoryChanged} from "./appHistory";
+import {appRows, collectAppHistory, waitForAppReply, AppHistoryChanged} from "./appHistory";
+import {deliveryCause} from "./chatState";
 import type {AppEntry, AppSide} from "./appHistory";
 
 type Reply = {id: string; side: AppSide};
-type Receipt = {id: string; revision: string; state: "pending" | "replied" | "uncertain" | "removed"};
+type Receipt = {id: string; revision: string; state: "pending" | "replied" | "uncertain" | "removed" | "failed"; delivery_failure?: unknown};
+const failureNotice = (receipt: Receipt) => "Not sent. " + (deliveryCause(receipt.delivery_failure) ?? "Messages refused the send.");
 type Failure = Error & {status?: number; notSent?: boolean};
 const pendingKey = "mairon.desktop.app-history.pending.v1";
 const bareID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -35,6 +37,7 @@ export function AppConversation({revision, active, connected, refreshKey, reconn
   const activeRef = useRef(active && connected); activeRef.current = active && connected;
   const operation = useRef(false), alive = useRef(true), scanning = useRef<AbortController | null>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
+  const following = useRef<AbortController | null>(null);
   const inMemorySubmission = useRef<{id: string; text: string} | null>(null);
   const generation = useRef(0);
   const scope = useMemo(() => ({lane: "instinct", revision}), [revision]);
@@ -65,6 +68,22 @@ export function AppConversation({revision, active, connected, refreshKey, reconn
     } finally { if (scanning.current === controller) scanning.current = null; }
   }, [revision, scope]);
 
+  const follow = useCallback((id: string) => {
+    following.current?.abort();
+    const controller = new AbortController();
+    following.current = controller;
+    const current = () => alive.current && activeRef.current && !controller.signal.aborted;
+    void waitForAppReply(id, revision, (wait_ms) =>
+      chat({op: "status", ...scope, id, wait_ms}, controller.signal), current)
+      .then(changed => {
+        if (!changed || !current()) return;
+        invalidate();
+        void refresh();
+      })
+      .catch(() => { /* An unavailable status cannot change a confirmed local receipt. */ })
+      .finally(() => { if (following.current === controller) following.current = null; });
+  }, [scope, revision, invalidate, refresh]);
+
   const reconcile = useCallback(async () => {
     if (!activeRef.current || !pending || operation.current) return;
     const fence = generation.current;
@@ -78,17 +97,26 @@ export function AppConversation({revision, active, connected, refreshKey, reconn
         if (sent?.id === pending) setDraft(value => value === sent.text ? "" : value);
         inMemorySubmission.current = null;
         setNotice(status.state === "removed" ? "That message has been removed." : "The relay confirmed receipt.");
+        if (status.state === "pending") follow(pending);
         void refresh();
+      } else if (status.state === "failed") {
+        localStorage.removeItem(pendingKey); setPending(null);
+        inMemorySubmission.current = null;
+        setNotice(failureNotice(status));
+      } else if (status.state === "uncertain") {
+        const cause = deliveryCause(status.delivery_failure);
+        if (cause) setNotice("Delivery unconfirmed. " + cause);
       }
     } catch { /* Neither a timeout nor an absent status proves the request unsent. */ }
-  }, [pending, scope, revision, refresh]);
+  }, [pending, scope, revision, refresh, follow]);
 
   useEffect(() => {
     alive.current = true;
-    return () => { alive.current = false; invalidate(); };
+    return () => { alive.current = false; following.current?.abort(); invalidate(); };
   }, [invalidate]);
   useEffect(() => {
     if (!active || !connected) {
+      following.current?.abort();
       invalidate(); setConfirm(null); setEntries([]); setPhase(active ? "offline" : "loading"); return;
     }
     void refresh(); void reconcile();
@@ -126,7 +154,15 @@ export function AppConversation({revision, active, connected, refreshKey, reconn
       if (result.state === "pending" || result.state === "replied") {
         localStorage.removeItem(pendingKey); setPending(null);
         setDraft(value => value === text ? "" : value); setReply(null); inMemorySubmission.current = null;
-      } else setNotice("Receipt uncertain. Check status; this message will not be resent.");
+        if (result.state === "pending") follow(id);
+      } else if (result.state === "failed") {
+        localStorage.removeItem(pendingKey); setPending(null);
+        inMemorySubmission.current = null;
+        setNotice(failureNotice(result));
+      } else {
+        const cause = deliveryCause(result.delivery_failure);
+        setNotice(cause ? "Delivery unconfirmed. " + cause : "Receipt uncertain. Check status; this message will not be resent.");
+      }
     } catch (error) {
       if (!current()) return;
       if ((error as Failure).notSent) {

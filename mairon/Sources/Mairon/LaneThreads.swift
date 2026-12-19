@@ -796,6 +796,11 @@ struct LaneThreads: View {
         let canPlace: Bool
     }
 
+    private struct ViewportMount: Hashable {
+        let visit: String
+        let populated: Bool
+    }
+
     private struct ViewportBottom: Equatable {
         let visit: String
         let tailID: String?
@@ -1352,10 +1357,29 @@ struct LaneThreads: View {
         }
     }
 
+    #if os(iOS)
+    @ViewBuilder private func initialTranscriptAnchor<Content: View>(_ content: Content) -> some View {
+        let snapshot = viewportSnapshot
+        let mount = ViewportMount(visit: snapshot.visit, populated: snapshot.tail != nil)
+        let initialAnchor: UnitPoint? = snapshot.canPlace && mount.populated
+            && transcriptViewport.mayAnchorNewScrollView(visit: mount.visit) ? .bottom : nil
+        // The empty transcript is mounted before disk/network hydration. Mount a
+        // fresh populated scroll view once so SwiftUI applies its initial offset
+        // after layout, instead of relying solely on an imperative jump.
+        if #available(iOS 18.0, *) {
+            content.defaultScrollAnchor(initialAnchor, for: .initialOffset).id(mount)
+        } else {
+            // iOS 17 has no initial-offset role. Fall back to observed geometry
+            // rather than letting a permanent default anchor move a reading view.
+            content.id(mount)
+        }
+    }
+    #endif
+
     private var transcript: some View {
         ScrollViewReader { proxy in
-            ScrollView {
-                #if os(iOS)
+            #if os(iOS)
+            initialTranscriptAnchor(ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
                         .padding(.horizontal, 16).padding(.vertical, 18)
@@ -1368,15 +1392,7 @@ struct LaneThreads: View {
                                   frame: geometry.frame(in: .named("lane-transcript")))
                         } action: { transcriptBottom = $0 }
                 }
-                #else
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    transcriptRows(proxy)
-                    Color.clear.frame(height: 1).id("lane-bottom")
-                }
-                .padding(.horizontal, 16).padding(.vertical, 18)
-                #endif
-            }
-            #if os(iOS)
+            })
             .coordinateSpace(name: "lane-transcript")
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
             .onChange(of: viewportPlacement, initial: true) { _, placement in
@@ -1422,6 +1438,13 @@ struct LaneThreads: View {
                 }
             }
             #else
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    transcriptRows(proxy)
+                    Color.clear.frame(height: 1).id("lane-bottom")
+                }
+                .padding(.horizontal, 16).padding(.vertical, 18)
+            }
             .defaultScrollAnchor(ConversationEditorRefreshPolicy.mayFollowTail(focused: composerFocused) ? .bottom : nil)
             #endif
             .scrollDismissesKeyboard(.interactively)

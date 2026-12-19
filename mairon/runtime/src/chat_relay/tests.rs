@@ -595,7 +595,8 @@ fn existing_messages_cli_contract_keeps_payload_one_argument_and_filters_replies
         imsg_contract::tagged_reply(output.as_bytes(), PEER, id).unwrap(),
         Some(TaggedReply {
             text: "correct".into(),
-            attachment_ids: vec!["image".into()]
+            attachment_ids: vec!["image".into()],
+            saw_attachments: true
         })
     );
 }
@@ -1112,4 +1113,71 @@ fn saved_removal_retains_parent_stamp_and_idempotency_without_deleting_messages(
         fs::read(marker).unwrap(),
         b"real Messages table stands in for untouched store"
     );
+}
+
+#[test]
+fn pending_scoped_reply_survives_restart_and_resolves_only_from_exact_peer() {
+    use super::{
+        app_history,
+        ledger::Ledger,
+        reconciliation::{self, Error},
+        status,
+    };
+    let fixture = Fixture::new();
+    let state = &fixture.0;
+    let revision = app_history::instinct_revision(TOKEN.as_bytes(), PEER);
+    let id = "01234567-89ab-cdef-0123-abcdeffedcba";
+    {
+        let _current = Owner::acquire(state).unwrap();
+        let ledger = Ledger::new(state);
+        ledger
+            .reserve(id, "synthetic outgoing", &revision, 42., true)
+            .unwrap();
+    }
+    let _next = Owner::acquire(state).unwrap();
+    let ledger = Ledger::new(state);
+    let reply = |sender: &str, attachments: serde_json::Value| {
+        json!({"is_from_me":false,"sender":sender,
+        "text":format!("MAIRON {id} | verified answer\n\nTrack: bd-fixture"),"attachments":attachments}).to_string()
+    };
+    let replay = |sender, attachments, scope: &str| {
+        reconciliation::replay_plain_reply(
+            &ledger,
+            reply(sender, attachments).as_bytes(),
+            PEER,
+            id,
+            scope,
+            43.,
+        )
+    };
+    assert!(!replay("wrong-peer", json!([]), &revision).unwrap());
+    assert!(!replay(PEER, json!([]), &"b".repeat(64)).unwrap());
+    assert_eq!(
+        replay(PEER, json!([{"guid":"missing-path"}]), &revision),
+        Err(Error::UnportedAttachment)
+    );
+    assert!(replay(PEER, json!([]), &revision).unwrap());
+    assert!(!replay(PEER, json!([]), &revision).unwrap());
+    let rows = ledger.snapshot().unwrap();
+    assert_eq!(
+        rows[&format!("instinct:{id}")]["timeline"],
+        json!({"dispatch":42.,"accepted":43.,"replied":43.})
+    );
+    assert_eq!(rows[&format!("instinct:{id}")]["track"], "bd-fixture");
+    let view = app_history::read(
+        &rows,
+        &json!({"op":"app_history","lane":"instinct","revision":revision}),
+        &revision,
+        TOKEN.as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(view["entries"][0]["answer"], "verified answer");
+    let receipt = status::cached(
+        &rows,
+        &json!({"op":"status","lane":"instinct","revision":revision,"id":id}),
+        &revision,
+    )
+    .unwrap();
+    assert_eq!(receipt["state"], "replied");
+    assert_eq!(receipt["reply_id"], format!("{id}:reply"));
 }

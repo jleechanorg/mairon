@@ -172,6 +172,72 @@ impl Ledger {
         self.publish(&snapshot)
     }
 
+    /// Apply only a plain reply read from the exact configured peer and turn.
+    /// This transitions a receipt; it never calls any dispatch or adapter code.
+    pub(crate) fn record_plain_reply(
+        &self,
+        id: &str,
+        revision: &str,
+        reply: &str,
+        track: Option<&str>,
+        received: f64,
+    ) -> Result<bool, Error> {
+        if !canonical_uuid(id)
+            || !received.is_finite()
+            || received < 0.0
+            || reply.trim().is_empty()
+            || reply.len() > 65536
+        {
+            return Err(Error::Invalid);
+        }
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut state = self.snapshot()?;
+        if state.contains_key(id) {
+            return Ok(false);
+        }
+        let Some(turn) = state.get_mut(&format!("instinct:{id}")) else {
+            return Ok(false);
+        };
+        if turn["id"] != id
+            || turn["lane"] != "instinct"
+            || turn["reply_revision"] != revision
+            || turn["lane_config"] != json!({"kind":"imessage","endpoint":null})
+            || !matches!(turn["state"].as_str(), Some("pending" | "uncertain"))
+        {
+            return Ok(false);
+        }
+        let app = turn["app_history"] == true;
+        let timeline = turn
+            .get_mut("timeline")
+            .and_then(Value::as_object_mut)
+            .ok_or(Error::Conflict)?;
+        let dispatched = timeline
+            .get("dispatch")
+            .and_then(Value::as_f64)
+            .ok_or(Error::Conflict)?;
+        if received < dispatched
+            || timeline
+                .get("accepted")
+                .and_then(Value::as_f64)
+                .is_some_and(|accepted| received < accepted)
+        {
+            return Err(Error::Invalid);
+        }
+        if app {
+            timeline
+                .entry("accepted")
+                .or_insert_with(|| json!(received));
+        }
+        timeline.entry("replied").or_insert_with(|| json!(received));
+        turn["reply"] = json!(reply);
+        if let Some(track) = track {
+            turn["track"] = json!(track);
+        }
+        turn["state"] = json!("replied");
+        self.publish(&state)?;
+        Ok(true)
+    }
+
     /// Remove only the accepted saved-app projection. Keep a minimal tombstone
     /// under the same key so this id cannot be replayed or accidentally reused.
     pub(crate) fn remove_saved(&self, id: &str, revision: &str) -> Result<bool, Error> {

@@ -22,7 +22,7 @@ export CARGO_TARGET_DIR="$output/build"
 cargo +1.89.0 build --locked --release --manifest-path "$repository/mairon/runtime/Cargo.toml" >"$output/build.log" 2>&1
 install -m 0700 "$CARGO_TARGET_DIR/release/mairon" "$app/Contents/MacOS/mairon-chat-relay"
 install -m 0600 "$script_dir/ReadinessInfo.plist" "$app/Contents/Info.plist"
-/usr/bin/codesign --sign "$identity" --options runtime --timestamp=none "$app"
+/usr/bin/codesign --sign "$identity" --options runtime --timestamp=none --entitlements "$script_dir/ReadinessEntitlements.plist" "$app"
 /usr/bin/codesign --verify --strict "$app"
 /usr/bin/codesign -dv --verbose=4 "$app" 2>"$output/codesign.txt"
 grep -Fx "TeamIdentifier=$team" "$output/codesign.txt" >/dev/null

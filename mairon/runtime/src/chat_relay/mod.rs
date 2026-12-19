@@ -1,4 +1,5 @@
 mod app_history;
+mod automation;
 mod destinations;
 mod dot_lane;
 mod dot_reply;
@@ -64,4 +65,9 @@ pub(crate) fn serve_isolated_replay(state: &std::path::Path) -> Result<i32, Stri
             .await
     })?;
     Ok(0)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_automation() -> Result<i32, String> {
+    automation::probe_in_responsible_process()
 }

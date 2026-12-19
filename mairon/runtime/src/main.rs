@@ -17,6 +17,10 @@ fn cli() -> Result<i32, String> {
             .map(String::as_str)
             .ok_or_else(|| "missing argument".to_owned())
     };
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-automation-readiness" {
+        return chat_relay::verify_automation();
+    }
     let state = Path::new(arg(1)?);
     match arg(0)? {
         #[cfg(target_os = "macos")]

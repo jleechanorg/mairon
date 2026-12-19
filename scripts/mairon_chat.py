@@ -1498,6 +1498,10 @@ def create_handler(
                 if op == "thread":
                     return self.respond(*thread_response(body))
                 if op == "lanes":
+                    if "scope" in body:
+                        if body != {"op": "lanes", "scope": "instinct"}:
+                            raise ValueError
+                        return self.respond(200, {"scope": "instinct", "lanes": [lane_status("instinct")]})
                     configured = destinations.load()
                     lane_ids = ["instinct", *configured]
                     with ThreadPoolExecutor(max_workers=min(8, len(lane_ids))) as pool:

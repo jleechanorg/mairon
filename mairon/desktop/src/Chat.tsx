@@ -1,4 +1,5 @@
-import { decodeLanes, LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS, type Lane } from "./laneDiscovery";
+import { decodeCompleteLanes, decodeInstinctBootstrap, LaneDiscoveryFlight, INSTINCT_BOOTSTRAP_DEADLINE_MS,
+  LANE_DISCOVERY_DEADLINE_MS, type Lane } from "./laneDiscovery";
 import {
   Clock3,
   FilePlus2,
@@ -340,11 +341,14 @@ function formatTime(timestamp: number): string {
 export default function Chat({ icon }: { icon: string }) {
   const [lanes, setLanes] = useState<Lane[]>([]);
   const currentLanes = useRef<Lane[]>([]);
+  const completeRoster = useRef<Lane[] | null>(null);
+  const [fullReplyDiscovery, setFullReplyDiscovery] = useState(false);
   const [selectedLane, setSelectedLane] = useState("instinct");
   const [savedSelected, setSavedSelected] = useState(false);
   const [appRefresh, setAppRefresh] = useState(0);
   const [relayReachable, setRelayReachable] = useState(false);
   const laneFlight = useRef(new LaneDiscoveryFlight());
+  const attemptedStartupDiscovery = useRef(false);
   const [turns, setTurns] = useState<Record<string, ChatTurn[]>>(() =>
     loadTurns(),
   );
@@ -533,7 +537,9 @@ export default function Chat({ icon }: { icon: string }) {
   const newSendRequired = drafts[selectedLane]?.requiresNewSend === true;
   const replyLimitError = newSendRequired
     ? "The saved reply target is unavailable. The draft has not been sent."
-    : quote ? lane?.threaded_replies !== true
+    : quote ? !fullReplyDiscovery
+      ? "Checking reply capability. Your draft has not been sent."
+      : lane?.threaded_replies !== true
       ? "This destination cannot send a native threaded reply. Cancel the reply to start a new message."
       : quote.lane !== selectedLane
         ? "The reply belongs to another conversation. Cancel it before sending."
@@ -748,13 +754,44 @@ export default function Chat({ icon }: { icon: string }) {
     if (request === null) return;
     setRetryingLanes(true);
     const deadline = window.setTimeout(() => request.abort(), LANE_DISCOVERY_DEADLINE_MS);
+    const coldStart = !attemptedStartupDiscovery.current && currentLanes.current.length === 0;
+    attemptedStartupDiscovery.current = true;
+    const scopeRequest = new AbortController();
+    const cancelScope = () => scopeRequest.abort();
+    request.signal.addEventListener("abort", cancelScope, { once: true });
+    let scopeDeadline: number | undefined;
+    let scopedReady = false;
+    let fullReady = false;
+    const complete = chat<unknown>({ op: "lanes" }, request.signal);
+    const bootstrap = !coldStart ? Promise.resolve() : Promise.race([
+      new Promise<void>(resolve => {
+        scopeDeadline = window.setTimeout(() => { scopeRequest.abort(); resolve(); }, INSTINCT_BOOTSTRAP_DEADLINE_MS);
+      }),
+      chat<unknown>({ op: "lanes", scope: "instinct" }, scopeRequest.signal)
+        .then(raw => {
+          if (!flight.owns(request) || request.signal.aborted || scopeRequest.signal.aborted || fullReady ||
+              currentLanes.current.length !== 0) return;
+          const instinct = decodeInstinctBootstrap(raw);
+          scopedReady = true;
+          currentLanes.current = [instinct];
+          setLanes([instinct]);
+          setRelayReachable(true);
+          setLoadingLanes(false);
+        })
+        .catch(() => { /* Unsupported or unverified bootstrap; only full discovery may update the UI. */ }),
+    ]);
     try {
-      const result = await chat<unknown>({ op: "lanes" }, request.signal);
+      const result = await complete;
       if (!flight.owns(request)) return;
-      const next = decodeLanes(result);
+      if (request.signal.aborted) throw new Error("Discovery deadline expired");
+      const next = decodeCompleteLanes(result);
+      fullReady = true;
+      scopeRequest.abort();
       const changed = new Set(currentLanes.current.filter((old) => old.id !== THREAD_LANE &&
         old.revision !== next.find((entry) => entry.id === old.id)?.revision).map((old) => old.id));
       currentLanes.current = next;
+      completeRoster.current = next;
+      setFullReplyDiscovery(true);
       if (changed.size) commitTurns((current) => {
         const revised = { ...current };
         for (const id of changed) if (revised[id]) revised[id] = revised[id].map((turn) =>
@@ -768,11 +805,22 @@ export default function Chat({ icon }: { icon: string }) {
       setLaneError("");
     } catch {
       if (!flight.owns(request)) return;
-      setRelayReachable(false);
-      setLaneError(request.signal.aborted
-        ? "Checking destinations timed out. Retry when the relay is available."
-        : "Couldn’t check destinations. Your draft stays on this computer.");
+      await bootstrap;
+      if (!flight.owns(request)) return;
+      if (scopedReady) {
+        // Preserve only this startup request's verified local lane. There is no
+        // evidence that any other lane is online, offline, or even configured.
+        setLaneError("Couldn’t check the other destinations. Retry to refresh the list.");
+      } else {
+        setRelayReachable(false);
+        setLaneError(request.signal.aborted
+          ? "Checking destinations timed out. Retry when the relay is available."
+          : "Couldn’t check destinations. Your draft stays on this computer.");
+      }
     } finally {
+      request.signal.removeEventListener("abort", cancelScope);
+      scopeRequest.abort();
+      if (scopeDeadline !== undefined) window.clearTimeout(scopeDeadline);
       window.clearTimeout(deadline);
       if (flight.owns(request)) {
         setLoadingLanes(false);
@@ -1100,7 +1148,11 @@ export default function Chat({ icon }: { icon: string }) {
   const dispatch = async (turn: ChatTurn) => {
     const { id, lane: laneId, text } = turn;
     if (dispatching.current.has(id)) return;
-    const destination = lanes.find((item) => item.id === laneId);
+    // Bootstrap verifies the Instinct destination, not its reply capabilities.
+    // A stale click must not convert a durable queued reply to a negative receipt.
+    const replyRoster = completeRoster.current;
+    if (turn.replyTo && replyRoster === null) return;
+    const destination = (turn.replyTo ? replyRoster : lanes)?.find((item) => item.id === laneId);
     if (
       turn.replyTo &&
       (!destination ||
@@ -1204,7 +1256,7 @@ export default function Chat({ icon }: { icon: string }) {
     }
   };
   const send = async () => {
-    if (!lane || !canCompose || !relayReachable) return;
+    if (!lane || !canCompose || !relayReachable || (quote && completeRoster.current === null)) return;
     if (!lane.attachments && hasUpload) {
       setAttachmentNotice("Attachments are unavailable for this destination.");
       return;
@@ -1488,10 +1540,10 @@ export default function Chat({ icon }: { icon: string }) {
         <div className="chat-delivery-note">
           <span>
             {relayReachable && lane?.online
-              ? "Ready when you are"
+              ? turn.replyTo && !fullReplyDiscovery ? "Waiting to verify reply capability" : "Ready when you are"
               : "Queued for " + (lane?.name || turn.lane)}
           </span>
-          {relayReachable && lane?.online && (
+          {relayReachable && lane?.online && (!turn.replyTo || fullReplyDiscovery) && (
             <button onClick={() => void dispatch(turn)}>
               Send now
             </button>

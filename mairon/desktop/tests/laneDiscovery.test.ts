@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeLanes, LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS } from "../src/laneDiscovery.ts";
+import { decodeCompleteLanes, decodeInstinctBootstrap, decodeLanes, LaneDiscoveryFlight,
+  INSTINCT_BOOTSTRAP_DEADLINE_MS, LANE_DISCOVERY_DEADLINE_MS } from "../src/laneDiscovery.ts";
 
 test("a manual refresh or timer tick does not supersede a late valid discovery", () => {
   const gate = new LaneDiscoveryFlight();
@@ -28,6 +29,25 @@ test("unmount aborts the request and ignores its late result without releasing n
 });
 
 const instinct = { id: "instinct", name: "Instinct", kind: "imessage", online: true, revision: "a".repeat(64) };
+
+test("cold bootstrap requires an explicit narrow receipt and retains truthful offline status", () => {
+  const scope = { scope: "instinct", lanes: [instinct] };
+  assert.equal(decodeInstinctBootstrap(scope).revision, instinct.revision);
+  assert.equal(decodeInstinctBootstrap({ ...scope, lanes: [{ ...instinct, online: false }] }).online, false);
+  assert.ok(INSTINCT_BOOTSTRAP_DEADLINE_MS < LANE_DISCOVERY_DEADLINE_MS);
+  assert.throws(() => decodeCompleteLanes(scope));
+  assert.deepEqual(decodeCompleteLanes({ lanes: [instinct] }), [instinct]);
+  for (const malformed of [{ lanes: [instinct] }, { ...scope, scope: "other" }, { ...scope, extra: true },
+    { ...scope, lanes: [] }, { ...scope, lanes: [{ ...instinct, revision: undefined }] },
+    { ...scope, lanes: [{ ...instinct, name: "Corrupt lane" }] },
+    { ...scope, lanes: [instinct, { ...instinct, id: "other", kind: "https" }] }]) {
+    assert.throws(() => decodeInstinctBootstrap(malformed));
+  }
+  const safe = decodeInstinctBootstrap({ ...scope, lanes: [{ ...instinct, app_history: true,
+    threaded_replies: true, account_name: "Fixture", transcript_scope: { lane: "instinct", contract: "v1",
+      account: "a", conversation: "c", epoch: "e", pairingGeneration: "p", provenanceBinding: "b", revision: instinct.revision } }] });
+  for (const key of ["app_history", "threaded_replies", "account_name", "transcript_scope"]) assert.ok(!(key in safe));
+});
 
 test("discovery rejects duplicate identities and malformed decision-driving fields before publication", () => {
   assert.deepEqual(decodeLanes({ lanes: [instinct] }), [instinct]);

@@ -62,6 +62,27 @@ export function decodeLanes(raw: unknown): Lane[] {
   return lanes;
 }
 
+export function decodeCompleteLanes(raw: unknown): Lane[] {
+  if (object(raw) && "scope" in raw) throw new Error("Invalid complete destinations");
+  return decodeLanes(raw);
+}
+
+/** Reject a legacy full roster, even if it happens to contain only Instinct. */
+export function decodeInstinctBootstrap(raw: unknown): Lane {
+  if (!object(raw) || raw.scope !== "instinct" || Object.keys(raw).length !== 2) {
+    throw new Error("Invalid Instinct bootstrap");
+  }
+  const lanes = decodeLanes(raw);
+  const lane = lanes[0];
+  if (lanes.length !== 1 || lane.id !== "instinct" || lane.name !== "Instinct" || !lane.revision) {
+    throw new Error("Invalid Instinct bootstrap");
+  }
+  // The initial composer has one verified route. Defer account, saved-history and
+  // transcript-negotiation metadata to complete discovery and its existing fences.
+  const { id, name, kind, online, revision, attachments, multiple_attachments, max_attachments, attachment_kinds } = lane;
+  return { id, name, kind, online, revision, attachments, multiple_attachments, max_attachments, attachment_kinds };
+}
+
 /** Coalesce automatic and manual discovery while a request is in flight. */
 export class LaneDiscoveryFlight {
   #active: AbortController | null = null;
@@ -89,3 +110,4 @@ export class LaneDiscoveryFlight {
 // The live proxy has taken 17s on a valid discovery. A send or a long-poll
 // still uses its own existing deadline in api.ts.
 export const LANE_DISCOVERY_DEADLINE_MS = 20_000;
+export const INSTINCT_BOOTSTRAP_DEADLINE_MS = 6_000;

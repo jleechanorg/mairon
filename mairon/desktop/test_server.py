@@ -236,6 +236,20 @@ class MaironDesktopServerTests(unittest.TestCase):
                 self.assertEqual(status, 403)
         self.assertEqual(FakeChat.requests, [])
 
+    def test_instinct_startup_scope_stays_on_the_authenticated_chat_route(self):
+        scoped = {"op": "lanes", "scope": "instinct"}
+        encoded = json.dumps(scoped).encode()
+        self.assertEqual(self.request("POST", "/v1/chat", encoded, origin=False)[0], 403)
+        for invalid in ({"op": "lanes", "scope": "other"}, {**scoped, "lane": "other"},
+                        {"op": "reviews", "scope": "instinct"}):
+            self.assertEqual(self.request("POST", "/v1/chat", json.dumps(invalid).encode())[0], 400)
+        self.assertEqual(FakeChat.requests, [])
+        self.assertEqual(self.request("POST", "/v1/chat", encoded)[0], 200)
+        self.assertEqual(FakeChat.requests[0][:3], ("/v1/chat", f"Bearer {CHAT_BEARER}", scoped))
+        full = {"op": "lanes"}
+        self.assertEqual(self.request("POST", "/v1/chat", json.dumps(full).encode())[0], 200)
+        self.assertEqual(FakeChat.requests[1][2], full)
+
     def test_chat_and_work_proxy_allow_only_known_operations_and_fixed_paths(self):
         status, headers, raw = self.request(
             "POST", "/v1/chat", json.dumps({"op": "ping"}).encode()

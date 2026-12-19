@@ -1704,6 +1704,61 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(result["not_sent"])
         self.assertEqual([call["op"] for call in remote.calls], ["ping"])
 
+    def test_instinct_scoped_discovery_ignores_unrelated_cold_health_probe(self):
+        state = Path(self.tmp.name)
+        (state / "destinations.json").write_text(json.dumps({
+            "other": {"name": "Synthetic slow assistant", "kind": "dot", "account": "fixture"},
+        }))
+        remote_entered = threading.Event()
+        allow_remote = threading.Event()
+        native_ready = threading.Event()
+        completed = threading.Event()
+        observed = []
+
+        class SlowAssistant:
+            def request(inner_self, body):
+                self.assertEqual(body, {"op": "ping", "lane": "other"})
+                remote_entered.set()
+                self.assertTrue(allow_remote.wait(5), "fixture gate was not released")
+                return {"ok": True}
+
+        def native(command, **kwargs):
+            self.assertEqual(command[1], "chats")
+            value = self.runner(command, **kwargs)
+            native_ready.set()
+            return value
+
+        url = self.start_additional(None, runner=native, dot_factory=lambda *_: SlowAssistant())
+        def check_scoped():
+            observed.append(self.post_at(url, {"op": "lanes", "scope": "instinct"}))
+            completed.set()
+
+        worker = threading.Thread(target=check_scoped, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(native_ready.wait(2), "the configured Instinct lane was not checked")
+            self.assertTrue(completed.wait(1.2), "a healthy Instinct lane is blocked by unrelated assistant health")
+            self.assertFalse(remote_entered.is_set(), "the scoped request started an unrelated probe")
+            status, result = observed[0]
+            self.assertEqual(status, 200)
+            self.assertEqual(result.get("scope"), "instinct")
+            self.assertEqual([lane["id"] for lane in result["lanes"]], ["instinct"])
+            self.assertTrue(result["lanes"][0]["online"])
+        finally:
+            allow_remote.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.runner.sent, [])
+        self.assertEqual(self.post_at(url, {"op": "lanes", "scope": "other"})[0], 400)
+        self.assertEqual(self.post_at(url, {"op": "lanes", "scope": "instinct", "lane": "other"})[0], 400)
+        self.assertEqual(self.post_at(url, {"op": "lanes", "scope": "instinct"}, token="bad")[0], 401)
+        full_code, full = self.post_at(url, {"op": "lanes"})
+        self.assertEqual(full_code, 200)
+        self.assertEqual([lane["id"] for lane in full["lanes"]], ["instinct", "other"])
+        self.assertEqual(full["lanes"][0], result["lanes"][0])
+        self.assertNotIn("scope", full)
+        self.assertTrue(remote_entered.is_set(), "legacy full discovery must still measure other lanes")
+
     def test_lane_list_survives_unavailable_messages(self):
         state = Path(self.tmp.name)
         (state / "destinations.json").write_text(

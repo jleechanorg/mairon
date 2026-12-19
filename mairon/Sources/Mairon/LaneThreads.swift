@@ -194,6 +194,7 @@ struct LaneThreads: View {
         }
     }
     @State private var refreshing = false
+    @State private var laneDiscoveryResult: LaneDiscoveryResult = .notChecked
     @State private var sendingIDs = Set<UUID>()
     @State private var importing = Set<AttachmentScope>()
     @State private var attachmentTasks: [UUID: Task<Void, Never>] = [:]
@@ -488,6 +489,34 @@ struct LaneThreads: View {
     }
 
     private var selectedLane: ChatLane? { lanes.first { $0.id == selectedLaneID } }
+    private var lanePresentation: LaneDiscoveryPresentation {
+        .resolve(result: laneDiscoveryResult, refreshing: refreshing, selectedOnline: selectedLane?.online)
+    }
+
+    private func laneStatusLabel(for online: Bool) -> String {
+        switch LaneDiscoveryPresentation.resolve(result: laneDiscoveryResult, refreshing: refreshing, selectedOnline: online) {
+        case .checking: return "checking"
+        case .stale: return "status unverified"
+        case .offline: return "offline"
+        case .available: return "available"
+        case .noSelection: return connectionStatus
+        }
+    }
+
+    private func laneNotice(_ name: String) -> (text: String, icon: String, identifier: String)? {
+        switch lanePresentation {
+        case .checking:
+            return (startupReadOnly ? "Showing cached messages while checking the relay." : "Checking the relay…",
+                    "arrow.clockwise", "lane-checking")
+        case .stale:
+            return ("Couldn’t confirm \(name)’s status. Messages stay queued here.",
+                    "exclamationmark.circle", "lane-stale")
+        case .offline:
+            return ("\(name) is offline. Messages stay queued here.", "wifi.slash", "lane-offline")
+        case .available, .noSelection:
+            return nil
+        }
+    }
     private var messages: [LaneMessage] {
         if Self.usesScopedStartupCache && mutableScope(for: selectedLaneID) == nil { return [] }
         return messagesByLane[selectedLaneID] ?? []
@@ -585,18 +614,19 @@ struct LaneThreads: View {
         NavigationStack {
             VStack(spacing: 0) {
                 recipientHeader
-                if let lane = selectedLane, !lane.online {
+                if let lane = selectedLane, let notice = laneNotice(lane.name) {
                     HStack(spacing: 8) {
-                        Image(systemName: "wifi.slash")
-                        Text(startupReadOnly ? "Showing cached messages while reconnecting." : "\(lane.name) is offline. Messages stay queued here.")
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("Retry") { Task { await refreshLanes() } }
+                        Image(systemName: notice.icon)
+                        Text(notice.text).frame(maxWidth: .infinity, alignment: .leading)
+                        if lanePresentation != .checking {
+                            Button("Retry") { Task { await refreshLanes() } }
+                        }
                     }
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 16).padding(.vertical, 9)
                     .background(.quaternary)
-                    .accessibilityIdentifier("lane-offline")
+                    .accessibilityIdentifier(notice.identifier)
                 } else if selectedLane == nil {
                     ContentUnavailableView("No destination selected",
                                            systemImage: "bubble.left.and.bubble.right",
@@ -668,7 +698,7 @@ struct LaneThreads: View {
                     Button {
                         selectLane(lane.id)
                     } label: {
-                        Text([lane.name, lane.accountLabel, lane.online ? "online" : "offline"]
+                        Text([lane.name, lane.accountLabel, laneStatusLabel(for: lane.online)]
                             .compactMap { $0 }.joined(separator: " · "))
                             .lineLimit(1).truncationMode(.tail)
                     }
@@ -679,7 +709,7 @@ struct LaneThreads: View {
             .sheet(isPresented: $showWebShortcuts) { BrowserShortcutsSheet() }
             .task {
                 await refreshLanes()
-                await reconnectWhileQueued()
+                await reconnectLanesWhenNeeded()
             }
             .refreshable { await refreshLanes() }
             #if MAIRON_UI_TEST_FIXTURES
@@ -1229,8 +1259,7 @@ struct LaneThreads: View {
                             .lineLimit(1).truncationMode(.tail)
                             .accessibilityIdentifier("lane-account")
                     }
-                    Text(selectedLane.map { "\($0.kind) · \($0.online ? "available" : "offline")" }
-                         ?? connectionStatus)
+                    Text(selectedLane.map { "\($0.kind) · \(laneStatusLabel(for: $0.online))" } ?? connectionStatus)
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -1698,6 +1727,7 @@ struct LaneThreads: View {
                 }
             }
             lanes = fixture
+            laneDiscoveryResult = .verified
             connectionStatus = "Fixture destinations · local only"
             return
         }
@@ -1712,6 +1742,7 @@ struct LaneThreads: View {
             }
             replyLinkSession.bind(nil)
             lanes = []
+            laneDiscoveryResult = .unpaired
             connectionStatus = "Pair this device to see available assistants."
             return
         }
@@ -1719,6 +1750,7 @@ struct LaneThreads: View {
         let requestedPairing = next.currentReplyPairing
         replyLinkSession.bind(next.currentReplyPairing)
         if Self.usesScopedStartupCache, origin != nextOrigin || startupPairing != requestedPairing {
+            laneDiscoveryResult = .notChecked
             origin = nextOrigin
             startupPairing = requestedPairing
             client = nil
@@ -1730,6 +1762,7 @@ struct LaneThreads: View {
             lanes = cache.map { [ChatLane(id: "instinct", name: "Instinct", kind: "assistant",
                                            online: false, attachments: false, revision: $0.scope.revision)] } ?? []
         } else if origin != nextOrigin {
+            laneDiscoveryResult = .notChecked
             origin = nextOrigin
             messagesByLane = [:]
             threadStore = ThreadStore()
@@ -1788,6 +1821,7 @@ struct LaneThreads: View {
             }
             client = next
             lanes = available
+            laneDiscoveryResult = .verified
             #if MAIRON_UI_TEST_FIXTURES
             auditMutableFixture("verified")
             #endif
@@ -1818,7 +1852,8 @@ struct LaneThreads: View {
                          attachments: $0.attachments, multipleAttachments: $0.multipleAttachments, maxAttachments: $0.maxAttachments, revision: $0.revision, attachmentKinds: $0.attachmentKinds, threadedReplies: $0.threadedReplies, appHistory: $0.appHistory,
                          accountName: $0.accountName, accountEmail: $0.accountEmail)
             }
-            connectionStatus = "Offline. Messages remain queued for their selected recipient."
+            laneDiscoveryResult = .failed
+            connectionStatus = "Couldn’t verify the relay. Messages remain queued for their selected recipient."
             if !Self.usesScopedStartupCache { persistMessages() }
             #if MAIRON_UI_TEST_FIXTURES
             auditMutableFixture("failed")
@@ -1878,14 +1913,14 @@ struct LaneThreads: View {
     }
     #endif
 
-    private func reconnectWhileQueued() async {
+    private func reconnectLanesWhenNeeded() async {
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(15)) }
             catch { return }
-            guard (startupReadOnly && scenePhase == .active)
-                || messagesByLane.values.contains(where: { $0.contains(where: { $0.delivery == .queued }) }) else {
-                continue
-            }
+            let hasQueue = messagesByLane.values.contains { $0.contains { $0.delivery == .queued } }
+            guard LaneDiscoveryPresentation.shouldRetry(result: laneDiscoveryResult, refreshing: refreshing,
+                foreground: scenePhase == .active, selectedOnline: selectedLane?.online,
+                hasQueuedMessage: hasQueue) else { continue }
             await refreshLanes()
         }
     }

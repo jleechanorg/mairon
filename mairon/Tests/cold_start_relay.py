@@ -11,11 +11,13 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired", "media-seed", "media-held", "media-repaired")
+PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired", "media-seed", "media-held", "media-repaired",
+          "discovery-offline", "discovery-stale", "discovery-recovered")
 ROWS = {
     "seed": ("cold-a", "Cold launch seed row", 1_800_000_000_000, 1),
     "same": ("cold-b", "Same revision appended row", 1_800_000_001_000, 2),
     "changed": ("cold-c", "Changed revision fresh row", 1_800_000_002_000, 3),
+    "discovery-recovered": ("recovered-relay-row", "Fresh row after automatic recovery", 1_800_000_003_000, 2),
 }
 
 
@@ -28,7 +30,7 @@ def row(name):
         return {"guid": "fixture-media-same-row", "text": "Cached attachment fixture row",
                 "ts": ROWS["seed"][2], "attachments": [{"id": "fixture-media-id", "kind": "image",
                     "mime": "image/png", "name": "synthetic-green.png", "size": 79}]}
-    guid, text, ts, _seq = ROWS["seed" if name.startswith("mutable-") else name]
+    guid, text, ts, _seq = ROWS["seed" if name.startswith("mutable-") or name in ("discovery-offline", "discovery-stale") else name]
     return {"guid": guid, "text": text, "ts": ts}
 
 
@@ -94,12 +96,16 @@ def make_handler(root, bearer, replacement):
                         self.send_json(503, {"error": "fixture gate timed out"})
                         return
                     time.sleep(0.04)
+                if phase == "discovery-stale":
+                    (root / "lanes-served-discovery-stale").touch()
+                    self.send_json(503, {"error": "deliberate discovery failure"})
+                    return
                 if phase == "mutable-failure":
                     (root / "mutable-failure-returned").touch()
                     self.send_json(503, {"error": "deliberate destination failure"})
                     return
                 reply = {"lanes": [{"id": "instinct", "name": "Instinct", "kind": "assistant",
-                                    "online": phase not in ("mutable-seed", "mutable-recovery"),
+                                    "online": phase not in ("mutable-seed", "mutable-recovery", "discovery-offline"),
                                     "revision": ("b" if phase == "changed" else "a") * 64}]}
                 if self.send_json(200, reply):
                     (root / f"lanes-served-{phase}").touch()
@@ -109,9 +115,12 @@ def make_handler(root, bearer, replacement):
                     self.send_json(409, {"error": "thread requested before validation"})
                     return
                 (root / f"thread-requested-{phase}").touch()
-                latest = cursor(ROWS["seed" if phase.startswith(("mutable-", "media-")) else phase][3])
+                latest = cursor(ROWS["seed" if phase.startswith(("mutable-", "media-"))
+                                     or phase in ("discovery-offline", "discovery-stale") else phase][3])
                 after = req.get("after")
-                if phase == "same" and after == cursor(1):
+                if phase == "discovery-recovered" and after == cursor(1):
+                    items = [row(phase)]
+                elif phase == "same" and after == cursor(1):
                     (root / "same-cursor-verified").touch()
                     items = [row("same")]
                 elif phase == "same" and not after:

@@ -15,6 +15,15 @@ use std::{
 const PEER: &str = "+12025550103";
 const TOKEN: &str = "synthetic-bearer-32-chars-minimum";
 
+// macOS supplies TMPDIR through /var, an OS symlink. SQLite's NOFOLLOW
+// intentionally rejects symlinked ancestors. Canonicalize only the test temp
+// root; do not relax traversal rules for live Messages or attachment paths.
+pub(crate) fn fixture_temp_root() -> PathBuf {
+    std::env::temp_dir()
+        .canonicalize()
+        .expect("canonical fixture temp root")
+}
+
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
@@ -23,7 +32,7 @@ impl Fixture {
             .unwrap()
             .as_nanos();
         let path =
-            std::env::temp_dir().join(format!("mairon-rust-relay-{}-{n}", std::process::id()));
+            fixture_temp_root().join(format!("mairon-rust-relay-{}-{n}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         Self(path)
     }

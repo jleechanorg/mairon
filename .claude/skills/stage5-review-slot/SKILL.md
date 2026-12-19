@@ -1,6 +1,6 @@
 ---
 name: stage5-review-slot
-description: Keep one dedicated continuous Stage 5 review slot clearing CI-green PRs at exact HEAD, slice new PRs under 150 prod LOC when feasible, judge review-round convergence, and reroute reviews when a reviewer seat is unavailable.
+description: Keep one dedicated continuous Stage 5 review slot clearing CI-green PRs at exact HEAD, slice new PRs to at most 150 prod LOC by default, judge review-round convergence, and reroute reviews when a reviewer seat is unavailable.
 ---
 
 # Stage 5 review slot, PR slicing, and review convergence
@@ -9,17 +9,31 @@ Summary in [SOUL.md](../../../mairon/SOUL.md). Full procedure below.
 
 ## Dedicated Stage 5 review slot
 
-- Keep **1 dedicated continuous review slot** on a non-author reviewer seat whose only job is clearing CI-green PRs that are waiting on Stage 5.
-- The slot reviews each candidate at its **exact current HEAD**, checks CI, review budget, and reviewer eligibility, and posts the reviewer's actual exact-HEAD verdict on the PR (see review receipts in SOUL.md).
-- When the head changes, the earlier verdict is stale: re-review the new head. Never reuse a verdict across heads.
-- Refill the slot from the queue of CI-green PRs as soon as one clears, so the queue does not stall waiting for review.
-- The Stage 5 closer (running 24/7, e.g. every 5 minutes) merges eligible PRs with `--match-head-commit` once CI and the required approvals are present at the exact head. Where the repository allows auto-merge only under a prod-LOC limit (e.g. under 150 prod LOC), larger PRs stop at Stage 5 for owner merge.
-- Explicit NO MERGE holds and per-task restrictions still win: a held PR may be reviewed but never merged.
+- Reserve **one continuous Stage 5 slot** for an eligible reviewer who did not author the change. Admit CI-green PRs with an exact current head, an identified set of required gates, and accessible review artifacts. Pin any preview to that head and keep one writer per branch; do not drip-push during review.
+- Dispatch a real review and record its handle or receipt. Refill immediately from the eligible queue after a handoff. If nothing is eligible, report idle or name the exact blocker and who can clear it. Polling, speculative diffs, and unrelated work are not reviews; do not invent work or report a configured slot as active.
+- Verify required CI, independent source/evidence/closing gates as applicable, and artifact revision binding. A changed head invalidates the old review; route the new head for review. Missing proof, access, or an independent seat is not a pass.
 
-## Small PR slicing
+## Needs Review and handoff
 
-- When opening or directing new PRs, slice them **under 150 LOC of production code** whenever feasible, so they qualify for auto-merge after Stage 5 instead of waiting for owner merge.
-- Split by independently shippable behavior; do not split one logical change into slices that cannot pass tests on their own.
+End every fleet or PR update with a `Needs Review` block. List only already-dispatched reviews. Use this format, or write `None dispatched` when empty; report blocked, undispatched work separately with its owner.
+
+```text
+Needs Review
+PR #<number> @ <full head SHA> -> required gates (<gate names and status>) -> assigned reviewer (<role or seat>) -> PT ETA (<time or unknown>) -> artifacts (<links or IDs>) -> next owner (<role>)
+```
+
+End each review handoff with one explicit result, not an ambiguous readiness claim:
+
+```text
+VERDICT (APPROVED / CHANGES_REQUESTED / WITHHELD) on <SHA> -> next owner (<role>)
+```
+
+Choose exactly one verdict and use the full reviewed head SHA. APPROVED routes to the next required gate or owner; CHANGES_REQUESTED routes to the writer with the concrete fix; WITHHELD routes to whoever can clear the missing proof, permission, or reviewer. A review approval is not merge authorization.
+
+## Small PR slicing and merge boundary
+
+- Default to **at most 150 prod LOC**. Slice by independently shippable and testable behavior. If a larger slice is unavoidable, record the exception and reason on the PR.
+- The slice budget is not a merge rule. The closer acts only when that repository explicitly authorizes it and all required gates pass at the exact head. Use an exact-head guard such as `--match-head-commit` for any separately authorized merge. Stricter repository caps, owner-only merges, explicit holds, and task limits always win.
 
 ## Review-round efficiency and convergence
 

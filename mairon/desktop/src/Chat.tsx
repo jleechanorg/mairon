@@ -1,3 +1,4 @@
+import { LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS } from "./laneDiscovery";
 import {
   Clock3,
   FilePlus2,
@@ -351,7 +352,7 @@ export default function Chat({ icon }: { icon: string }) {
   const [savedSelected, setSavedSelected] = useState(false);
   const [appRefresh, setAppRefresh] = useState(0);
   const [relayReachable, setRelayReachable] = useState(false);
-  const laneRead = useRef(0);
+  const laneFlight = useRef(new LaneDiscoveryFlight());
   const [turns, setTurns] = useState<Record<string, ChatTurn[]>>(() =>
     loadTurns(),
   );
@@ -745,27 +746,34 @@ export default function Chat({ icon }: { icon: string }) {
   }, [selectedLane, revision, invalidateTimeline]);
 
   const refreshLanes = useCallback(async () => {
-    const read = ++laneRead.current;
+    const flight = laneFlight.current;
+    const request = flight.begin();
+    if (request === null) return;
+    const deadline = window.setTimeout(() => request.abort(), LANE_DISCOVERY_DEADLINE_MS);
     try {
-      const result = await chat<{ lanes: Lane[] }>({ op: "lanes" });
-      if (read !== laneRead.current) return;
+      const result = await chat<{ lanes: Lane[] }>({ op: "lanes" }, request.signal);
+      if (!flight.owns(request)) return;
       if (!Array.isArray(result.lanes)) throw new Error("Invalid destinations");
       setLanes(result.lanes);
       setRelayReachable(true);
       setLaneError("");
     } catch {
-      if (read !== laneRead.current) return;
+      if (!flight.owns(request)) return;
       setRelayReachable(false);
-      setLaneError("Destinations are unavailable. Drafts stay on this computer.");
+      setLaneError(request.signal.aborted
+        ? "Checking destinations timed out. Retry when the relay is available."
+        : "Couldn’t check destinations. Your draft stays on this computer.");
     } finally {
-      if (read === laneRead.current) setLoadingLanes(false);
+      window.clearTimeout(deadline);
+      if (flight.owns(request)) setLoadingLanes(false);
+      flight.finish(request);
     }
   }, []);
 
   useEffect(() => {
     void refreshLanes();
     const interval = window.setInterval(() => { void refreshLanes(); }, 15000);
-    return () => { ++laneRead.current; window.clearInterval(interval); };
+    return () => { laneFlight.current.cancel(); window.clearInterval(interval); };
   }, [refreshLanes]);
 
   const updateTurn = useCallback(
@@ -1492,7 +1500,7 @@ export default function Chat({ icon }: { icon: string }) {
             </View>
           </Pressable>
         ))}
-        {!loadingLanes && !lanes.length && (
+        {!loadingLanes && !lanes.length && !laneError && (
           <View className="chat-lane-empty">
             <Text className="chat-lane-empty__title">No destinations yet</Text>
             <Text className="chat-muted">
@@ -1501,14 +1509,8 @@ export default function Chat({ icon }: { icon: string }) {
           </View>
         )}
       </View>
-      {selectedLane === "instinct" && savedLane && <div className="app-history__switch" aria-label="Conversation view">
-        <button type="button" aria-pressed={!savedSelected} onClick={() => setSavedSelected(false)}>Messages</button>
-        <button type="button" aria-pressed={savedSelected} onClick={() => setSavedSelected(true)}>Mairon</button>
-      </div>}
-      {savedLane?.revision && <AppConversation key={savedLane.revision} revision={savedLane.revision} active={savedOpen} connected={relayReachable && savedLane.online === true} refreshKey={appRefresh} reconnect={() => void refreshLanes()} />}
-      {!savedOpen && <><View className="chat-thread">
-        {laneError && (
-          <View className="chat-banner chat-banner--error">
+      {laneError && (
+          <View className="chat-banner chat-banner--error" role="alert">
             <ShieldAlert size={16} />
             <Text>{laneError}</Text>
             <Pressable
@@ -1519,6 +1521,12 @@ export default function Chat({ icon }: { icon: string }) {
             </Pressable>
           </View>
         )}
+      {selectedLane === "instinct" && savedLane && <div className="app-history__switch" aria-label="Conversation view">
+        <button type="button" aria-pressed={!savedSelected} onClick={() => setSavedSelected(false)}>Messages</button>
+        <button type="button" aria-pressed={savedSelected} onClick={() => setSavedSelected(true)}>Mairon</button>
+      </div>}
+      {savedLane?.revision && <AppConversation key={savedLane.revision} revision={savedLane.revision} active={savedOpen} connected={relayReachable && savedLane.online === true} refreshKey={appRefresh} reconnect={() => void refreshLanes()} />}
+      {!savedOpen && <><View className="chat-thread">
         {threadMode && threadStale && (
           <View className="chat-banner chat-banner--notice" role="status">
             <Text>

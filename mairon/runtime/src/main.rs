@@ -21,6 +21,8 @@ fn cli() -> Result<i32, String> {
     match arg(0)? {
         #[cfg(target_os = "macos")]
         "chat-relay-readiness" if args.len() == 2 => chat_relay::verify_current_profile(state),
+        #[cfg(target_os = "macos")]
+        "chat-relay-replay" if args.len() == 2 => chat_relay::serve_isolated_replay(state),
         "setup" if args.len() == 3 => {
             registry::setup(state, Path::new(arg(2)?))?;
             Ok(0)

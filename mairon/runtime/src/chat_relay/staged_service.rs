@@ -1,0 +1,380 @@
+use super::{
+    http::Routes,
+    lifecycle::{Owner, Profile},
+    wire,
+};
+use http_body_util::{BodyExt, Full};
+use hyper::{
+    body::{Bytes, Incoming},
+    header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE},
+    server::conn::http1,
+    service::service_fn,
+    Request, Response, StatusCode,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde_json::{json, Value};
+use std::{
+    convert::Infallible,
+    future::Future,
+    net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinSet,
+    time::timeout,
+};
+
+const MARKER: &[u8] = b"mairon-isolated-relay-replay-v1\n";
+const MAX_CONNECTIONS: usize = 8;
+const HEAD_TIMEOUT: Duration = Duration::from_secs(2);
+const BODY_TIMEOUT: Duration = Duration::from_secs(2);
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(6);
+// This service cannot accept uploads or other writes. Keep its small read
+// request budget separate from the eventual production attachment budget.
+const READ_ONLY_LIMIT: usize = 64 * 1024;
+
+pub(crate) struct StagedService {
+    listener: TcpListener,
+    routes: Arc<Routes>,
+    database: Arc<PathBuf>,
+}
+
+impl StagedService {
+    pub(crate) fn prepare(state: &Path) -> Result<Self, &'static str> {
+        if !state.is_absolute()
+            || !state
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.starts_with("mairon-relay-fixture-"))
+        {
+            return Err("isolated replay profile required");
+        }
+        let preflight = Profile::open(state).map_err(|_| "isolated replay profile required")?;
+        check_marker(&preflight)?;
+        let owner = Owner::acquire(state).map_err(|_| "isolated replay profile unavailable")?;
+        check_marker(owner.profile())?;
+        let routes = Routes::from_owner(owner, state)
+            .map_err(|_| "isolated replay configuration unavailable")?;
+        // Never select the live port or consume live Messages.db from this command.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .map_err(|_| "loopback listener unavailable")?;
+        if listener
+            .local_addr()
+            .map_err(|_| "loopback listener unavailable")?
+            .port()
+            == 18796
+        {
+            return Err("live relay port is reserved");
+        }
+        listener
+            .set_nonblocking(true)
+            .map_err(|_| "loopback listener unavailable")?;
+        Ok(Self {
+            listener,
+            routes: Arc::new(routes),
+            database: Arc::new(state.join("fixture-messages.sqlite")),
+        })
+    }
+
+    /// The listener and owner lease exist before the caller can claim readiness.
+    /// Connections and blocking read workers are bounded and use no write adapter.
+    pub(crate) async fn serve(
+        self,
+        ready: impl FnOnce(SocketAddr),
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), &'static str> {
+        let listener = tokio::net::TcpListener::from_std(self.listener)
+            .map_err(|_| "loopback listener unavailable")?;
+        let capacity = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let mut workers = JoinSet::new();
+        let started = Instant::now();
+        let address = listener
+            .local_addr()
+            .map_err(|_| "loopback listener unavailable")?;
+        ready(address);
+        let mut stop = std::pin::pin!(stop);
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = &mut stop => break Ok(()),
+                _ = workers.join_next(), if !workers.is_empty() => {},
+                accepted = listener.accept() => {
+                    let Ok((socket, _)) = accepted else { break Err("loopback listener unavailable"); };
+                    let Ok(permit) = Arc::clone(&capacity).try_acquire_owned() else { drop(socket); continue; };
+                    let routes = Arc::clone(&self.routes);
+                    let database = Arc::clone(&self.database);
+                    workers.spawn(async move {
+                        let permit = Arc::new(permit);
+                        let handler = service_fn(move |request| respond(request, Arc::clone(&routes), Arc::clone(&database), Arc::clone(&permit), started));
+                        let mut protocol = http1::Builder::new();
+                        protocol.timer(TokioTimer::new()).header_read_timeout(HEAD_TIMEOUT).keep_alive(false).max_buf_size(16 * 1024);
+                        let _ = timeout(CONNECTION_TIMEOUT, protocol.serve_connection(TokioIo::new(socket), handler)).await;
+                    });
+                }
+            }
+        };
+        drop(listener);
+        // Requests may already have reached the bounded local read pool. Drain
+        // them before releasing this process's top-level ownership reference.
+        let _ = timeout(CONNECTION_TIMEOUT, async {
+            while workers.join_next().await.is_some() {}
+        })
+        .await;
+        workers.abort_all();
+        result
+    }
+}
+
+fn check_marker(profile: &Profile) -> Result<(), &'static str> {
+    if profile
+        .read_private_file(c"synthetic-fixture", MARKER.len())
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(MARKER)
+    {
+        Ok(())
+    } else {
+        Err("isolated replay profile required")
+    }
+}
+
+async fn respond(
+    req: Request<Incoming>,
+    routes: Arc<Routes>,
+    database: Arc<PathBuf>,
+    permit: Arc<OwnedSemaphorePermit>,
+    started: Instant,
+) -> Result<Response<Full<Bytes>>, Infallible> {
+    let (parts, body) = req.into_parts();
+    if parts.uri.scheme().is_some() || parts.uri.authority().is_some() {
+        return Ok(reply(404, json!({"error":"not found"})));
+    }
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|part| part.as_str())
+        .unwrap_or("");
+    let auth = parts.headers.get_all(AUTHORIZATION);
+    let mut headers = auth.iter();
+    let first = headers.next().and_then(|value| value.to_str().ok());
+    let bearer = if headers.next().is_none() {
+        first
+    } else {
+        None
+    };
+    let method = parts.method.as_str();
+    let readiness = match wire::authorize(method, path, bearer, routes.bearer()) {
+        Ok(value) => value,
+        Err(wire::Rejection(code, reason)) => return Ok(reply(code, json!({"error":reason}))),
+    };
+    let bytes = if readiness {
+        Some(Vec::new())
+    } else {
+        timeout(BODY_TIMEOUT, collect(body)).await.ok().flatten()
+    };
+    let request = match wire::decode(method, path, bearer, routes.bearer(), |_| bytes) {
+        Ok(request) => request,
+        Err(wire::Rejection(code, reason)) => return Ok(reply(code, json!({"error":reason}))),
+    };
+    if !matches!(
+        request.operation,
+        wire::Operation::Readiness
+            | wire::Operation::Ping
+            | wire::Operation::Thread
+            | wire::Operation::Status
+            | wire::Operation::AppHistory
+    ) {
+        return Ok(reply(
+            501,
+            json!({"error":"operation not implemented in fixture"}),
+        ));
+    }
+    let now = started.elapsed().as_secs();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        routes.respond_to_fixture_action(request, &database, now, None)
+    })
+    .await;
+    let (code, body) = result.unwrap_or((503, json!({"error":"relay unavailable"})));
+    Ok(reply(code, body))
+}
+
+async fn collect(mut incoming: Incoming) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(frame) = incoming.frame().await {
+        let frame = frame.ok()?;
+        let Ok(data) = frame.into_data() else {
+            return None;
+        };
+        if data.len() > READ_ONLY_LIMIT.saturating_sub(bytes.len()) {
+            return None;
+        }
+        bytes.extend_from_slice(&data);
+    }
+    Some(bytes)
+}
+
+fn reply(code: u16, body: Value) -> Response<Full<Bytes>> {
+    Response::builder()
+        .status(StatusCode::from_u16(code).unwrap_or(StatusCode::SERVICE_UNAVAILABLE))
+        .header(CONTENT_TYPE, "application/json")
+        .header(CACHE_CONTROL, "no-store")
+        .body(Full::new(Bytes::from(body.to_string())))
+        .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    };
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        sync::oneshot,
+    };
+
+    const STUB_TOKEN: &str = "synthetic-credential-not-for-deployment";
+
+    struct ProfileFixture(PathBuf);
+    impl ProfileFixture {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "mairon-relay-fixture-{}-{nonce}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            Self(path)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) {
+            fs::OpenOptions::new()
+                .mode(0o600)
+                .write(true)
+                .create_new(true)
+                .open(self.0.join(name))
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        }
+    }
+    impl Drop for ProfileFixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unmarked_or_symlinked_profile_never_claims_owner() {
+        let profile = ProfileFixture::new();
+        assert!(StagedService::prepare(&profile.0).is_err());
+        assert!(!profile.0.join(".relay-owner.lock").exists());
+        profile.write("other", MARKER);
+        std::os::unix::fs::symlink("other", profile.0.join("synthetic-fixture")).unwrap();
+        assert!(StagedService::prepare(&profile.0).is_err());
+        assert!(!profile.0.join(".relay-owner.lock").exists());
+    }
+
+    #[tokio::test]
+    async fn authenticates_before_body_and_drains_listener_before_restart() {
+        let fixture = ProfileFixture::new();
+        fixture.write("synthetic-fixture", MARKER);
+        fixture.write("bearer", STUB_TOKEN.as_bytes());
+        fixture.write("peer", b"+12025550103");
+        let db = rusqlite::Connection::open(fixture.0.join("fixture-messages.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE chat(chat_identifier, service_name, style, guid);
+            INSERT INTO chat VALUES ('+12025550103','iMessage',45,'iMessage;-;+12025550103');",
+        )
+        .unwrap();
+        drop(db);
+        let service = StagedService::prepare(&fixture.0).unwrap();
+        assert!(StagedService::prepare(&fixture.0).is_err());
+        let (ready, listen) = oneshot::channel();
+        let (stop, stopping) = oneshot::channel();
+        let handle = tokio::spawn(
+            service.serve(|address| ready.send(address).unwrap(), async {
+                let _ = stopping.await;
+            }),
+        );
+        let address = listen.await.unwrap();
+        assert!(address.ip().is_loopback());
+        assert_ne!(address.port(), 18796);
+        let mut buffer = Vec::new();
+        let mut rejected = TcpStream::connect(address).await.unwrap();
+        rejected
+            .write_all(
+                b"POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nContent-Length: 60000\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        // No request bytes follow the headers. A handler that reads first waits
+        // for the longer body timeout rather than returning 401 immediately.
+        timeout(Duration::from_secs(1), rejected.read_to_end(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(buffer.starts_with(b"HTTP/1.1 401"));
+        let probe = format!("GET /v1/readiness HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\n\r\n");
+        assert_ready(address, &probe).await;
+        buffer.clear();
+        let body = r#"{"op":"app_send"}"#;
+        let mut denied_write = TcpStream::connect(address).await.unwrap();
+        denied_write.write_all(format!("POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {STUB_TOKEN}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        timeout(
+            Duration::from_secs(1),
+            denied_write.read_to_end(&mut buffer),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(buffer.starts_with(b"HTTP/1.1 501"));
+        assert!(StagedService::prepare(&fixture.0).is_err());
+        let _idle = TcpStream::connect(address).await.unwrap();
+        stop.send(()).unwrap();
+        timeout(CONNECTION_TIMEOUT + Duration::from_secs(1), handle)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(TcpStream::connect(address).await.is_err());
+        let restarted = StagedService::prepare(&fixture.0).unwrap();
+        assert_eq!(restarted.routes.bearer(), STUB_TOKEN);
+        let (ready, listen) = oneshot::channel();
+        let (stop, stopping) = oneshot::channel();
+        let handle = tokio::spawn(
+            restarted.serve(|address| ready.send(address).unwrap(), async {
+                let _ = stopping.await;
+            }),
+        );
+        assert_ready(listen.await.unwrap(), &probe).await;
+        stop.send(()).unwrap();
+        handle.await.unwrap().unwrap();
+    }
+
+    async fn assert_ready(address: SocketAddr, probe: &str) {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let mut buffer = Vec::new();
+        stream.write_all(probe.as_bytes()).await.unwrap();
+        timeout(Duration::from_secs(1), stream.read_to_end(&mut buffer))
+            .await
+            .unwrap()
+            .unwrap();
+        let text = std::str::from_utf8(&buffer).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+        assert!(text.contains(r#""messages":"ready""#), "{text}");
+    }
+}

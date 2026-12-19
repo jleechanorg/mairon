@@ -899,3 +899,52 @@ fn dispatched_adapter_result_survives_restart_without_redispatch_or_private_outp
         }
     }
 }
+
+#[test]
+fn executable_readiness_reuses_pairing_without_owning_or_rewriting_state() {
+    use super::verification::profile_readiness;
+    let fixture = Fixture::new();
+    let state = &fixture.0;
+    let db_path = state.join("chat.db");
+    assert_eq!(
+        profile_readiness(state, &db_path),
+        (
+            503,
+            json!({"listener":"not_started","messages":"existing_pairing_unavailable"})
+        )
+    );
+    for (name, contents) in [
+        ("bearer", TOKEN),
+        ("peer", PEER),
+        ("chat-ledger.json", "{}"),
+        ("decision.lock", "old decision lock"),
+    ] {
+        let path = state.join(name);
+        fs::write(&path, contents).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let db = Connection::open(&db_path).unwrap();
+    db.execute_batch("CREATE TABLE chat(chat_identifier, service_name, style, guid)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO chat VALUES (?1, 'iMessage', 45, 'synthetic-guid')",
+        params![PEER],
+    )
+    .unwrap();
+    drop(db);
+    let required = json!({"listener":"not_started","messages":"ready"});
+    assert_eq!(profile_readiness(state, &db_path), (200, required.clone()));
+    assert!(!state.join(".relay-owner.lock").exists());
+    let current = Owner::acquire(state).unwrap();
+    assert_eq!(profile_readiness(state, &db_path), (200, required));
+    assert_eq!(Owner::acquire(state).err(), Some(OwnerError::AlreadyOwned));
+    assert_eq!(current.token().unwrap(), TOKEN);
+    assert_eq!(
+        fs::read_to_string(state.join("chat-ledger.json")).unwrap(),
+        "{}"
+    );
+    assert_eq!(
+        fs::read_to_string(state.join("decision.lock")).unwrap(),
+        "old decision lock"
+    );
+}

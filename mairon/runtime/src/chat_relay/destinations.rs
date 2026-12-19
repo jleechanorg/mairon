@@ -90,6 +90,13 @@ impl Destination {
         }
     }
 
+    pub(crate) fn ledger_config(&self) -> Value {
+        match &self.target {
+            Target::Dot { account } => json!({"kind":"dot","endpoint":format!("dot:{account}")}),
+            Target::Https { origin, .. } => json!({"kind":"https","endpoint":origin}),
+        }
+    }
+
     /// Exact byte representation for compatibility with Python's paired
     /// lane revision. The target, token filename, and Dot account stay private.
     pub(crate) fn revision(&self, bearer: &[u8]) -> String {

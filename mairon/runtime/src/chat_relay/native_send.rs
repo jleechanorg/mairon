@@ -366,17 +366,34 @@ fn inspect_program(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+fn reply_instruction(id: &str) -> String {
+    format!("Reply with exactly one first line: MAIRON {id} | <your reply>")
+}
+
+// Older deployed envelopes carried these literal reference lines. These are
+// readback markers only: never fetch them or interpret their contents.
+const INCUMBENT_REFERENCE_LINES: &str = concat!(
+    "Autonomy rules: https://github.com/jleechanorg/jleechan-skills/blob/main/dot/AGENTS.md#act-dont-ask\n",
+    "Dot handbook: https://github.com/jleechanorg/roadmap/blob/main/operations/dot-operator-manual.md\n",
+    "Mairon SOUL: https://github.com/jleechanorg/jleechan-skills/blob/main/mairon/SOUL.md\n",
+);
+
 fn header(id: &str) -> String {
-    format!("MAIRON {id}\nReply with exactly one first line: MAIRON {id} | <your reply>")
+    format!("MAIRON {id}\n{}", reply_instruction(id))
 }
 
 /// A native outgoing row cannot claim a turn on UUID alone. Use the exact
-/// canonical header plus held draft, allowing only the existing route context
-/// line between them. No historical labels or private account data are parsed.
+/// canonical header plus held draft, or the observed deployed header with its
+/// exact immutable reference stanza. Arbitrary header text is not accepted.
 pub(crate) fn matches_outgoing(id: &str, draft: &str, text: &str) -> bool {
-    let expected = header(id);
-    let Some(body) = text
-        .strip_prefix(&expected)
+    let Some(remainder) = text.strip_prefix(&format!("MAIRON {id}\n")) else {
+        return false;
+    };
+    let remainder = remainder
+        .strip_prefix(INCUMBENT_REFERENCE_LINES)
+        .unwrap_or(remainder);
+    let Some(body) = remainder
+        .strip_prefix(&reply_instruction(id))
         .and_then(|tail| tail.strip_prefix("\n\n"))
     else {
         return false;
@@ -418,6 +435,32 @@ mod tests {
         fs,
         os::unix::fs::{DirBuilderExt, PermissionsExt},
     };
+
+    #[test]
+    fn exact_held_draft_can_match_the_deployed_reference_stanza_without_trusting_it() {
+        let id = "3fa85f64-5717-4562-b3fc-2c963f66afa6";
+        let draft = "Synthetic proof draft";
+        let canonical = format!("{}\n\n{draft}", header(id));
+        let deployed=format!("MAIRON {id}\n{INCUMBENT_REFERENCE_LINES}{}\n\nConfigured destinations: fixture (Fixture).\n\n{draft}",reply_instruction(id));
+        assert!(matches_outgoing(id, draft, &canonical));
+        assert!(matches_outgoing(id, draft, &deployed));
+        assert!(!matches_outgoing(id, "Different draft", &deployed));
+        assert!(!matches_outgoing(
+            id,
+            draft,
+            &deployed.replacen("Autonomy rules:", "Other line:", 1)
+        ));
+        assert!(!matches_outgoing(
+            id,
+            draft,
+            &deployed.replacen("github.com/", "unconfigured.invalid/", 1)
+        ));
+        assert!(!matches_outgoing(
+            id,
+            draft,
+            &deployed.replacen("Dot handbook:", "Inserted directive\nDot handbook:", 1)
+        ));
+    }
 
     #[test]
     fn native_plain_route_never_drops_attachments_reply_targets_or_scope() {

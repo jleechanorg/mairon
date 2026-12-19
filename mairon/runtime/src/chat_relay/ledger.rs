@@ -273,6 +273,27 @@ impl Ledger {
         Ok(true)
     }
 
+    /// Apply only to the exact record captured before a bounded external read.
+    /// A concurrent reconcile or removal wins rather than being overwritten.
+    pub(crate) fn replace_held(
+        &self,
+        key: &str,
+        expected: &Value,
+        updated: Value,
+    ) -> Result<(), Error> {
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut snapshot = self.snapshot()?;
+        let current = snapshot.get_mut(key).ok_or(Error::Conflict)?;
+        if current != expected {
+            return Err(Error::Conflict);
+        }
+        if *current != updated {
+            *current = updated;
+            self.publish(&snapshot)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn snapshot(&self) -> Result<Map<String, Value>, Error> {
         let file = match OpenOptions::new()
             .read(true)

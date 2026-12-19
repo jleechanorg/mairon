@@ -370,13 +370,26 @@ final class InstinctChatTests: XCTestCase {
         XCTAssertNoThrow(try InstinctChatClient.validateSendStatus(200, data: Data(), id: id, lane: "review"))
     }
 
-    func testTerminalDeliveryFailureDecodesButDoesNotExposeUntrustedMessage() throws {
+    func testSavedHistoryReceiptRemainsDecodableWithAdditiveAcceptanceStamp() throws {
+        let id = UUID()
+        let revision = String(repeating: "a", count: 64)
+        let body = try JSONSerialization.data(withJSONObject: [
+            "id": id.uuidString, "revision": revision, "lane": "instinct", "state": "pending",
+            "message_id": id.uuidString, "accepted_at": 1797672642.122
+        ] as [String: Any])
+        let receipt = try JSONDecoder().decode(SavedHistoryReceipt.self, from: body)
+        XCTAssertEqual(receipt.id, id)
+        XCTAssertEqual(receipt.revision, revision)
+        XCTAssertEqual(receipt.state, "pending")
+    }
+
+    func testTerminalDeliveryFailureDecodesButDoesNotExposeUntrustedMessage() async throws {
         let id = UUID()
         let fixture: [String: Any] = ["id": id.uuidString, "lane": "instinct", "text": "Synthetic",
             "state": "failed", "revision": String(repeating: "a", count: 64),
             "delivery_failure": ["kind": "chat_target", "exit": 7, "message": "private@example.invalid"]]
         let data = try JSONSerialization.data(withJSONObject: fixture)
-        let turn = try JSONDecoder().decode(ChatTurn.self, from: data)
+        let turn = try InstinctChatClient.decode(data, id: id, text: "Synthetic", lane: "instinct")
         let saved = try JSONDecoder().decode(SavedHistoryReceipt.self, from: data)
         XCTAssertEqual(turn.deliveryFailure?.readableCause, "Messages could not find the configured conversation. Exit 7.")
         XCTAssertEqual(saved.deliveryFailure, turn.deliveryFailure)
@@ -386,6 +399,49 @@ final class InstinctChatTests: XCTestCase {
         tracker.apply(ChatTurn(id: id, text: "Synthetic", reply: nil, state: "pending", lane: "instinct",
                                media: nil, messageID: nil, replyID: nil))
         XCTAssertEqual(tracker.phase, .failed)
+
+        let checks = StatusScript([turn])
+        let delays = SleepLog()
+        let settled = await ChatTurnTracker.settle(
+            ChatTurnTracker(phase: .waiting),
+            status: { try await checks.next() },
+            sleep: { delay in
+                guard await delays.delays.isEmpty else { throw CancellationError() }
+                try await delays.record(delay)
+            },
+            base: 0.5,
+            maximum: 8
+        )
+        XCTAssertEqual(settled.phase, .failed)
+        let waits = await delays.delays
+        XCTAssertEqual(waits, [0.5])
+
+        var replied = ChatTurnTracker(phase: .waiting)
+        replied.apply(ChatTurn(id: id, text: "Synthetic", reply: "Done", state: "replied", lane: "instinct",
+                               media: nil, messageID: nil, replyID: nil))
+        replied.apply(turn)
+        XCTAssertEqual(replied.phase, .replied)
+        XCTAssertEqual(replied.reply, "Done")
+
+        func rejected(_ changes: [String: Any], expectedLane: String? = "instinct") throws {
+            let changed = fixture.merging(changes, uniquingKeysWith: { _, new in new })
+            let body = try JSONSerialization.data(withJSONObject: changed)
+            XCTAssertThrowsError(try InstinctChatClient.decode(body, id: id, text: "Synthetic", lane: expectedLane)) {
+                XCTAssertEqual($0 as? InstinctClientError, .invalidResponse)
+            }
+        }
+        try rejected(["id": "00000000-0000-0000-0000-000000000000"])
+        try rejected(["lane": NSNull()])
+        try rejected(["lane": "review"])
+        try rejected(["lane": "review"], expectedLane: "review")
+        try rejected([:], expectedLane: nil)
+        try rejected(["text": "different turn"])
+        try rejected(["reply": "contradictory answer"])
+        try rejected(["reply_id": "contradictory-answer-id"])
+        try rejected(["media": [["id": "media-id", "kind": "image"]]])
+        XCTAssertThrowsError(try InstinctChatClient.validateSendStatus(503, data: data, id: id, lane: "instinct")) {
+            XCTAssertEqual($0 as? InstinctClientError, .server(503))
+        }
     }
 
     func testConcurrentSendAndTransientStatusErrorStillReachReply() async throws {

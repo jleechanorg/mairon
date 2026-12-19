@@ -586,8 +586,10 @@ public struct InstinctChatClient: Sendable {
               turn.text.utf8.count <= maxTextBytes,
               (turn.reply?.utf8.count ?? 0) <= maxTextBytes,
               turn.lane == nil || turn.lane == lane,
-              ["pending", "replied", "uncertain"].contains(turn.state),
+              ["pending", "replied", "uncertain", "failed"].contains(turn.state),
               turn.state == "replied" ? turn.reply?.isEmpty == false : turn.reply == nil,
+              turn.state != "failed" || (lane == "instinct" && turn.lane == "instinct"
+                  && turn.replyID == nil && (turn.media?.isEmpty ?? true)),
               (turn.media?.count ?? 0) <= maxTurnMediaCount,
               [turn.messageID, turn.replyID].compactMap({ $0 }).allSatisfy({
                   !$0.isEmpty

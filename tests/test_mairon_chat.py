@@ -357,6 +357,26 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(sorted(stages.values()), list(stages.values()))
         self.assertNotIn("timeline", self.post_at(url, {"op": "status", "id": MESSAGE_ID})[1])
 
+    def test_receipt_truth_does_not_promote_pre_adapter_dispatch_to_sent_at(self):
+        attempts = []
+
+        def ambiguous(command, **kwargs):
+            if command[1] == "send":
+                attempts.append(command[1])
+                raise subprocess.TimeoutExpired(command, 20)
+            return self.runner(command, **kwargs)
+
+        url = self.start_additional(None, runner=ambiguous)
+        send = {"op": "send", "lane": "instinct", "id": MESSAGE_ID, "text": "held draft"}
+        for request in (send, {"op": "status", "lane": "instinct", "id": MESSAGE_ID}, send):
+            code, response = self.post_at(url, request)
+            self.assertEqual((code, response["state"]), (200, "uncertain"))
+            self.assertNotIn("sent_at", response)
+            self.assertNotIn("message_id", response)
+        turn = Store(Path(self.tmp.name)).read()["instinct:" + MESSAGE_ID]
+        self.assertEqual(set(turn["timeline"]), {"dispatch"})
+        self.assertEqual(attempts, ["send"])
+
     def test_status_exposes_sent_at_without_timeline(self):
         url = self.start_additional(None)
         self.post_at(url, {"op": "send", "id": MESSAGE_ID, "text": "Synthetic"})
@@ -1225,7 +1245,7 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(app_child["parent_id"], parent_id)
                 self.assertEqual(len(self.runner.sent), before)
 
-    def test_app_send_and_repeated_status_use_a_body_free_receipt_after_answer(self):
+    def test_receipt_truth_app_send_and_repeated_status_use_a_body_free_receipt_after_answer(self):
         _, lanes = self.post({"op": "lanes"})
         revision = next(row["revision"] for row in lanes["lanes"] if row["id"] == "instinct")
         scope = {"lane": "instinct", "revision": revision, "id": MESSAGE_ID}
@@ -1233,16 +1253,56 @@ class BridgeTests(unittest.TestCase):
         code, first = self.post(request)
         self.assertEqual(code, 200)
         self.assertEqual(first["revision"], revision)
+        turn = Store(Path(self.tmp.name)).read()["instinct:" + MESSAGE_ID]
+        accepted = turn["timeline"]["accepted"]
+        self.assertEqual(first, {**scope, "state": "pending", "message_id": MESSAGE_ID, "accepted_at": accepted})
+        code, history = self.post({"op": "app_history", "lane": "instinct", "revision": revision})
+        self.assertEqual(code, 200)
+        self.assertEqual(history["entries"][0]["accepted_at"], accepted)
         self.runner.reply_ready = True
         status = {**scope, "op": "status"}
-        expected = {**scope, "state": "replied", "message_id": MESSAGE_ID, "reply_id": MESSAGE_ID + ":reply"}
+        expected = {**scope, "state": "replied", "message_id": MESSAGE_ID,
+                    "reply_id": MESSAGE_ID + ":reply", "accepted_at": accepted}
         for call in (status, status, request):
             code, receipt = self.post(call)
             self.assertEqual(code, 200)
             self.assertEqual(receipt, expected)
         restarted = self.start_additional(None)
         self.assertEqual(self.post_at(restarted, status), (200, expected))
+        self.assertEqual(self.post_at(restarted, request), (200, expected))
+        for mismatched in (status, request):
+            bad_code, bad_receipt = self.post_at(restarted, {**mismatched, "revision": "0" * 64})
+            self.assertEqual(bad_code, 409)
+            self.assertNotIn("accepted_at", bad_receipt)
         self.assertEqual(len(self.runner.sent), 1)
+
+    def test_receipt_truth_inactive_app_turns_have_no_accepted_at(self):
+        calls = []
+
+        def ambiguous(command, **kwargs):
+            if command[1] == "send":
+                calls.append(command[1])
+                raise subprocess.TimeoutExpired(command, 20)
+            return self.runner(command, **kwargs)
+
+        url = self.start_additional(None, runner=ambiguous)
+        _, lanes = self.post_at(url, {"op": "lanes"})
+        revision = next(row["revision"] for row in lanes["lanes"] if row["id"] == "instinct")
+        scope = {"lane": "instinct", "revision": revision, "id": MESSAGE_ID}
+        request = {**scope, "op": "app_send", "text": "held draft"}
+        code, body = self.post_at(url, request)
+        self.assertEqual((code, body["state"]), (200, "uncertain"))
+        self.assertNotIn("accepted_at", body)
+        store = Store(Path(self.tmp.name))
+        ledger = store.read()
+        turn = ledger["instinct:" + MESSAGE_ID]
+        turn["state"] = "failed"
+        turn["timeline"]["accepted"] = turn["timeline"]["dispatch"]
+        store.write(ledger)
+        code, body = self.post_at(url, {**scope, "op": "status"})
+        self.assertEqual((code, body["state"]), (200, "failed"))
+        self.assertNotIn("accepted_at", body)
+        self.assertEqual(calls, ["send"])
 
     def test_app_history_remove_survives_restart_and_does_not_send_again(self):
         lane = next(row for row in self.post({"op": "lanes"})[1]["lanes"] if row["id"] == "instinct")
@@ -1261,7 +1321,9 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(listed[child["id"]]["parent_id"], MESSAGE_ID)
         remove = {**scope, "op": "app_remove", "id": MESSAGE_ID}
         for _ in range(2):
-            self.assertEqual(self.post(remove)[1]["state"], "removed")
+            removed = self.post(remove)[1]
+            self.assertEqual(removed["state"], "removed")
+            self.assertNotIn("accepted_at", removed)
         restarted = self.start_additional(None)
         self.assertEqual(self.post_at(restarted, original)[0], 409)
         self.assertEqual(self.post_at(restarted, {**scope, "op": "status", "id": MESSAGE_ID})[1]["state"], "removed")

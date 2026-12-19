@@ -1352,6 +1352,10 @@ def create_handler(
             for _, child, parent, kind in edges[:50]
         ]}
 
+    def accepted_stamp(item):
+        value = (item.get("timeline") or {}).get("accepted")
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+
     def public_turn(item, lane):
         item = turn_ids(item, lane)
         result = {
@@ -1362,8 +1366,12 @@ def create_handler(
                 "lane_config", "upload", "reply_to", "reply_revision", "timeline", "message_guid", "reply_guid", "app_history"
             )
         }
-        sent = (item.get("timeline") or {}).get("accepted")
-        if type(sent) not in (int, float) or not math.isfinite(sent):
+        sent = accepted_stamp(item)
+        if lane["kind"] == "imessage":
+            # Reservation/dispatch is written before imsg starts. Only local
+            # adapter acceptance can provide the ordinary receipt timestamp.
+            result.pop("sent_at", None)
+        elif sent is None:
             sent = (item.get("timeline") or {}).get("dispatch")
         if type(sent) in (int, float) and math.isfinite(sent):
             result["sent_at"] = sent
@@ -1384,6 +1392,14 @@ def create_handler(
                       "state": item["state"]}
             issued = turn_ids(item, lane)
             result.update({key: issued[key] for key in ("message_id", "reply_id") if key in issued})
+            accepted = accepted_stamp(item)
+            # turn_ids is the existing current-Instinct/revision/active-state
+            # fence. Never add acceptance metadata to a tombstone or unknown send.
+            if (lane["kind"] == "imessage" and item.get("lane") == "instinct"
+                    and item.get("reply_revision") == lane_revision(lane)
+                    and item.get("state") in ("pending", "replied")
+                    and issued.get("message_id") == item["id"] and accepted is not None):
+                result["accepted_at"] = accepted
             return result
         return public_turn(item, lane)
 

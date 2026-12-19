@@ -455,6 +455,18 @@ async fn respond(
             let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));
             return Ok(reply(code, body));
         }
+        if matches!(
+            request.operation,
+            wire::Operation::Reviews | wire::Operation::Decide
+        ) {
+            let response = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                routes.respond_login_review(&request.payload)
+            })
+            .await;
+            let (code, body) = response.unwrap_or((503, json!({"error":"review unavailable"})));
+            return Ok(reply(code, body));
+        }
         if request.operation == wire::Operation::AppRemove {
             let response = tokio::task::spawn_blocking(move || {
                 let _permit = permit;

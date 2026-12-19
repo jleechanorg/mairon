@@ -231,6 +231,18 @@ impl Routes {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn respond_login_review(&self, body: &Value) -> (u16, Value) {
+        let profile = self._owner.profile();
+        if !profile.token().is_ok_and(|stored| stored == self.bearer) {
+            return (409, json!({"error":"Pairing changed"}));
+        }
+        match super::review_github::respond(profile, body) {
+            Ok(response) => (200, response),
+            Err((code, error)) => (code, json!({"error":error})),
+        }
+    }
+
     pub(crate) fn status_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.ledger.changes()
     }

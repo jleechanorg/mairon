@@ -1,3 +1,4 @@
+import { decodeLanes, LaneDiscoveryFlight, LANE_DISCOVERY_DEADLINE_MS, type Lane } from "./laneDiscovery";
 import {
   Clock3,
   FilePlus2,
@@ -55,22 +56,6 @@ import {
 import "./chat.css";
 import {AppConversation} from "./AppConversation";
 
-type Lane = {
-  revision?: string;
-  id: string;
-  name: string;
-  kind: string;
-  online: boolean;
-  attachments?: boolean;
-  multiple_attachments?: boolean;
-  max_attachments?: number;
-  attachment_kinds?: string[];
-  threaded_replies?: boolean;
-  app_history?: boolean;
-  account_name?: string;
-  account_email?: string;
-  transcript_scope?: NegotiatedReadback["scope"] & { contract: string };
-};
 type TurnResponse = {
   id: string;
   lane?: string;
@@ -351,7 +336,7 @@ export default function Chat({ icon }: { icon: string }) {
   const [savedSelected, setSavedSelected] = useState(false);
   const [appRefresh, setAppRefresh] = useState(0);
   const [relayReachable, setRelayReachable] = useState(false);
-  const laneRead = useRef(0);
+  const laneFlight = useRef(new LaneDiscoveryFlight());
   const [turns, setTurns] = useState<Record<string, ChatTurn[]>>(() =>
     loadTurns(),
   );
@@ -367,6 +352,7 @@ export default function Chat({ icon }: { icon: string }) {
   const [mediaErrors, setMediaErrors] = useState<Record<string, boolean>>({});
   const [loadingLanes, setLoadingLanes] = useState(true);
   const [laneError, setLaneError] = useState("");
+  const [retryingLanes, setRetryingLanes] = useState(false);
   const [sendError, setSendError] = useState("");
   const [composerSaveFailed, setComposerSaveFailed] = useState(false);
   const [attachmentNotice, setAttachmentNotice] = useState("");
@@ -545,7 +531,7 @@ export default function Chat({ icon }: { icon: string }) {
     : null;
   const canCompose = Boolean(messageText || hasUpload);
   const canSend =
-    canCompose && !uploadLimitError && !replyLimitError && Boolean(lane);
+    canCompose && !uploadLimitError && !replyLimitError && relayReachable && Boolean(lane);
   const queuedFiles = useRef(new Map<string, File[]>());
   const dispatching = useRef(new Set<string>());
   const pollState = useRef(new Map<string, number>());
@@ -745,27 +731,37 @@ export default function Chat({ icon }: { icon: string }) {
   }, [selectedLane, revision, invalidateTimeline]);
 
   const refreshLanes = useCallback(async () => {
-    const read = ++laneRead.current;
+    const flight = laneFlight.current;
+    const request = flight.begin();
+    if (request === null) return;
+    setRetryingLanes(true);
+    const deadline = window.setTimeout(() => request.abort(), LANE_DISCOVERY_DEADLINE_MS);
     try {
-      const result = await chat<{ lanes: Lane[] }>({ op: "lanes" });
-      if (read !== laneRead.current) return;
-      if (!Array.isArray(result.lanes)) throw new Error("Invalid destinations");
-      setLanes(result.lanes);
+      const result = await chat<unknown>({ op: "lanes" }, request.signal);
+      if (!flight.owns(request)) return;
+      setLanes(decodeLanes(result));
       setRelayReachable(true);
       setLaneError("");
     } catch {
-      if (read !== laneRead.current) return;
+      if (!flight.owns(request)) return;
       setRelayReachable(false);
-      setLaneError("Destinations are unavailable. Drafts stay on this computer.");
+      setLaneError(request.signal.aborted
+        ? "Checking destinations timed out. Retry when the relay is available."
+        : "Couldn’t check destinations. Your draft stays on this computer.");
     } finally {
-      if (read === laneRead.current) setLoadingLanes(false);
+      window.clearTimeout(deadline);
+      if (flight.owns(request)) {
+        setLoadingLanes(false);
+        setRetryingLanes(false);
+      }
+      flight.finish(request);
     }
   }, []);
 
   useEffect(() => {
     void refreshLanes();
     const interval = window.setInterval(() => { void refreshLanes(); }, 15000);
-    return () => { ++laneRead.current; window.clearInterval(interval); };
+    return () => { laneFlight.current.cancel(); window.clearInterval(interval); };
   }, [refreshLanes]);
 
   const updateTurn = useCallback(
@@ -1095,7 +1091,7 @@ export default function Chat({ icon }: { icon: string }) {
     }
   };
   const send = async () => {
-    if (!lane || !canCompose) return;
+    if (!lane || !canCompose || !relayReachable) return;
     if (!lane.attachments && hasUpload) {
       setAttachmentNotice("Attachments are unavailable for this destination.");
       return;
@@ -1386,11 +1382,11 @@ export default function Chat({ icon }: { icon: string }) {
       {turn.state === "queued" && (
         <div className="chat-delivery-note">
           <span>
-            {lane?.online
+            {relayReachable && lane?.online
               ? "Ready when you are"
               : "Queued for " + (lane?.name || turn.lane)}
           </span>
-          {lane?.online && (
+          {relayReachable && lane?.online && (
             <button onClick={() => void dispatch(turn)}>
               Send now
             </button>
@@ -1445,7 +1441,9 @@ export default function Chat({ icon }: { icon: string }) {
       </View>
       <View className="chat-lanes" accessibilityLabel="Conversations">
         {loadingLanes && !lanes.length && (
-          <View className="chat-lane-skeleton" />
+          <View className="chat-lane-skeleton" role="status">
+            <Text className="chat-muted">Checking destinations…</Text>
+          </View>
         )}
         {lanes.map((item) => (
           <Pressable
@@ -1482,17 +1480,17 @@ export default function Chat({ icon }: { icon: string }) {
             <View
               className={
                 "chat-presence " +
-                (item.online
+                (relayReachable && item.online
                   ? "chat-presence--online"
                   : "chat-presence--offline")
               }
             >
               <span />
-              <Text>{item.online ? "Available" : "Offline"}</Text>
+              <Text>{!relayReachable ? "Unverified" : item.online ? "Available" : "Offline"}</Text>
             </View>
           </Pressable>
         ))}
-        {!loadingLanes && !lanes.length && (
+        {!loadingLanes && !lanes.length && !laneError && (
           <View className="chat-lane-empty">
             <Text className="chat-lane-empty__title">No destinations yet</Text>
             <Text className="chat-muted">
@@ -1501,24 +1499,25 @@ export default function Chat({ icon }: { icon: string }) {
           </View>
         )}
       </View>
+      {laneError && (
+        <View className="chat-banner chat-banner--error" role="alert">
+          <ShieldAlert size={16} />
+          <Text>{laneError}</Text>
+          <Pressable
+            className="chat-banner__action"
+            onPress={() => void refreshLanes()}
+            disabled={retryingLanes}
+          >
+            <Text>{retryingLanes ? "Checking…" : "Retry"}</Text>
+          </Pressable>
+        </View>
+      )}
       {selectedLane === "instinct" && savedLane && <div className="app-history__switch" aria-label="Conversation view">
         <button type="button" aria-pressed={!savedSelected} onClick={() => setSavedSelected(false)}>Messages</button>
         <button type="button" aria-pressed={savedSelected} onClick={() => setSavedSelected(true)}>Mairon</button>
       </div>}
       {savedLane?.revision && <AppConversation key={savedLane.revision} revision={savedLane.revision} active={savedOpen} connected={relayReachable && savedLane.online === true} refreshKey={appRefresh} reconnect={() => void refreshLanes()} />}
       {!savedOpen && <><View className="chat-thread">
-        {laneError && (
-          <View className="chat-banner chat-banner--error">
-            <ShieldAlert size={16} />
-            <Text>{laneError}</Text>
-            <Pressable
-              className="chat-banner__action"
-              onPress={() => void refreshLanes()}
-            >
-              <Text>Retry</Text>
-            </Pressable>
-          </View>
-        )}
         {threadMode && threadStale && (
           <View className="chat-banner chat-banner--notice" role="status">
             <Text>
@@ -1565,7 +1564,9 @@ export default function Chat({ icon }: { icon: string }) {
                 <View className="chat-welcome__offline">
                   <Clock3 size={14} />
                   <Text>
-                    Drafts stay here while this destination is offline.
+                    {!relayReachable
+                      ? "Drafts stay here until the destination is verified."
+                      : "Drafts stay here while this destination is offline."}
                   </Text>
                 </View>
               )}
@@ -1735,7 +1736,7 @@ export default function Chat({ icon }: { icon: string }) {
         <View
           className={
             "chat-composer__bar " +
-            (!lane?.online ? "chat-composer__bar--offline" : "")
+            (!relayReachable || !lane?.online ? "chat-composer__bar--offline" : "")
           }
         >
           <Pressable
@@ -1767,7 +1768,7 @@ export default function Chat({ icon }: { icon: string }) {
             onChangeText={setDraft}
             onSubmitEditing={() => void send()}
             placeholder={
-              lane?.online
+              !relayReachable ? "Write an unsent draft…" : lane?.online
                 ? "Message " + lane.name + "…"
                 : "Draft for " + (lane?.name ?? "this lane") + " while offline…"
             }
@@ -1798,12 +1799,12 @@ export default function Chat({ icon }: { icon: string }) {
         </View>
         <View className="chat-composer__bottom">
           <Text className="chat-composer__hint">
-            {lane?.online
+            {!relayReachable ? "Draft only · destination not verified" : lane?.online
               ? "Return to send · Shift + Return for a new line"
               : "Offline · send to queue here, then confirm when online"}
           </Text>
           <Text className="chat-composer__privacy">
-            {lane?.kind === "imessage"
+            {!relayReachable ? "Draft stored on this computer" : lane?.kind === "imessage"
               ? "Sent through Messages"
               : "Sent to this destination"}
           </Text>

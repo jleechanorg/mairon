@@ -48,3 +48,57 @@ test("archived external receipts stop polling and remove cached provider targets
   assert.equal(replied.reply, "archived fixture");
   assert.equal(replied.replyId, undefined);
 });
+
+test("upgrade quarantines stored external Reply and media until an authoritative receipt", async () => {
+  const { blockedExternalReplyTarget, externalTargetsAvailable, loadComposer, loadTurns, saveTurns } = await import("../src/chatState.ts");
+  const old: ChatTurn = {
+    id: "old", lane: "dot", text: "Original draft", reply: "Stored reply", state: "replied", createdAt: 1,
+    messageId: "stale-message", replyId: "stale-reply", media: [{ id: "stale-file", kind: "file" }],
+  };
+  const quote = { lane: "dot", kind: "reply_id" as const, id: "stale-reply", text: "Old quote" };
+  const keep = { lane: "mac", kind: "reply_id" as const, id: "stale-reply", text: "Other lane quote" };
+  const data = new Map([
+    ["mairon.desktop.chat.v1", JSON.stringify({ dot: [old], instinct: [{ ...old, lane: "instinct" }] })],
+    ["mairon.desktop.composer.v1", JSON.stringify({ drafts: { dot: { text: "Keep draft", replyTo: quote } }, quotes: { dot: quote, mac: keep } })],
+  ]);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+  } });
+  try {
+    const turns = loadTurns();
+    const pending = turns.dot[0];
+    assert.equal(pending.externalHistory, "unchecked");
+    assert.equal(pending.reply, "Stored reply");
+    assert.equal(shouldPollTurn(pending), false, "settled legacy turns must not enter indefinite polling");
+    assert.equal(externalTargetsAvailable(pending), false);
+    assert.equal(externalTargetsAvailable(turns.instinct[0]), true);
+    assert.equal(blockedExternalReplyTarget(turns, quote), true);
+    assert.equal(blockedExternalReplyTarget(turns, keep), false);
+    assert.deepEqual(loadComposer(turns), { drafts: { dot: { text: "Keep draft", replyTo: null } }, quotes: { dot: null, mac: keep } });
+
+    const archived = mergeTurn(pending, { state: "replied", archived: true, reply: "Archived reply" });
+    const unavailable = mergeTurn(pending, { externalHistory: "unavailable" });
+    const checked = mergeTurn(pending, {
+      state: "replied", externalHistory: "verified", reply: "Authoritative reply",
+      messageId: undefined, replyId: "fresh-reply", media: [],
+    });
+    assert.equal(archived.reply, "Archived reply");
+    assert.equal(archived.replyId, undefined);
+    assert.equal(archived.messageId, undefined);
+    assert.equal(archived.media, undefined);
+    assert.equal(unavailable.reply, pending.reply);
+    assert.equal(externalTargetsAvailable(unavailable), false);
+    assert.equal(checked.messageId, undefined);
+    assert.equal(checked.replyId, "fresh-reply");
+    assert.deepEqual(checked.media, []);
+    assert.equal(checked.reply, "Authoritative reply");
+    assert.equal(saveTurns({ dot: [unavailable, checked, archived] }), true);
+    assert.deepEqual(loadTurns().dot.map((turn) => [turn.externalHistory, externalTargetsAvailable(turn)]),
+      [["unavailable", false], ["verified", true], [undefined, false]]);
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});

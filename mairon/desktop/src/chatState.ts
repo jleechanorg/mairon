@@ -34,6 +34,7 @@ export type ChatTurn = {
   replyId?: string;
   revision?: string;
   archived?: true;
+  externalHistory?: "unchecked" | "verified" | "unavailable";
 };
 
 export type ChatReplyTarget = {
@@ -79,6 +80,14 @@ export function loadComposer(turns: Record<string, ChatTurn[]>): ComposerState {
       if (Array.isArray(turns[lane]) && turns[lane].some(turn => turn.id === draft.sendingTurnId)) {
         delete drafts[lane];
         delete quotes[lane];
+      }
+    }
+    for (const [lane, quote] of Object.entries(quotes)) {
+      if (quote && blockedExternalReplyTarget(turns, quote)) quotes[lane] = null;
+    }
+    for (const [lane, draft] of Object.entries(drafts)) {
+      if (draft?.replyTo && blockedExternalReplyTarget(turns, draft.replyTo)) {
+        drafts[lane] = { ...draft, replyTo: null };
       }
     }
     return { drafts, quotes };
@@ -128,7 +137,10 @@ export function loadTurns(): Record<string, ChatTurn[]> {
         .map((turn) =>
           turn.state === "sending"
             ? { ...turn, state: "uncertain" as const }
-            : turn,
+            : turn.state === "replied" && turn.lane !== "instinct" && !turn.archived &&
+                turn.externalHistory !== "verified" && turn.externalHistory !== "unavailable"
+              ? { ...turn, externalHistory: "unchecked" as const }
+              : turn,
         );
     }
     return result;
@@ -192,6 +204,18 @@ export function withoutTurn(
   return { ...turns, [lane]: (turns[lane] ?? []).filter((turn) => turn.id !== id) };
 }
 
+export function externalTargetsAvailable(turn: ChatTurn): boolean {
+  return !turn.archived && turn.externalHistory !== "unchecked" && turn.externalHistory !== "unavailable";
+}
+
+export function blockedExternalReplyTarget(
+  turns: Record<string, ChatTurn[]>, target: ChatReplyTarget,
+): boolean {
+  if (target.lane === "instinct") return false;
+  return (turns[target.lane] ?? []).some((turn) => !externalTargetsAvailable(turn) &&
+    target.id === (target.kind === "reply_id" ? turn.replyId : turn.messageId));
+}
+
 export function shouldPollTurn(turn: ChatTurn): boolean {
   return !turn.archived && (turn.state === "pending" || turn.state === "uncertain");
 }
@@ -214,8 +238,10 @@ export function mergeTurn(
   if (STATES[nextState] < priorRank) return previous;
   if (previous.state === "replied") {
     merged.state = "replied";
-    merged.reply = previous.reply;
-    merged.media = previous.media;
+    if (!(previous.externalHistory === "unchecked" && next.externalHistory === "verified")) {
+      merged.reply = previous.reply;
+      merged.media = previous.media;
+    }
   }
   return merged;
 }

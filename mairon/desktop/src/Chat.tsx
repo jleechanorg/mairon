@@ -38,8 +38,10 @@ import {
   ThreadMode,
   ThreadItem,
   ThreadState,
+  blockedExternalReplyTarget,
   clearThread,
   emptyThread,
+  externalTargetsAvailable,
   failedDeliveryState,
   loadComposer,
   loadThread,
@@ -787,16 +789,26 @@ export default function Chat({ icon }: { icon: string }) {
     (laneId: string, id: string, result: TurnResponse) => {
       const { delivery_failure: diagnostic, verification, ...receipt } = result;
       const change: Partial<ChatTurn> = { ...receipt };
-      if (verification === "archived" && laneId !== "instinct") {
-        change.archived = true;
+      if (laneId !== THREAD_LANE && (verification === "archived" || result.state === "replied")) {
+        if (verification === "archived") change.archived = true;
         const old = turnsRef.current[laneId]?.find((turn) => turn.id === id);
-        if (old) setQuotes((current) => {
-          const active = current[laneId];
-          const target = active?.kind === "reply_id" ? old.replyId : old.messageId;
-          return active?.lane === laneId && active.id === target
-            ? { ...current, [laneId]: null }
-            : current;
-        });
+        if (old && (change.archived || old.externalHistory === "unchecked")) {
+          const lostTarget = (target?: ChatReplyTarget | null) => {
+            if (!target || target.lane !== laneId) return false;
+            const previousId = target.kind === "reply_id" ? old.replyId : old.messageId;
+            const checkedId = target.kind === "reply_id" ? result.reply_id : result.message_id;
+            return target.id === previousId && (change.archived || target.id !== checkedId);
+          };
+          setQuotes((current) => lostTarget(current[laneId]) ? { ...current, [laneId]: null } : current);
+          commitTurns((current) => {
+            const turns = current[laneId] ?? [];
+            if (!turns.some((turn) => turn.state === "queued" && lostTarget(turn.replyTo))) return current;
+            return { ...current, [laneId]: turns.map((turn) =>
+              turn.state === "queued" && lostTarget(turn.replyTo)
+                ? mergeTurn(turn, { state: "not_sent", error: "The saved reply target is unavailable. Nothing was sent." })
+                : turn) };
+          });
+        }
       }
       if (result.state === "failed" || result.state === "uncertain") {
         const cause = deliveryCause(diagnostic);
@@ -806,9 +818,15 @@ export default function Chat({ icon }: { icon: string }) {
       }
       if (typeof result.message_id === "string") change.messageId = result.message_id;
       if (typeof result.reply_id === "string") change.replyId = result.reply_id;
+      if (laneId !== THREAD_LANE && result.state === "replied" && verification !== "archived") {
+        change.externalHistory = "verified";
+        change.messageId = typeof result.message_id === "string" ? result.message_id : undefined;
+        change.replyId = typeof result.reply_id === "string" ? result.reply_id : undefined;
+        change.media = Array.isArray(result.media) ? result.media : [];
+      }
       updateTurn(laneId, id, change);
     },
-    [updateTurn],
+    [commitTurns, updateTurn],
   );
 
   useEffect(() => {
@@ -867,11 +885,43 @@ export default function Chat({ icon }: { icon: string }) {
     };
   }, [applyReceipt]);
 
+  // Older desktop versions saved settled external replies without the archive
+  // receipt. Check the newest cached rows once, serially, only for the open
+  // destination. No send, provider target, or cached attachment is needed.
+  useEffect(() => {
+    const revision = lane?.revision;
+    if (!revision || selectedLane === THREAD_LANE) return;
+    const stop = new AbortController();
+    const check = async () => {
+      const candidates = (turnsRef.current[selectedLane] ?? [])
+        .filter((turn) => turn.externalHistory === "unchecked")
+        .slice(-16).reverse();
+      for (const { id, text } of candidates) {
+        if (stop.signal.aborted) return;
+        try {
+          const receipt = await chat<TurnResponse>({ op: "status", lane: selectedLane, id, revision },
+            AbortSignal.any([stop.signal, AbortSignal.timeout(5000)]));
+          if (stop.signal.aborted) return;
+          if (receipt.id !== id || receipt.lane !== selectedLane || receipt.text !== text ||
+              (receipt.verification !== "archived" && receipt.state !== "replied")) {
+            throw Error("Unverified cached reply");
+          }
+          applyReceipt(selectedLane, id, receipt);
+        } catch {
+          if (stop.signal.aborted) return;
+          updateTurn(selectedLane, id, { externalHistory: "unavailable" });
+        }
+      }
+    };
+    void check();
+    return () => stop.abort();
+  }, [selectedLane, lane?.revision, applyReceipt, updateTurn]);
+
   useEffect(() => {
     for (const [laneId, items] of Object.entries(turns)) {
       if (laneId !== selectedLane) continue;
       for (const turn of items) {
-        if (turn.state !== "replied") continue;
+        if (turn.state !== "replied" || !externalTargetsAvailable(turn)) continue;
         for (const item of turn.media ?? []) {
           const key = laneId + ":" + turn.id + ":" + item.id;
           if (
@@ -1016,6 +1066,7 @@ export default function Chat({ icon }: { icon: string }) {
       (!destination ||
         destination.threaded_replies !== true ||
         turn.replyTo.lane !== laneId ||
+        blockedExternalReplyTarget(turnsRef.current, turn.replyTo) ||
         turn.replyRevision !== destination.revision)
     ) {
       updateTurn(laneId, id, {
@@ -1185,7 +1236,7 @@ export default function Chat({ icon }: { icon: string }) {
   };
 
   const quoteReply = (turn: ChatTurn, kind: "reply_id" | "message_id") => {
-    if (turn.archived || lane?.threaded_replies !== true) return;
+    if (!externalTargetsAvailable(turn) || lane?.threaded_replies !== true) return;
     const id = kind === "reply_id" ? turn.replyId : turn.messageId;
     const quoted = kind === "reply_id" ? turn.reply : turn.text;
     if (!id || !quoted || turn.lane !== selectedLane) return;
@@ -1256,7 +1307,7 @@ export default function Chat({ icon }: { icon: string }) {
                       ? "Not sent"
                       : "Delivery unconfirmed"}
           </Text>
-          {lane?.threaded_replies === true && turn.messageId && (
+          {lane?.threaded_replies === true && externalTargetsAvailable(turn) && turn.messageId && (
             <Pressable
               className="chat-reply"
               accessibilityLabel="Reply to sent message"
@@ -1283,7 +1334,7 @@ export default function Chat({ icon }: { icon: string }) {
             <Text>{lane?.name ?? "Reply"}</Text>
           </View>
           <Text className="chat-message__text"><ChatLinkText text={turn.reply} /></Text>
-          {(turn.media ?? []).map((item) => {
+          {(externalTargetsAvailable(turn) ? turn.media ?? [] : []).map((item) => {
             const key =
               selectedLane + ":" + turn.id + ":" + item.id;
             const url = mediaUrls[key];
@@ -1390,7 +1441,7 @@ export default function Chat({ icon }: { icon: string }) {
           })}
           <View className="chat-message__footer">
             <Text className="chat-message__meta-text">{formatTime(turn.createdAt)}</Text>
-            {lane?.threaded_replies === true && turn.replyId && (
+            {lane?.threaded_replies === true && externalTargetsAvailable(turn) && turn.replyId && (
               <Pressable
                 className="chat-reply"
                 accessibilityLabel="Reply to received message"
@@ -1417,6 +1468,12 @@ export default function Chat({ icon }: { icon: string }) {
           )}
           <button onClick={() => cancelQueued(turn)}>Cancel</button>
         </div>
+      )}
+      {!turn.archived && turn.state === "replied" && !externalTargetsAvailable(turn) && (
+        <View className="chat-delivery-note">
+          <Clock3 size={14} />
+          <Text>Saved reply. Reply targets and attachments are not verified.</Text>
+        </View>
       )}
       {turn.archived && turn.state !== "replied" && (
         <View className="chat-delivery-note">

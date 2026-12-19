@@ -37,7 +37,7 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(2);
 const UPLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(15);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(6);
 #[cfg(target_os = "macos")]
-const LOGIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+const LOGIN_CONNECTION_TIMEOUT: Duration = Duration::from_secs(125);
 // Keep the isolated replay deliberately read-only and small. Login requests
 // may cross this threshold only under the single large-body permit.
 const READ_ONLY_LIMIT: usize = 64 * 1024;

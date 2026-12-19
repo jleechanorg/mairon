@@ -216,6 +216,77 @@ pub(crate) fn https_text(
     )
 }
 
+pub(crate) fn dot_text(
+    lane: &Destination,
+    profile: &super::lifecycle::Profile,
+    ledger: &Ledger,
+    pairing: &[u8],
+    revision: &str,
+    body: &Value,
+    home: &std::path::Path,
+    state: &std::path::Path,
+    now: f64,
+) -> Result<Value, Error> {
+    use super::{dot_lane, dot_reply};
+    let draft = Draft::parse(body, lane, revision)?;
+    let scope = || {
+        profile.matches_path(state).is_ok_and(|same| same)
+            && profile
+                .token()
+                .is_ok_and(|token| token.as_bytes() == pairing)
+            && Destination::read(profile).is_ok_and(|configured| {
+                configured
+                    .iter()
+                    .any(|route| route.id() == lane.id() && route.revision(pairing) == revision)
+            })
+    };
+    execute_text(
+        lane,
+        ledger,
+        pairing,
+        revision,
+        &draft,
+        now,
+        || {
+            if !scope() {
+                return Err(Error(409, "Destination changed"));
+            }
+            let bound = dot_lane::DotLane::from_registry(lane, pairing, revision, home)
+                .map_err(|_| Error(503, "chat destination is unavailable"))?;
+            bound
+                .prepare_send(
+                    state,
+                    &dot_reply::Turn {
+                        lane: lane.id(),
+                        id: draft.id,
+                        text: draft.text,
+                    },
+                )
+                .map_err(|reason| match reason {
+                    dot_lane::Error::UnpinnedDestination => {
+                        Error(409, "Dot lane has no verified private chat destination")
+                    }
+                    dot_lane::Error::Busy => Error(503, "destination is busy"),
+                    _ => Error(503, "chat destination is unavailable"),
+                })
+        },
+        |prepared| {
+            if !scope() {
+                return Err(Error(409, "Destination changed"));
+            }
+            prepared
+                .commit(scope)
+                .map_err(|_| Error(502, "delivery status unknown"))?;
+            if !scope() {
+                return Err(Error(409, "Destination changed"));
+            }
+            Ok(
+                json!({"id":draft.id,"lane":lane.id(),"text":draft.text,"state":"pending","reply":null}),
+            )
+        },
+    )
+}
+
 /// The adapter is an injected seam in fixtures, and never retried here. A
 /// missing or unverifiable response leaves a durable uncertain turn.
 pub(crate) fn execute_text<T>(

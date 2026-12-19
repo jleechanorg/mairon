@@ -217,7 +217,7 @@ fn parse_row(row: &Row<'_>, peer: &str) -> Result<Item, HistoryError> {
     })
 }
 
-fn decode_typed_stream(bytes: &[u8]) -> Option<&str> {
+pub(crate) fn decode_typed_stream(bytes: &[u8]) -> Option<&str> {
     const TAG: &[u8] = b"NSString";
     let idx = bytes.windows(TAG.len()).position(|window| window == TAG)? + TAG.len() + 5;
     let tail = bytes.get(idx..)?;

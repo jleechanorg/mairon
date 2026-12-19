@@ -34,7 +34,7 @@ pub(crate) fn replay_plain_reply(
         .map_err(Error::Ledger)
 }
 
-fn track_trailer(text: &str) -> (&str, Option<&str>) {
+pub(crate) fn track_trailer(text: &str) -> (&str, Option<&str>) {
     let Some((body, end)) = text.trim_end().rsplit_once('\n') else {
         return (text, None);
     };

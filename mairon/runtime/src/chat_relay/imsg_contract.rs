@@ -57,6 +57,7 @@ pub(crate) fn history_argv(chat: i64) -> Result<Vec<OsString>, Error> {
 pub(crate) struct TaggedReply {
     pub text: String,
     pub attachment_ids: Vec<String>,
+    pub saw_attachments: bool,
 }
 
 /// A bounded history fetch may contain rows for both directions. Only an
@@ -97,6 +98,11 @@ pub(crate) fn tagged_reply(
             continue;
         }
         let mut attachment_ids = Vec::new();
+        let saw_attachments = match row.get("attachments") {
+            None | Some(Value::Null) => false,
+            Some(Value::Array(items)) => !items.is_empty(),
+            Some(_) => true,
+        };
         if let Some(files) = row["attachments"].as_array() {
             for file in files {
                 let value = file.get("guid").or_else(|| file.get("id"));
@@ -120,6 +126,7 @@ pub(crate) fn tagged_reply(
         return Ok(Some(TaggedReply {
             text: answer.to_owned(),
             attachment_ids,
+            saw_attachments,
         }));
     }
     Ok(None)

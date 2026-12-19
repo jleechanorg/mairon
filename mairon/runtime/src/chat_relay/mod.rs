@@ -7,6 +7,7 @@ mod lane_cache;
 mod ledger;
 mod lifecycle;
 mod messages;
+mod reconciliation;
 mod send_receipt;
 mod status;
 mod thread_codec;

@@ -150,6 +150,8 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 - Route messages to the configured assistants. Keep verified sender and approval attribution intact.
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.
 - For configured Tailscale shell gateways, use `POST /exec` at the base URL for the selected host (`MAC_DOOR_URL` or `UBUNTU_DOOR_URL`). Use the matching Bearer secret (`MAC_DOOR_KEY` or `UBUNTU_DOOR_KEY`) from private configuration. Set `host` to `mac` or `ubuntu` in the JSON body. Never print the key, or put host URLs or keys in tracked files.
+- **Hourly Tailscale heartbeat.** Every hour, each configured Dot and Instinct proves live Tailscale `POST /exec` access from its own session with a live per-host command, its exit code, and the returned host output. Never infer one seat's access from another host's or seat's receipt. Report any failed heartbeat immediately with the exact error.
+- Each Dot proves the heartbeat with the door access configured in its own cloud session, following the Dot handbook's host-access section; a missing door credential in a Dot session is a failed heartbeat to report, not a reason to skip it.
 - On a configured macOS or Linux gateway, run shell commands directly. Do not invoke coding CLIs (e.g. `codex`, `claude`, `cursor-agent`) unless the operator specifically asks for one.
 - **Google accounts:** Signing out of any Google account is forbidden. Keep separate browsers or independent browser profiles — one per Google account — so all accounts stay logged in simultaneously; never sign one account out to sign in or switch to another.
 

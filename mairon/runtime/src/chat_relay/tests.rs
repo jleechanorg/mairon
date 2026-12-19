@@ -1181,3 +1181,92 @@ fn pending_scoped_reply_survives_restart_and_resolves_only_from_exact_peer() {
     assert_eq!(receipt["state"], "replied");
     assert_eq!(receipt["reply_id"], format!("{id}:reply"));
 }
+
+#[test]
+fn deployed_destination_registry_matches_python_revision_and_keeps_routing_private() {
+    use super::{
+        destinations::{Destination, Error},
+        lifecycle::Profile,
+    };
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new();
+    let state = &fixture.0;
+    let config = state.join("destinations.json");
+    let write = |path: &std::path::Path, bytes: &str| {
+        fs::write(path, bytes).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    let profile = Profile::open(state).unwrap();
+    assert!(Destination::read(&profile).unwrap().is_empty());
+    write(
+        &config,
+        r#"{"instinct":{"name":"not replaceable"},"z-dot":{"name":" Work Dot ","kind":"dot","account":"test-dot"},"a-https":{"name":"Mac helper","kind":"https","endpoint":"https://fixture.invalid:10000/","credential":"fixture-token","account_email":"test@example.invalid"}}"#,
+    );
+    let rows = Destination::read(&profile).unwrap();
+    assert_eq!(rows.len(), 2);
+    let dot = rows[0].unverified(TOKEN.as_bytes());
+    let https = rows[1].unverified(TOKEN.as_bytes());
+    assert_eq!(dot["id"], "z-dot");
+    assert_eq!(https["id"], "a-https");
+    assert_eq!(
+        dot["revision"],
+        "475ec401cca8d3cad7d1da4a306d10e464db3fb245c1bf3cda0062d76eae7484"
+    );
+    assert_eq!(
+        https["revision"],
+        "e0c899a9f5b8fbdc66aaaf5fa3aaa6daf12252f171fae274adbbea8226cd2904"
+    );
+    assert_eq!(https["presence_state"], "unverified");
+    assert_eq!(https["online"], false);
+    assert!(
+        !dot.to_string().contains("test-dot")
+            && !https.to_string().contains("fixture-token")
+            && !https.to_string().contains("fixture.invalid")
+    );
+    assert_eq!(rows[0].https_pair(&profile), Err(Error::NoCredential));
+    let token = state.join("fixture-token");
+    let elsewhere = state.join("actual-token");
+    write(&elsewhere, "fixture-credential-12345\n");
+    symlink(&elsewhere, &token).unwrap();
+    assert_eq!(rows[1].https_pair(&profile), Err(Error::NoCredential));
+    fs::remove_file(&token).unwrap();
+    write(&token, "fixture-credential-12345\n");
+    assert_eq!(
+        rows[1].https_pair(&profile).unwrap(),
+        (
+            "https://fixture.invalid:10000",
+            "fixture-credential-12345".into()
+        )
+    );
+    for endpoint in [
+        "http://fixture.invalid",
+        "https://@fixture.invalid",
+        "https://fixture.invalid/relay",
+        "https://fixture.invalid/?token=secret",
+        "https://fixture.invalid/#other",
+        "https://fixture.invalid/a/..",
+        "https://fixture.invalid\\other.invalid",
+    ] {
+        write(&config,&json!({"https":{"name":"Fixture","kind":"https","endpoint":endpoint,"credential":"fixture-token"}}).to_string());
+        assert_eq!(
+            Destination::read(&profile).err(),
+            Some(Error::InvalidOrigin)
+        );
+    }
+    write(
+        &config,
+        r#"{"same":{"kind":"dot","account":"one","name":"First"},"same":{"kind":"dot","account":"two","name":"Second"}}"#,
+    );
+    assert_eq!(
+        Destination::read(&profile).err(),
+        Some(Error::InvalidRegistry)
+    );
+    write(
+        &config,
+        r#"{"https":{"name":"Fixture","kind":"https","endpoint":"https://fixture.invalid","credential":".."}}"#,
+    );
+    assert_eq!(
+        Destination::read(&profile).err(),
+        Some(Error::InvalidRegistry)
+    );
+}

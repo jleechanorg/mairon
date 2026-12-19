@@ -179,7 +179,7 @@ pub(crate) fn stage(state: &Path, upload: &Upload<'_>) -> Result<Staged, Error> 
     let mut nonce = [0u8; 16];
     getrandom::getrandom(&mut nonce).map_err(|_| Error::Unavailable)?;
     let directory = state.join(format!(
-        ".mairon-upload-{:032x}",
+        "{PRIVATE_PREFIX}{:032x}",
         u128::from_be_bytes(nonce)
     ));
     DirBuilder::new()
@@ -333,30 +333,34 @@ mod tests {
         let state = crate::chat_relay::tests::fixture_temp_root()
             .join(format!("mairon-upload-reap-{}", std::process::id()));
         DirBuilder::new().mode(0o700).create(&state).unwrap();
-        let old = state.join(format!("{PRIVATE_PREFIX}{:032x}", 1));
         let old_empty = state.join(format!("{PRIVATE_PREFIX}{:032x}", 2));
         let with_link = state.join(format!("{PRIVATE_PREFIX}{:032x}", 3));
         let incumbent = state.join(".mairon-upload-123");
-        for dir in [&old, &old_empty, &with_link, &incumbent] {
+        for dir in [&old_empty, &with_link, &incumbent] {
             DirBuilder::new().mode(0o700).create(dir).unwrap();
         }
         let bytes = b"fixture-only";
-        let mut file = OpenOptions::new()
-            .mode(0o600)
-            .write(true)
-            .create_new(true)
-            .open(old.join("owned.png"))
-            .unwrap();
-        file.write_all(bytes).unwrap();
+        let body =
+            json!({"attachment":{"name":"owned.png","kind":"image","data":"Zml4dHVyZS1vbmx5"}});
+        let items = parse(&body).unwrap();
+        let staged = stage(&state, &items[0]).unwrap();
+        let orphan = staged.path().to_owned();
+        let directory = orphan.parent().unwrap().to_owned();
+        assert_eq!(fs::read(&orphan).unwrap(), bytes);
+        // A killed process did not run Drop; use the actual staging path and
+        // lifetime behavior rather than fabricating a correctly named orphan.
+        std::mem::forget(staged);
         let other = incumbent.join("incumbent.png");
         fs::write(&other, bytes).unwrap();
         symlink(&other, with_link.join("link.png")).unwrap();
         let now = SystemTime::now();
         assert_eq!(reap_orphans(&state, now), 0);
+        assert!(orphan.is_file());
         assert_eq!(
             reap_orphans(&state, now + ORPHAN_AGE + Duration::from_secs(1)),
             2
         );
+        assert!(!orphan.exists() && !directory.exists());
         assert_eq!(fs::read(&other).unwrap(), bytes);
         assert!(with_link
             .join("link.png")

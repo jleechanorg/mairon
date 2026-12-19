@@ -612,6 +612,8 @@ set -eu
 root=$(dirname "$0")
 [ "$#" -eq 10 ] && [ "$4" = --service ] && [ "$5" = imessage ] && [ "$8" = --file ] || exit 20
 [ "${10}" = --json ] && [ "$(basename "$9")" = 'Synthetic image.png' ] && [ "$(cat "$9")" = first ] || exit 21
+# This is a synthetic child: capture the literal staged path for assertions.
+printf '%s' "$9" > "$root/observed-staged-path"
 printf '%s\n' invoked >> "$root/count"
 exit 73
 "#).unwrap();
@@ -649,7 +651,12 @@ exit 73
             let turn = &saved[&format!("instinct:{id}")];
             assert_eq!(turn["state"], "uncertain");
             assert_eq!(turn["upload"], upload.signature());
-            assert!(!turn.to_string().contains("mairon-rust-upload-"));
+            let invoked = fs::read_to_string(root.join("observed-staged-path")).unwrap();
+            let actual = Path::new(&invoked);
+            assert_eq!(actual.parent().unwrap().parent(), Some(root.as_path()));
+            assert_eq!(actual.file_name().unwrap(), "Synthetic image.png");
+            assert!(!actual.exists() && !actual.parent().unwrap().exists());
+            assert!(!turn.to_string().contains(&invoked));
         }
         let owner = Owner::acquire(&root).unwrap();
         let ledger = Ledger::new(&root);
@@ -688,8 +695,8 @@ exit 73
         assert_eq!(fs::read_to_string(root.join("count")).unwrap(), "invoked\n");
         assert!(!fs::read_dir(&root).unwrap().any(|entry| entry
             .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".mairon-rust-upload-")));
+            .file_type()
+            .unwrap()
+            .is_dir()));
     }
 }

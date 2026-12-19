@@ -555,12 +555,12 @@ mod tests {
         )
         .unwrap();
         db.execute_batch("CREATE TABLE handle(id);
-            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type,date,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,associated_message_guid);
+            CREATE TABLE message(guid,handle_id,is_from_me,date_retracted,associated_message_type,date,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,associated_message_guid,service,is_sent,error);
             CREATE TABLE chat_message_join(chat_id,message_id);
             CREATE TABLE attachment(filename,mime_type,transfer_name,total_bytes);
             CREATE TABLE message_attachment_join(attachment_id,message_id);
             INSERT INTO handle VALUES ('+12025550103');
-            INSERT INTO message VALUES ('fixture-guid',1,0,0,0,5,'Synthetic paired wire row',NULL,NULL,1,0,NULL);
+            INSERT INTO message VALUES ('fixture-guid',1,0,0,0,5,'Synthetic paired wire row',NULL,NULL,1,0,NULL,'iMessage',1,0);
             INSERT INTO chat_message_join VALUES (1,1);
             INSERT INTO attachment VALUES ('~/Library/Messages/Attachments/fixture.png','image/png','fixture.png',21);
             INSERT INTO message_attachment_join VALUES (1,1);").unwrap();

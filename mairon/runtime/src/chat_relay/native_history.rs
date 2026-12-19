@@ -5,11 +5,11 @@ use super::{
     thread_assets::{self, TAPBACK},
     thread_codec::{self, Cursor, ThreadQuery},
 };
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, Row};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -22,7 +22,7 @@ const ROW: &str = "SELECT m.ROWID,m.guid,m.date,m.is_from_me,
  CASE WHEN length(m.attributedBody)<=1048576 THEN m.attributedBody END,
  m.thread_originator_guid,COALESCE(m.cache_has_attachments,0),m.date_edited,m.date_retracted,h.id,
  COALESCE(m.associated_message_type,0),m.associated_message_guid,
- COALESCE(length(CAST(m.text AS BLOB)),0),COALESCE(length(m.attributedBody),0)
+ COALESCE(length(CAST(m.text AS BLOB)),0),COALESCE(length(m.attributedBody),0),m.service,m.is_sent,m.error
  FROM message m JOIN chat_message_join j ON j.message_id=m.ROWID
  LEFT JOIN handle h ON h.ROWID=m.handle_id WHERE j.chat_id=?1";
 
@@ -37,6 +37,11 @@ struct Item {
     edited: bool,
     retracted: bool,
     undecodable: bool,
+    local_accept: bool,
+    imessage: bool,
+    legacy_time: Option<f64>,
+    projection_changed_text: bool,
+    native_origin_present: bool,
 }
 
 impl Item {
@@ -171,7 +176,7 @@ pub(crate) fn page(
             kept.push(item);
         }
     }
-    let legacy = legacy_view(&txn, chat, peer, revision, ledger, &kept);
+    let legacy = legacy_view(&txn, chat, peer, revision, ledger, &kept)?;
     let mut folded = std::collections::BTreeMap::new();
     let mut fold_attempts = 0usize;
     for item in &kept {
@@ -276,9 +281,9 @@ pub(crate) fn page(
     Ok(reply)
 }
 
-/// Old aliases are temporary flat-view overlays backed by actual scoped rows.
-/// Do not rewrite historical keys, adopt somebody else's binding, or use
-/// this migration path to advertise provider receipts.
+/// Old aliases remain flat, temporary overlays backed by real paired rows.
+/// Persisted GUID pairs are checked in batches rather than capped at the
+/// costly lookup budget for rows which genuinely have no GUID yet.
 fn legacy_view(
     db: &Connection,
     chat: i64,
@@ -286,14 +291,14 @@ fn legacy_view(
     revision: &str,
     ledger: &Map<String, Value>,
     kept: &[Item],
-) -> Map<String, Value> {
+) -> Result<Map<String, Value>, HistoryError> {
     let mut view: Map<_, _> = ledger
         .iter()
         .filter(|(_, turn)| turn["app_history"] != true)
         .map(|(key, turn)| (key.clone(), turn.clone()))
         .collect();
-    const MAX_UNPINNED_CHECKS: usize = 16;
-    let hints: BTreeSet<_> = kept
+    let on_page: HashSet<_> = kept.iter().map(|row| row.guid.as_str()).collect();
+    let mut hints: BTreeSet<_> = kept
         .iter()
         .filter_map(|item| {
             item.text
@@ -301,7 +306,21 @@ fn legacy_view(
                 .and_then(super::native_projection::logical_hint)
         })
         .collect();
-    for id in hints.into_iter().take(MAX_UNPINNED_CHECKS) {
+    for (key, turn) in &view {
+        if ["message_guid", "reply_guid"].iter().any(|field| {
+            turn[field]
+                .as_str()
+                .is_some_and(|guid| on_page.contains(guid))
+        }) {
+            let id = key.strip_prefix("instinct:").unwrap_or(key);
+            if super::ledger::canonical_uuid(id) {
+                hints.insert(id.to_owned());
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    let mut guides = BTreeSet::new();
+    for id in hints {
         let key = format!("instinct:{id}");
         let candidate = match (view.get(&key), view.get(&id)) {
             (Some(turn), None) | (None, Some(turn)) => turn,
@@ -320,10 +339,22 @@ fn legacy_view(
         {
             continue;
         }
+        let answered = candidate["state"] == "replied";
+        let outgoing = candidate["message_guid"]
+            .as_str()
+            .filter(|guid| thread_assets::valid_id(guid));
+        let incoming = candidate["reply_guid"]
+            .as_str()
+            .filter(|guid| thread_assets::valid_id(guid));
+        if (outgoing.is_none() && !candidate["message_guid"].is_null())
+            || (incoming.is_none() && !candidate["reply_guid"].is_null())
+        {
+            continue;
+        }
         if view.contains_key(&key)
             && candidate["reply_revision"] == revision
-            && candidate["message_guid"].is_string()
-            && (candidate["state"] != "replied" || candidate["reply_guid"].is_string())
+            && outgoing.is_some()
+            && (!answered || incoming.is_some())
         {
             continue;
         }
@@ -340,31 +371,157 @@ fn legacy_view(
         else {
             continue;
         };
-        let proof = super::native_status::legacy_association(
-            db,
-            chat,
-            peer,
-            &id,
-            draft,
-            dispatch,
-            candidate["message_guid"].as_str(),
-            candidate["reply_guid"].as_str(),
-        );
-        let Some((outgoing, inbound)) = proof else {
+        if let Some(guid) = outgoing {
+            guides.insert(guid.to_owned());
+        }
+        if let Some(guid) = incoming {
+            guides.insert(guid.to_owned());
+        }
+        candidates.push((
+            id, key, candidate, draft, dispatch, outgoing, incoming, answered,
+        ));
+    }
+    let rows = find_many(db, chat, peer, &guides)?;
+    let mut overlays = Vec::new();
+    let mut unpinned = 0;
+    for (id, key, candidate, draft, dispatch, outgoing, incoming, answered) in candidates {
+        let direct = match (outgoing, incoming, answered) {
+            (Some(out), Some(answer), true) => Some(
+                rows.get(out)
+                    .zip(rows.get(answer))
+                    .filter(|(out, reply)| {
+                        legacy_outgoing(out, &id, draft, dispatch)
+                            && legacy_incoming(reply, out, &id)
+                    })
+                    .map(|_| (out.to_owned(), Some(answer.to_owned()))),
+            ),
+            (Some(out), _, false) => Some(
+                rows.get(out)
+                    .filter(|out| legacy_outgoing(out, &id, draft, dispatch))
+                    .map(|_| (out.to_owned(), None)),
+            ),
+            _ => None,
+        };
+        let proof = match direct {
+            Some(evidence) => evidence,
+            None if unpinned < 16 => {
+                unpinned += 1;
+                super::native_status::legacy_association(
+                    db, chat, peer, &id, draft, dispatch, outgoing, incoming,
+                )
+            }
+            None => None,
+        };
+        let Some((outgoing, incoming)) = proof else {
             continue;
         };
+        if answered && incoming.is_none() {
+            continue;
+        }
         let mut overlay = candidate.clone();
         overlay["lane"] = json!("instinct");
         overlay["lane_config"] = json!({"kind":"imessage","endpoint":null});
         overlay["reply_revision"] = json!(revision);
         overlay["message_guid"] = json!(outgoing);
-        // No synthetic reply GUID is installed for an unverified or competing
-        // row. Preserve original ledger state, including legacy uncertainty.
-        overlay["reply_guid"] = json!(inbound);
+        overlay["reply_guid"] = json!(if answered { incoming } else { None });
+        overlays.push((id, key, overlay));
+    }
+    for (id, key, overlay) in overlays {
         view.remove(&id);
         view.insert(key, overlay);
     }
-    view
+    Ok(view)
+}
+
+fn legacy_outgoing(row: &Item, id: &str, draft: &str, dispatch: f64) -> bool {
+    row.from_me
+        && row.imessage
+        && row.local_accept
+        && !row.retracted
+        && !row.edited
+        && !row.has_attachments
+        && !row.projection_changed_text
+        && row.legacy_time.is_some_and(|stamp| stamp >= dispatch)
+        && row
+            .text
+            .as_deref()
+            .is_some_and(|text| super::native_send::matches_outgoing(id, draft, text))
+}
+
+fn legacy_incoming(row: &Item, out: &Item, id: &str) -> bool {
+    if row.from_me
+        || !row.imessage
+        || row.edited
+        || row.retracted
+        || row.has_attachments
+        || row.projection_changed_text
+        || !row
+            .legacy_time
+            .zip(out.legacy_time)
+            .is_some_and(|(reply, sent)| reply >= sent)
+        || row.row <= out.row
+    {
+        return false;
+    }
+    let Some(text) = row
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return false;
+    };
+    let tag = super::native_status::tagged_answer(text, id);
+    let edge = row.parent.as_deref() == Some(out.guid.as_str());
+    if let Some(body) = tag {
+        return (!row.native_origin_present || edge) && body.len() <= 65_536;
+    }
+    edge && text.len() <= 65_536
+        && !text
+            .split_whitespace()
+            .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case("MAIRON"))
+}
+
+fn find_many(
+    db: &Connection,
+    chat: i64,
+    peer: &str,
+    guids: &BTreeSet<String>,
+) -> Result<HashMap<String, Item>, HistoryError> {
+    let mut result = HashMap::new();
+    let mut duplicates = HashSet::new();
+    let wanted: Vec<_> = guids.iter().collect();
+    for chunk in wanted.chunks(96) {
+        let marks = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!("{ROW} AND m.guid IN ({marks}) AND NOT ({TAPBACK}) LIMIT 193");
+        let args = std::iter::once(Sql::Integer(chat))
+            .chain(chunk.iter().map(|guid| Sql::Text((**guid).clone())));
+        let mut stmt = db.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(args))?;
+        let mut n = 0;
+        while let Some(row) = rows.next()? {
+            n += 1;
+            if n > 192 {
+                return Err(HistoryError::Unavailable);
+            }
+            if !paired_direction(row, peer)? {
+                continue;
+            }
+            let item = parse(row, peer)?;
+            let guid = item.guid.clone();
+            if duplicates.contains(&guid) {
+                continue;
+            }
+            if result.insert(guid.clone(), item).is_some() {
+                result.remove(&guid);
+                duplicates.insert(guid);
+            }
+        }
+    }
+    Ok(result)
 }
 
 struct UploadIntent<'a> {
@@ -634,19 +791,25 @@ fn parse(row: &Row<'_>, peer: &str) -> Result<Item, HistoryError> {
         .or_else(|| blob.as_deref().and_then(decode_typed_stream));
     let undecodable =
         !retracted && !attachments && text.is_none() && (blob_len > 0 || plain_len > 0);
+    let origin: Option<String> = row.get(6)?;
+    let stamp = row.get::<_, Option<i64>>(2)?.unwrap_or_default();
     Ok(Item {
         row: row.get(0)?,
         guid,
-        ts: thread_assets::apple_ms(row.get::<_, Option<i64>>(2)?.unwrap_or_default()),
+        ts: thread_assets::apple_ms(stamp),
         from_me: row.get(3)?,
         text: text.map(|value| value.replace('\u{fffc}', "")),
-        parent: row
-            .get::<_, Option<String>>(6)?
-            .filter(|id| thread_assets::valid_id(id)),
+        native_origin_present: origin.as_deref().is_some_and(|parent| !parent.is_empty()),
+        parent: origin.filter(|id| thread_assets::valid_id(id)),
+        projection_changed_text: text.is_some_and(|value| value.contains('￼')),
+        legacy_time: super::native_status::mac_timestamp(stamp),
         has_attachments: attachments,
         edited: row.get::<_, Option<i64>>(8)?.is_some_and(|stamp| stamp > 0),
         retracted,
         undecodable,
+        local_accept: row.get::<_, Option<i64>>(16)? == Some(1)
+            && row.get::<_, Option<i64>>(17)?.unwrap_or(0) == 0,
+        imessage: row.get::<_, Option<String>>(15)?.as_deref() == Some("iMessage"),
     })
 }
 
@@ -674,13 +837,13 @@ mod tests {
             let db = Connection::open(home.join("native.sqlite")).unwrap();
             db.execute_batch("CREATE TABLE chat(chat_identifier,service_name,style,guid);
                 CREATE TABLE handle(id);
-                CREATE TABLE message(guid,date,is_from_me,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,date_retracted,handle_id,associated_message_type,associated_message_guid,associated_message_emoji);
+                CREATE TABLE message(guid,date,is_from_me,text,attributedBody,thread_originator_guid,cache_has_attachments,date_edited,date_retracted,handle_id,associated_message_type,associated_message_guid,associated_message_emoji,is_sent,error,service);
                 CREATE TABLE chat_message_join(chat_id,message_id);
                 CREATE TABLE attachment(transfer_name,filename,mime_type,total_bytes);
                 CREATE TABLE message_attachment_join(message_id,attachment_id);
                 INSERT INTO chat VALUES ('+12025550103','iMessage',45,'fixture-chat'),('+12025550104','iMessage',45,'stranger-chat');
                 INSERT INTO handle VALUES ('+12025550103'),('+12025550104');
-                INSERT INTO message VALUES ('earlier',1,0,'Earlier external message',NULL,NULL,1,0,0,1,0,NULL,NULL);
+                INSERT INTO message VALUES ('earlier',1,0,'Earlier external message',NULL,NULL,1,0,0,1,0,NULL,NULL,1,0,'iMessage');
                 INSERT INTO chat_message_join VALUES (1,1);
                 INSERT INTO attachment VALUES ('/private/example/photo-12025550103.png','/private/path-not-returned','image/png',24);
                 INSERT INTO message_attachment_join VALUES (1,1);").unwrap();
@@ -715,7 +878,7 @@ mod tests {
         // Test strings are plain values, not runtime instructions.
         let raw = raw.replace("\\n", "\n");
         db.execute(
-            "INSERT INTO message VALUES ('sent',3,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL)",
+            "INSERT INTO message VALUES ('sent',3,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL,1,0,'iMessage')",
             [raw],
         )
         .unwrap();
@@ -723,15 +886,15 @@ mod tests {
             .unwrap();
         let wrapped = format!("MAIRON {TURN} | The real reply\nTrack: abc-01");
         db.execute(
-            "INSERT INTO message VALUES ('answer',4,0,?1,NULL,'sent',0,0,0,1,0,NULL,NULL)",
+            "INSERT INTO message VALUES ('answer',4,0,?1,NULL,'sent',0,0,0,1,0,NULL,NULL,1,0,'iMessage')",
             [wrapped],
         )
         .unwrap();
         db.execute("INSERT INTO chat_message_join VALUES (1,3)", [])
             .unwrap();
-        db.execute_batch("INSERT INTO message VALUES ('thumb',5,0,NULL,NULL,NULL,0,0,0,1,2001,'p:0/earlier',NULL);
+        db.execute_batch("INSERT INTO message VALUES ('thumb',5,0,NULL,NULL,NULL,0,0,0,1,2001,'p:0/earlier',NULL,1,0,'iMessage');
             INSERT INTO chat_message_join VALUES (1,4);
-            INSERT INTO message VALUES ('stranger-thumb',6,0,NULL,NULL,NULL,0,0,0,2,2000,'p:0/earlier',NULL);
+            INSERT INTO message VALUES ('stranger-thumb',6,0,NULL,NULL,NULL,0,0,0,2,2000,'p:0/earlier',NULL,1,0,'iMessage');
             INSERT INTO chat_message_join VALUES (2,5);").unwrap();
         let fixture_ledger = json!({(format!("instinct:{TURN}")):{"id":TURN,"lane":"instinct","text":"Held message","state":"replied","reply_revision":REV,"lane_config":{"kind":"imessage","endpoint":null},"message_guid":"sent","reply_guid":"answer"}});
         let ledger = fixture_ledger.as_object().unwrap();
@@ -746,7 +909,7 @@ mod tests {
         assert_eq!(find("answer")["reply_to"]["excerpt"], "Held message");
         assert!(!page1.to_string().contains("Private route line"));
         db.execute_batch("UPDATE message SET date_retracted=7 WHERE ROWID=1;
-            INSERT INTO message VALUES ('unthumb',7,0,NULL,NULL,NULL,0,0,0,1,3001,'p:0/earlier',NULL);
+            INSERT INTO message VALUES ('unthumb',7,0,NULL,NULL,NULL,0,0,0,1,3001,'p:0/earlier',NULL,1,0,'iMessage');
             INSERT INTO chat_message_join VALUES (1,6);").unwrap();
         let q2 = ThreadQuery::parse(&json!({"op":"thread","after":page1["next_after"],"limit":10}))
             .unwrap();
@@ -767,12 +930,6 @@ mod tests {
     fn legacy_only_renders_when_native_outgoing_and_reply_match_without_minting_proof() {
         let fixture = Fixture::new();
         let db = Connection::open(fixture.path()).unwrap();
-        db.execute_batch(
-            "ALTER TABLE message ADD COLUMN is_sent;
-            ALTER TABLE message ADD COLUMN error;
-            ALTER TABLE message ADD COLUMN service;",
-        )
-        .unwrap();
         let wrapped=format!("MAIRON {TURN}\nReply with exactly one first line: MAIRON {TURN} | <your reply>\n\nOld saved text");
         db.execute("INSERT INTO message VALUES ('old-physical',2,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL,1,0,'iMessage')",[wrapped]).unwrap();
         let answer = format!("MAIRON {TURN} | Older native answer");
@@ -815,7 +972,7 @@ mod tests {
         let fixture = Fixture::new();
         let db = Connection::open(fixture.path()).unwrap();
         let raw=format!("MAIRON {TURN}\nReply with exactly one first line: MAIRON {TURN} | <your reply>\n\nSent with a file");
-        db.execute("INSERT INTO message VALUES ('physical-header',2,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL)",[raw]).unwrap();
+        db.execute("INSERT INTO message VALUES ('physical-header',2,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL,1,0,'iMessage')",[raw]).unwrap();
         db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
             .unwrap();
         let cursor = probe(&fixture.path(), PEER).unwrap().wire();
@@ -824,7 +981,7 @@ mod tests {
         let payload = b"fixture file bytes";
         let file = root.join("note.txt");
         fs::write(&file, payload).unwrap();
-        db.execute_batch("INSERT INTO message VALUES ('headerless-file',3,1,NULL,NULL,NULL,1,0,0,NULL,0,NULL,NULL);
+        db.execute_batch("INSERT INTO message VALUES ('headerless-file',3,1,NULL,NULL,NULL,1,0,0,NULL,0,NULL,NULL,1,0,'iMessage');
             INSERT INTO chat_message_join VALUES (1,3);
             INSERT INTO attachment VALUES ('note.txt','~/Library/Messages/Attachments/note.txt','text/plain',18);
             INSERT INTO message_attachment_join VALUES (3,2);").unwrap();
@@ -884,5 +1041,173 @@ mod tests {
             Some(super::super::native_media::Error::Unknown)
         );
         assert_eq!(read()["items"][0]["guid"], "headerless-file");
+        use super::super::native_media::Error;
+        fs::write(&file, payload).unwrap();
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                "earlier",
+                &token
+            )
+            .err(),
+            Some(Error::Unknown)
+        );
+        let wrong = thread_codec::attachment_token(BEARER, "other-file", 2);
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                "physical-header",
+                &wrong
+            )
+            .err(),
+            Some(Error::Unknown)
+        );
+        db.execute(
+            "UPDATE attachment SET total_bytes=?1 WHERE ROWID=2",
+            [32_i64 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                "physical-header",
+                &token
+            )
+            .err(),
+            Some(Error::Unknown)
+        );
+        db.execute("UPDATE attachment SET total_bytes=18 WHERE ROWID=2", [])
+            .unwrap();
+        db.execute(
+            "UPDATE chat_message_join SET chat_id=2 WHERE message_id=3",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            folded_media(
+                &fixture.path(),
+                &fixture.0,
+                PEER,
+                BEARER,
+                REV,
+                ledger,
+                "physical-header",
+                &token
+            )
+            .err(),
+            Some(Error::Unknown)
+        );
+    }
+
+    #[test]
+    fn a_replied_legacy_row_requires_both_physical_rows_and_the_exact_draft() {
+        let fixture = Fixture::new();
+        let db = Connection::open(fixture.path()).unwrap();
+        let wrap=format!("MAIRON {TURN}\nReply with exactly one first line: MAIRON {TURN} | <your reply>\n\nHeld legacy draft");
+        db.execute("INSERT INTO message VALUES ('legacy-sent',2,1,?1,NULL,NULL,0,0,0,NULL,0,NULL,NULL,1,0,'iMessage')",[wrap]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,2)", [])
+            .unwrap();
+        let ledger = json!({(format!("instinct:{TURN}")):{"id":TURN,"lane":"instinct","state":"replied","text":"Held legacy draft","sent_at":978307201,"message_guid":"legacy-sent","reply_guid":"expected-answer"}});
+        let mut ledger = ledger.as_object().unwrap().clone();
+        let q = ThreadQuery::parse(&json!({"op":"thread"})).unwrap();
+        let read = |ledger: &Map<String, Value>| {
+            page(&fixture.path(), &fixture.0, PEER, BEARER, REV, ledger, &q).unwrap()
+        };
+        let shown = |reply: &Value| {
+            reply["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["guid"] == "legacy-sent" && row["turn"]["state"] == "replied")
+        };
+        assert!(
+            !shown(&read(&ledger)),
+            "a missing physical reply cannot attest a legacy reply"
+        );
+        let valid = format!("MAIRON {TURN} | Held reply");
+        db.execute("INSERT INTO message VALUES ('other-answer',3,0,?1,NULL,'legacy-sent',0,0,0,1,0,NULL,NULL,1,0,'iMessage')",[&valid]).unwrap();
+        db.execute("INSERT INTO chat_message_join VALUES (1,3)", [])
+            .unwrap();
+        assert!(
+            !shown(&read(&ledger)),
+            "do not replace the old pinned reply with a different GUID"
+        );
+        db.execute("UPDATE message SET guid='expected-answer',thread_originator_guid='conflicting-native-link' WHERE ROWID=3",[]).unwrap();
+        assert!(
+            !shown(&read(&ledger)),
+            "tag and native origin must not contradict"
+        );
+        db.execute(
+            "UPDATE message SET thread_originator_guid='legacy-sent' WHERE ROWID=3",
+            [],
+        )
+        .unwrap();
+        assert!(shown(&read(&ledger)));
+        ledger.get_mut(&format!("instinct:{TURN}")).unwrap()["text"] =
+            json!("Wrong persisted draft");
+        assert!(
+            !shown(&read(&ledger)),
+            "same UUID does not permit a different draft"
+        );
+    }
+
+    #[test]
+    fn pinned_legacy_lookups_cover_more_than_the_unpinned_scan_budget() {
+        let fixture = Fixture::new();
+        let mut db = Connection::open(fixture.path()).unwrap();
+        let write = db.transaction().unwrap();
+        let mut ledger = Map::new();
+        for number in 1_i64..=40 {
+            let id = format!("00000000-0000-0000-0000-{number:012x}");
+            let out = format!("legacy-out-{number}");
+            let incoming = format!("legacy-in-{number}");
+            let draft = format!("Historical draft {number}");
+            let exact=format!("MAIRON {id}\nReply with exactly one first line: MAIRON {id} | <your reply>\n\n{draft}");
+            write.execute("INSERT INTO message VALUES (?1,?2,1,?3,NULL,NULL,0,0,0,NULL,0,NULL,NULL,1,0,'iMessage')",params![out,number*3,exact]).unwrap();
+            write
+                .execute(
+                    "INSERT INTO chat_message_join VALUES (1,?1)",
+                    [write.last_insert_rowid()],
+                )
+                .unwrap();
+            write.execute("INSERT INTO message VALUES (?1,?2,0,?3,NULL,?4,0,0,0,1,0,NULL,NULL,1,0,'iMessage')",params![incoming,number*3+1,format!("MAIRON {id} | Historical answer"),out]).unwrap();
+            write
+                .execute(
+                    "INSERT INTO chat_message_join VALUES (1,?1)",
+                    [write.last_insert_rowid()],
+                )
+                .unwrap();
+            ledger.insert(format!("instinct:{id}"),json!({"id":id,"lane":"instinct","state":"replied","text":draft,"sent_at":978307201,"message_guid":out,"reply_guid":incoming}));
+        }
+        write.commit().unwrap();
+        let q = ThreadQuery::parse(&json!({"op":"thread","limit":100})).unwrap();
+        let result = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, &ledger, &q).unwrap();
+        assert_eq!(
+            result["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|row| row["turn"]["state"] == "replied")
+                .count(),
+            80
+        );
+        assert!(ledger
+            .values()
+            .all(|row| row.get("reply_revision").is_none()));
     }
 }

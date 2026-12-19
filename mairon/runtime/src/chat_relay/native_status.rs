@@ -341,7 +341,7 @@ pub(crate) fn legacy_association(
     Some((outgoing, inbound))
 }
 
-fn tagged_answer<'a>(text: &'a str, id: &str) -> Option<&'a str> {
+pub(crate) fn tagged_answer<'a>(text: &'a str, id: &str) -> Option<&'a str> {
     let (header, body) = text.split_once('|')?;
     if header.contains(['\r', '\n']) {
         return None;
@@ -423,7 +423,7 @@ impl Scan {
     }
 }
 
-fn mac_timestamp(stored: i64) -> Option<f64> {
+pub(crate) fn mac_timestamp(stored: i64) -> Option<f64> {
     if stored <= 0 {
         return None;
     }

@@ -71,13 +71,19 @@ pub(crate) fn read_direct(
     if source.next().map_err(|_| Error::Unavailable)?.is_some() {
         return Err(Error::Unknown);
     }
-    let mut query = read
-        .prepare(
-            "SELECT a.ROWID,a.filename,a.mime_type FROM attachment a
-         JOIN message_attachment_join j ON j.attachment_id=a.ROWID
-         WHERE j.message_id=?1 LIMIT ?2",
+    let has_size: bool = read
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attachment') WHERE name='total_bytes')",
+            [],
+            |row| row.get(0),
         )
         .map_err(|_| Error::Unavailable)?;
+    let size = if has_size { "a.total_bytes" } else { "NULL" };
+    let sql = format!(
+        "SELECT a.ROWID,a.filename,a.mime_type,{size} FROM attachment a
+        JOIN message_attachment_join j ON j.attachment_id=a.ROWID WHERE j.message_id=?1 LIMIT ?2"
+    );
+    let mut query = read.prepare(&sql).map_err(|_| Error::Unavailable)?;
     let mut rows = query
         .query(params![message_row, (MAX_ROWS_PER_MESSAGE + 1) as i64])
         .map_err(|_| Error::Unavailable)?;
@@ -98,6 +104,10 @@ pub(crate) fn read_direct(
             continue;
         }
         if selected.is_some() {
+            return Err(Error::Unknown);
+        }
+        let stated: Option<i64> = row.get(3).map_err(|_| Error::Unavailable)?;
+        if stated.is_some_and(|bytes| bytes < 0 || bytes > MAX_MEDIA as i64) {
             return Err(Error::Unknown);
         }
         let path: Option<String> = row.get(1).map_err(|_| Error::Unavailable)?;

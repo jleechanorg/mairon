@@ -693,6 +693,54 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["lane-offline"].waitForExistence(timeout: 5))
     }
 
+    func testForegroundRelayRecoveryWithoutSendingOrManualRetry() throws {
+        continueAfterFailure = false
+        guard let directory = ProcessInfo.processInfo.environment["MAIRON_COLD_CACHE_RELAY_DIR"],
+              !directory.isEmpty else {
+            throw XCTSkip("Requires the isolated TLS relay and disposable simulator")
+        }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        func write(_ name: String, _ contents: String = "") throws {
+            try Data(contents.utf8).write(to: root.appendingPathComponent(name), options: .atomic)
+        }
+        func exists(_ name: String) -> Bool {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path)
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        defer { app.terminate() }
+        try write("release-discovery-offline")
+        try write("phase", "discovery-offline")
+        app.launch()
+        openTab(app, "Chat")
+        let offline = app.descendants(matching: .any)["lane-offline"]
+        XCTAssertTrue(offline.waitForExistence(timeout: 8), "initial API explicitly reports offline")
+        snap("foreground-recovery-verified-offline")
+        try write("phase", "discovery-stale")
+        let checking = app.descendants(matching: .any)["lane-checking"]
+        XCTAssertTrue(checking.waitForExistence(timeout: 22), "foreground retry must happen without a send")
+        XCTAssertFalse(offline.exists, "checking must not be displayed as confirmed offline")
+        snap("foreground-recovery-checking-without-send")
+        try write("release-discovery-stale")
+        let stale = app.descendants(matching: .any)["lane-stale"]
+        XCTAssertTrue(stale.waitForExistence(timeout: 5), "network failure is not server-reported offline")
+        snap("foreground-recovery-unverified")
+        try write("release-discovery-recovered")
+        try write("phase", "discovery-recovered")
+        // History and destination discovery are separate requests. A fresh row
+        // can render before the 15-second discovery retry has cleared the badge.
+        XCTAssertTrue(app.staticTexts["assistant · available"].waitForExistence(timeout: 23),
+                      "the destination badge should recover without outbox activity")
+        let readback = app.staticTexts["Fresh row after automatic recovery"]
+        XCTAssertTrue(readback.waitForExistence(timeout: 7), "the recovered thread should show the fresh row")
+        XCTAssertFalse(stale.exists)
+        XCTAssertFalse(offline.exists)
+        XCTAssertTrue(exists("lanes-served-discovery-recovered"))
+        XCTAssertTrue(exists("thread-requested-discovery-recovered"))
+        XCTAssertFalse(exists("unexpected-operation"), "a verification run must send no chat action")
+        snap("foreground-recovery-before-any-send")
+    }
+
     /// Runs only on a disposable simulator paired to the loopback TLS fixture. Uses the
     /// real destination and thread clients; the fixture branch never seeds the app cache.
     func testColdLaunchShowsDiskCacheBeforeDestinationDiscovery() throws {

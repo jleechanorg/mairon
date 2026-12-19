@@ -1,4 +1,7 @@
-use super::thread_codec::{python_sorted_json, sign_hex};
+use super::{
+    ledger::{canonical_uuid, Ledger},
+    thread_codec::{python_sorted_json, sign_hex},
+};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -41,7 +44,34 @@ pub(crate) fn read(
     page(ledger, revision, cursor, bearer)
 }
 
-fn app_history_entry(turn: &Value) -> Result<Option<Value>, Error> {
+pub(crate) fn remove(ledger: &Ledger, body: &Value, revision: &str) -> Result<Value, Error> {
+    let request = body.as_object().ok_or(Error(400, "invalid request"))?;
+    if request
+        .keys()
+        .any(|k| !matches!(k.as_str(), "op" | "lane" | "revision" | "id"))
+        || body["lane"] != "instinct"
+        || body["op"] != "app_remove"
+    {
+        return Err(Error(400, "invalid request"));
+    }
+    let supplied = body["revision"]
+        .as_str()
+        .ok_or(Error(400, "invalid request"))?;
+    let id = body["id"]
+        .as_str()
+        .filter(|id| canonical_uuid(id))
+        .ok_or(Error(400, "invalid request"))?;
+    if supplied != revision {
+        return Err(Error(409, "Destination changed"));
+    }
+    match ledger.remove_saved(id, revision) {
+        Ok(true) => Ok(json!({"revision":revision,"id":id,"state":"removed"})),
+        Ok(false) => Err(Error(404, "Saved message not found")),
+        Err(_) => Err(Error(503, "Saved history is unavailable")),
+    }
+}
+
+pub(crate) fn app_history_entry(turn: &Value) -> Result<Option<Value>, Error> {
     let unavailable = Error(503, "Saved history is unavailable");
     let state = turn["state"].as_str().unwrap_or_default();
     let removed = state == "removed";

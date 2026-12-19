@@ -243,6 +243,12 @@ impl FixtureHttp {
                     Err(status::Error(code, error)) => (code, json!({"error":error})),
                 }
             }
+            Operation::AppRemove if adapter.is_some() => {
+                match app_history::remove(&self.ledger, &action.payload, &self.instinct_revision) {
+                    Ok(receipt) => (200, receipt),
+                    Err(app_history::Error(code, error)) => (code, json!({"error":error})),
+                }
+            }
             Operation::AppHistory => {
                 let revision = app_history::instinct_revision(
                     self.bearer.as_bytes(),

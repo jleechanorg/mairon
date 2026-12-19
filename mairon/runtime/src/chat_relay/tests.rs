@@ -1044,3 +1044,72 @@ fn authenticated_http_replays_failed_app_send_and_scoped_status_without_resendin
     assert_eq!(post(&next, TOKEN, &legacy).0, 409);
     assert_eq!(calls.get(), 1);
 }
+
+#[test]
+fn saved_removal_retains_parent_stamp_and_idempotency_without_deleting_messages() {
+    use super::{
+        app_history::{self, Error},
+        ledger::Ledger,
+        status,
+    };
+    let fixture = Fixture::new();
+    let state = &fixture.0;
+    let rev = "a".repeat(64);
+    let id = "a0000000-0000-4000-8000-000000000001";
+    let pending = "a0000000-0000-4000-8000-000000000002";
+    let key = |id| format!("instinct:{id}");
+    let parent = json!({"lane":"instinct","kind":"reply_id","id":"a0000000-0000-4000-8000-000000000003:reply"});
+    let accepted = json!({"id":id,"lane":"instinct","state":"replied","reply_revision":rev,
+        "app_history":true,"timeline":{"dispatch":41,"accepted":42},"text":"discard synthetic draft",
+        "reply":"discard synthetic reply","reply_to":parent});
+    let uncertain = json!({"id":pending,"lane":"instinct","state":"uncertain","reply_revision":rev,
+        "app_history":true,"timeline":{"dispatch":43},"text":"preserve this uncertain turn"});
+    let rows = serde_json::Map::from_iter([(key(id), accepted), (key(pending), uncertain.clone())]);
+    let path = state.join("chat-ledger.json");
+    fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let marker = state.join("chat.db");
+    fs::write(
+        &marker,
+        b"real Messages table stands in for untouched store",
+    )
+    .unwrap();
+    let _guard = Owner::acquire(state).unwrap();
+    let ledger = Ledger::new(state);
+    let request = |id, revision: &str| json!({"op":"app_remove","lane":"instinct","id":id,"revision":revision});
+    assert_eq!(
+        app_history::remove(&ledger, &request(id, &"b".repeat(64)), &rev),
+        Err(Error(409, "Destination changed"))
+    );
+    assert_eq!(
+        app_history::remove(&ledger, &request(pending, &rev), &rev),
+        Err(Error(404, "Saved message not found"))
+    );
+    let receipt = json!({"revision":rev,"id":id,"state":"removed"});
+    assert_eq!(
+        app_history::remove(&ledger, &request(id, &rev), &rev).unwrap(),
+        receipt
+    );
+    assert_eq!(
+        app_history::remove(&ledger, &request(id, &rev), &rev).unwrap(),
+        receipt
+    );
+    let later = ledger.snapshot().unwrap();
+    let status = status::cached(
+        &later,
+        &json!({"op":"status","lane":"instinct","id":id,"revision":rev}),
+        &rev,
+    )
+    .unwrap();
+    assert_eq!(status["state"], "removed");
+    assert_eq!(
+        later[&key(id)],
+        json!({"id":id,"lane":"instinct","state":"removed","reply_revision":rev,
+        "app_history":true,"timeline":{"accepted":42},"reply_to":parent})
+    );
+    assert_eq!(later[&key(pending)], uncertain);
+    assert_eq!(
+        fs::read(marker).unwrap(),
+        b"real Messages table stands in for untouched store"
+    );
+}

@@ -35,13 +35,14 @@ pub(crate) fn cached(
     let turn = ledger
         .get(&format!("instinct:{id}"))
         .ok_or(Error(404, "message not found"))?;
+    let app = turn["app_history"] == true;
+    let tombstone = app && turn["state"] == "removed";
     if turn["id"] != id
         || turn["lane"] != "instinct"
-        || turn["lane_config"] != json!({"kind":"imessage","endpoint":null})
+        || (!tombstone && turn["lane_config"] != json!({"kind":"imessage","endpoint":null}))
     {
         return Err(Error(503, "chat destination is unavailable"));
     }
-    let app = turn["app_history"] == true;
     if (app && (body["revision"] != revision || turn["reply_revision"] != revision))
         || body
             .get("revision")

@@ -172,6 +172,41 @@ impl Ledger {
         self.publish(&snapshot)
     }
 
+    /// Remove only the accepted saved-app projection. Keep a minimal tombstone
+    /// under the same key so this id cannot be replayed or accidentally reused.
+    pub(crate) fn remove_saved(&self, id: &str, revision: &str) -> Result<bool, Error> {
+        let _guard = self.transaction.lock().map_err(|_| Error::Unavailable)?;
+        let mut state = self.snapshot()?;
+        if state.contains_key(id) {
+            return Ok(false);
+        }
+        let key = format!("instinct:{id}");
+        let Some(turn) = state.get(&key) else {
+            return Ok(false);
+        };
+        if turn["id"] != id
+            || turn["lane"] != "instinct"
+            || turn["reply_revision"] != revision
+            || turn["app_history"] != true
+            || super::app_history::app_history_entry(turn)
+                .map_err(|_| Error::Unavailable)?
+                .is_none()
+        {
+            return Ok(false);
+        }
+        if turn["state"] == "removed" {
+            return Ok(true);
+        }
+        let mut tombstone = json!({"id":id,"lane":"instinct","reply_revision":revision,"app_history":true,
+            "state":"removed","timeline":{"accepted":turn["timeline"]["accepted"]}});
+        if turn["reply_to"].is_object() {
+            tombstone["reply_to"] = turn["reply_to"].clone();
+        }
+        state.insert(key, tombstone);
+        self.publish(&state)?;
+        Ok(true)
+    }
+
     pub(crate) fn snapshot(&self) -> Result<Map<String, Value>, Error> {
         let file = match OpenOptions::new()
             .read(true)

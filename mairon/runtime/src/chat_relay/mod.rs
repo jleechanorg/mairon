@@ -5,6 +5,7 @@ mod chat_upload;
 mod destinations;
 mod dot_lane;
 mod dot_reply;
+mod external_caps;
 mod external_read;
 mod external_send;
 mod external_status;

@@ -18,7 +18,7 @@ impl Held {
         ledger: &Ledger,
         request: &Value,
         lane: &Destination,
-        pairing: &[u8],
+        revision: &str,
     ) -> Result<Self, Error> {
         let bad = Error(400, "invalid request");
         let fields = request.as_object().ok_or(Error(400, "invalid request"))?;
@@ -39,10 +39,9 @@ impl Held {
             .as_str()
             .filter(|id| canonical_uuid(id))
             .ok_or(bad)?;
-        let revision = lane.revision(pairing);
         if request
             .get("revision")
-            .is_some_and(|given| given != &revision)
+            .is_some_and(|given| given != revision)
         {
             return Err(Error(409, "Destination changed"));
         }
@@ -334,7 +333,9 @@ mod tests {
         let owner = Owner::acquire(&fixture.0).unwrap();
         let ledger = Ledger::new(&fixture.0);
         let request = request(&lane);
-        let held = || Held::from_status(&ledger, &request, &lane, PAIRING.as_bytes()).unwrap();
+        let held = || {
+            Held::from_status(&ledger, &request, &lane, &lane.revision(PAIRING.as_bytes())).unwrap()
+        };
         let uncertain = json!({"id":ID,"lane":LANE,"text":TEXT,"state":"uncertain"});
         assert_eq!(
             held().persist(&ledger, &uncertain).unwrap()["state"],
@@ -360,7 +361,9 @@ mod tests {
         drop(owner);
         let _owner = Owner::acquire(&fixture.0).unwrap();
         let ledger = Ledger::new(&fixture.0);
-        let reopened = Held::from_status(&ledger, &request, &lane, PAIRING.as_bytes()).unwrap();
+        let reopened =
+            Held::from_status(&ledger, &request, &lane, &lane.revision(PAIRING.as_bytes()))
+                .unwrap();
         assert_eq!(reopened.cached_final(), Some(receipt));
     }
 
@@ -375,14 +378,15 @@ mod tests {
         prior.as_object_mut().unwrap().remove("reply_revision");
         fixture.seed(&prior);
         assert_eq!(
-            Held::from_status(&ledger, &req, &lane, PAIRING.as_bytes()).err(),
+            Held::from_status(&ledger, &req, &lane, &lane.revision(PAIRING.as_bytes())).err(),
             Some(Error(409, "Receipt pairing requires verification"))
         );
         fixture.seed(&stored(&lane));
         let before = ledger.snapshot().unwrap();
         let wrong =
             json!({"id":ID,"lane":LANE,"text":TEXT,"state":"pending","message_id":"different"});
-        let held = || Held::from_status(&ledger, &req, &lane, PAIRING.as_bytes()).unwrap();
+        let held =
+            || Held::from_status(&ledger, &req, &lane, &lane.revision(PAIRING.as_bytes())).unwrap();
         assert_eq!(
             held().persist(&ledger, &wrong),
             Err(Error(502, "destination returned another receipt"))

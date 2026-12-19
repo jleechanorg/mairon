@@ -43,7 +43,9 @@ impl<'a> Draft<'a> {
         {
             return Err(invalid());
         }
-        if body.get("revision").is_some_and(|given| given != revision) {
+        if (lane.dot_account().is_some() && body["revision"] != revision)
+            || body.get("revision").is_some_and(|given| given != revision)
+        {
             return Err(Error(409, "Destination changed"));
         }
         if !valid_parent(&body["reply_to"], lane.id()) {
@@ -119,39 +121,26 @@ impl Draft<'_> {
         }
         body
     }
-    fn verify_caps(&self, caps: &Value) -> Result<(), Error> {
-        if caps["busy"] == true {
+    fn verify_caps(&self, raw: &Value) -> Result<(), Error> {
+        let caps = super::external_caps::Capabilities::from_ping(raw);
+        if caps.busy {
             return Err(Error(503, "destination is busy"));
         }
-        if !self.parent.is_null() && caps["threaded_replies"] != true {
+        if !self.parent.is_null() && !caps.threaded {
             return Err(Error(422, "destination does not support threaded replies"));
         }
         if !self.upload_kinds.is_empty() {
-            if caps["attachments"] != true {
+            if caps.limit == 0 {
                 return Err(Error(422, "attachments unsupported for this destination"));
             }
-            let limit = if caps["multiple_attachments"] == true {
-                caps.get("max_attachments").map_or(10, |value| {
-                    value
-                        .as_u64()
-                        .filter(|count| (1..=20).contains(count))
-                        .unwrap_or(1)
-                })
-            } else {
-                1
-            };
-            if self.upload_kinds.len() > limit as usize {
+            if self.upload_kinds.len() > caps.limit as usize {
                 return Err(Error(422, "too many attachments for this destination"));
             }
-            if caps.get("attachment_kinds").is_some_and(|raw| {
-                raw.as_array().is_none_or(|known| {
-                    known.iter().any(|item| !item.is_string())
-                        || self
-                            .upload_kinds
-                            .iter()
-                            .any(|kind| !known.iter().any(|item| item.as_str() == Some(kind)))
-                })
-            }) {
+            if !self
+                .upload_kinds
+                .iter()
+                .all(|kind| caps.kinds.contains(kind))
+            {
                 return Err(Error(
                     422,
                     "destination does not support these attachment types",
@@ -228,6 +217,9 @@ pub(crate) fn dot_text(
     now: f64,
 ) -> Result<Value, Error> {
     use super::{dot_lane, dot_reply};
+    if super::external_read::bound_revision(lane, pairing, home)? != revision {
+        return Err(Error(409, "Destination changed"));
+    }
     let draft = Draft::parse(body, lane, revision)?;
     let scope = || {
         profile.matches_path(state).is_ok_and(|same| same)
@@ -235,9 +227,11 @@ pub(crate) fn dot_text(
                 .token()
                 .is_ok_and(|token| token.as_bytes() == pairing)
             && Destination::read(profile).is_ok_and(|configured| {
-                configured
-                    .iter()
-                    .any(|route| route.id() == lane.id() && route.revision(pairing) == revision)
+                configured.iter().any(|route| {
+                    route.id() == lane.id()
+                        && super::external_read::bound_revision(route, pairing, home)
+                            .is_ok_and(|actual| actual == revision)
+                })
             })
     };
     execute_text(
@@ -314,23 +308,23 @@ pub(crate) fn execute_text<T>(
         if fresh {
             return Err(unavailable());
         } // A held ID must never be newly created here.
-        return Held::from_status(ledger, &request, lane, pairing)?.observe(ledger);
+        return Held::from_status(ledger, &request, lane, revision)?.observe(ledger);
     }
     let prepared = preflight()?;
     if !ledger
         .reserve_external(lane, pairing, revision, draft, now, true)
         .map_err(map_ledger)?
     {
-        return Held::from_status(ledger, &request, lane, pairing)?.observe(ledger);
+        return Held::from_status(ledger, &request, lane, revision)?.observe(ledger);
     }
-    let held = Held::from_status(ledger, &request, lane, pairing)?;
+    let held = Held::from_status(ledger, &request, lane, revision)?;
     let returned = match adapter(prepared) {
         Ok(receipt) => receipt,
-        Err(_) => return Held::from_status(ledger, &request, lane, pairing)?.observe(ledger),
+        Err(_) => return Held::from_status(ledger, &request, lane, revision)?.observe(ledger),
     };
     match held.persist(ledger, &returned) {
         Ok(result) => Ok(result),
-        Err(_) => Held::from_status(ledger, &request, lane, pairing)?.observe(ledger),
+        Err(_) => Held::from_status(ledger, &request, lane, revision)?.observe(ledger),
     }
 }
 
@@ -422,7 +416,7 @@ mod tests {
             &ledger,
             &json!({"op":"status","id":id,"lane":lane.id(),"revision":rev}),
             &lane,
-            pairing,
+            &rev,
         )
         .unwrap();
         assert_eq!(

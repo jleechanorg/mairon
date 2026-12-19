@@ -33,6 +33,7 @@ struct Identity {
     account: String,
     digest: String,
     destination: Option<String>,
+    account_scope_hash: String,
 }
 
 pub(crate) struct DotLane {
@@ -87,17 +88,12 @@ impl DotLane {
         revision: &str,
         owner_home: &Path,
     ) -> Result<Self, Error> {
-        if !owner_home.is_absolute() || lane.revision(pairing) != revision {
+        let alias = lane.dot_account().ok_or(Error::Scope)?;
+        let (directory, bytes) = scope_config(owner_home)?;
+        let identity = resolve(&bytes, alias)?;
+        if scoped_revision(lane, pairing, &identity) != revision {
             return Err(Error::Scope);
         }
-        let alias = lane.dot_account().ok_or(Error::Scope)?;
-        let directory = owner_home.join(".config/dot");
-        let profile = Profile::open_config_directory(&directory).map_err(|_| Error::Unavailable)?;
-        let bytes = profile
-            .read_private_file(c"config.json", MAX_CONFIG)
-            .map_err(|_| Error::Unavailable)?
-            .ok_or(Error::Unavailable)?;
-        let identity = resolve(&bytes, alias)?;
         let program = owner_home.join(".claude/skills/dot/scripts/dot.sh");
         let metadata = program.symlink_metadata().map_err(|_| Error::Unavailable)?;
         if !metadata.is_file()
@@ -115,6 +111,24 @@ impl DotLane {
             lane: lane.id().to_owned(),
             configuration_hash: Sha256::digest(&bytes).into(),
         })
+    }
+
+    /// The app's opaque destination revision covers the resolved account and
+    /// configured route, not only the registry alias. Rotating only the URL
+    /// must invalidate every previously approved or queued Dot draft.
+    pub(crate) fn revision(
+        lane: &Destination,
+        pairing: &[u8],
+        owner_home: &Path,
+    ) -> Result<String, Error> {
+        let alias = lane.dot_account().ok_or(Error::Scope)?;
+        let (_, bytes) = scope_config(owner_home)?;
+        let identity = resolve(&bytes, alias)?;
+        Ok(scoped_revision(lane, pairing, &identity))
+    }
+
+    pub(crate) fn has_send_destination(&self) -> bool {
+        self.identity.destination.is_some()
     }
 
     pub(crate) fn prepare_send(
@@ -243,6 +257,28 @@ impl DotLane {
     }
 }
 
+fn scope_config(owner_home: &Path) -> Result<(PathBuf, Vec<u8>), Error> {
+    if !owner_home.is_absolute() {
+        return Err(Error::Scope);
+    }
+    let directory = owner_home.join(".config/dot");
+    let profile = Profile::open_config_directory(&directory).map_err(|_| Error::Unavailable)?;
+    let bytes = profile
+        .read_private_file(c"config.json", MAX_CONFIG)
+        .map_err(|_| Error::Unavailable)?
+        .ok_or(Error::Unavailable)?;
+    Ok((directory, bytes))
+}
+
+fn scoped_revision(lane: &Destination, pairing: &[u8], identity: &Identity) -> String {
+    let base = lane.revision(pairing);
+    let input = format!(
+        "dot-route-revision-v1:{base}:{}:{}:{}",
+        identity.account, identity.digest, identity.account_scope_hash
+    );
+    super::thread_codec::sign_hex(pairing, input.as_bytes())
+}
+
 fn resolve(bytes: &[u8], alias: &str) -> Result<Identity, Error> {
     let config: Value = serde_json::from_slice(bytes).map_err(|_| Error::Unavailable)?;
     let accounts = config["accounts"].as_object().ok_or(Error::Unavailable)?;
@@ -270,9 +306,12 @@ fn resolve(bytes: &[u8], alias: &str) -> Result<Identity, Error> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
+    let account_data = serde_json::to_vec(&accounts[account]).map_err(|_| Error::Unavailable)?;
+    let account_scope_hash = format!("{:x}", Sha256::digest(account_data));
     Ok(Identity {
         account: account.to_owned(),
         digest,
+        account_scope_hash,
         destination: accounts[account]["url"]
             .as_str()
             .filter(|url| pinned_chat(url))
@@ -398,18 +437,50 @@ esac
         let profile = Profile::open(&root).unwrap();
         let lane = Destination::read(&profile).unwrap().pop().unwrap();
         let pairing = b"fixture-pairing-only";
-        let revision = lane.revision(pairing);
         let turn = dot_reply::Turn {
             lane: lane.id(),
             id: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
             text: "Harmless fabricated Dot draft",
         };
         let prepare = || {
+            let revision = DotLane::revision(&lane, pairing, &root).unwrap();
             DotLane::from_registry(&lane, pairing, &revision, &root)
                 .unwrap()
                 .prepare_send(&root, &turn)
         };
         assert!(matches!(prepare(), Err(Error::UnpinnedDestination)));
+        write_config(exact);
+        let old = DotLane::revision(&lane, pairing, &root).unwrap();
+        let previously_approved = serde_json::json!({"op":"send","lane":lane.id(),"id":turn.id,"text":turn.text,"revision":old});
+        let before = super::super::external_send::Draft::parse(&previously_approved, &lane, &old);
+        assert!(before.is_ok());
+        write_config("https://chatgpt.com/c/5eba3ff3-a664-4c02-9b3f-b462897aa039");
+        let current = DotLane::revision(&lane, pairing, &root).unwrap();
+        assert_ne!(old, current);
+        assert!(matches!(
+            super::super::external_send::Draft::parse(&previously_approved, &lane, &current),
+            Err(super::super::status::Error(409, _))
+        ));
+        let ledger = super::super::ledger::Ledger::new(&root);
+        assert!(matches!(
+            super::super::external_send::dot_text(
+                &lane,
+                &profile,
+                &ledger,
+                pairing,
+                &old,
+                &previously_approved,
+                &root,
+                &root,
+                12.0
+            ),
+            Err(super::super::status::Error(409, _))
+        ));
+        assert!(ledger.snapshot().unwrap().is_empty());
+        assert!(matches!(
+            DotLane::from_registry(&lane, pairing, &old, &root),
+            Err(Error::Scope)
+        ));
         write_config(exact);
         let held = prepare().unwrap();
         let stage = held.draft.path().to_owned();
@@ -488,8 +559,22 @@ cat "$(dirname "$DOT_CONFIG_FILE")/synthetic-read.json"
             DotLane::from_registry(lane, paired, "wrong", &root).err(),
             Some(Error::Scope)
         );
-        let adapter = DotLane::from_registry(lane, paired, &lane.revision(paired), &root).unwrap();
+        let revision = DotLane::revision(lane, paired, &root).unwrap();
+        let adapter = DotLane::from_registry(lane, paired, &revision, &root).unwrap();
         assert_eq!(adapter.probe(), Presence::Available);
+        // Successful exact-account Composer reachability is not the send gate.
+        assert!(!adapter.has_send_destination());
+        let metadata = super::super::external_read::dot_send_capabilities(&adapter);
+        assert!(matches!(metadata, Err(super::super::status::Error(409, _))));
+        let discovery = super::super::external_read::lane_wire(
+            lane,
+            paired,
+            Some(&revision),
+            metadata.as_ref().ok(),
+        );
+        assert_eq!(discovery["online"], false);
+        assert_eq!(discovery["presence_state"], "unverified");
+
         let turn = dot_reply::Turn {
             lane: "dot-lane",
             id: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
@@ -518,13 +603,13 @@ cat "$(dirname "$DOT_CONFIG_FILE")/synthetic-read.json"
         assert_eq!(adapter.read_held_reply(&turn), Err(Error::Scope));
         fs::set_permissions(&config, fs::Permissions::from_mode(0o777)).unwrap();
         assert_eq!(
-            DotLane::from_registry(lane, paired, &lane.revision(paired), &root).err(),
+            DotLane::from_registry(lane, paired, &revision, &root).err(),
             Some(Error::Unavailable)
         );
         fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(&cfg, r#"{"accounts":{"fixture-account":{}},"aliases":{"configured":"fixture-account","probe@example.invalid":"fixture-account","wrong@example.invalid":"fixture-account"}}"#).unwrap();
         assert_eq!(
-            DotLane::from_registry(lane, paired, &lane.revision(paired), &root).err(),
+            DotLane::from_registry(lane, paired, &revision, &root).err(),
             Some(Error::Unavailable)
         );
     }

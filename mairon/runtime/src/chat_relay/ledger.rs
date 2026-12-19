@@ -452,7 +452,9 @@ impl Ledger {
             || text.chars().count() > 12_000
             || text.contains('\0')
             || lane.id() == "instinct"
-            || lane.revision(pairing) != expected_revision
+            || expected_revision.len() != 64
+            || !expected_revision.bytes().all(|b| b.is_ascii_hexdigit())
+            || (lane.dot_account().is_none() && lane.revision(pairing) != expected_revision)
             || !dispatch.is_finite()
             || dispatch < 0.0
         {

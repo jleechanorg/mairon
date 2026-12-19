@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Darwin
+import ServiceManagement
 import UniformTypeIdentifiers
 import WebKit
 
@@ -195,6 +196,12 @@ final class MaironAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
             keyEquivalent: ""
         )
+        if let relay = RelayLoginBundle.inspect(Bundle.main.bundleURL) {
+            appMenu.addItem(.separator())
+            let login = appMenu.addItem(withTitle: "Messages Relay at Login…", action: #selector(showRelayLogin(_:)), keyEquivalent: "")
+            login.target = self
+            login.representedObject = relay.plistName
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(
             withTitle: "Quit Mairon",
@@ -240,6 +247,46 @@ final class MaironAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         )
         viewItem.submenu = viewMenu
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func showRelayLogin(_ sender: NSMenuItem) {
+        guard window.attachedSheet == nil,
+              let packaged = RelayLoginBundle.inspect(Bundle.main.bundleURL),
+              sender.representedObject as? String == packaged.plistName else { return }
+        let agent = SMAppService.agent(plistName: packaged.plistName)
+        let notice = NSAlert()
+        notice.messageText = "Messages Relay at Login"
+        switch agent.status {
+        case .enabled:
+            notice.informativeText = "macOS allows the relay to start at login. This does not mean it is running or has access to Messages."
+        case .requiresApproval:
+            notice.informativeText = "macOS needs your approval before the relay can run at login. Messages and Automation permissions are separate."
+        case .notRegistered:
+            notice.informativeText = "Enable only after the current relay has been handed off and this helper has its own Messages permission. Enabling registers the helper for this Mac account and may start it now."
+            notice.addButton(withTitle: "Cancel")
+            notice.addButton(withTitle: "Enable at Login")
+            notice.beginSheetModal(for: window) { response in
+                guard response == .alertSecondButtonReturn else { return }
+                do { try agent.register() }
+                catch {
+                    let failure = NSAlert()
+                    failure.messageText = "Could not enable the Messages relay"
+                    failure.informativeText = "Open Login Items in System Settings to check the relay’s approval. No Messages permission was changed."
+                    failure.addButton(withTitle: "OK")
+                    failure.beginSheetModal(for: self.window)
+                }
+            }
+            return
+        case .notFound:
+            notice.informativeText = "The installed helper was not found. No login item was registered."
+        @unknown default:
+            notice.informativeText = "macOS did not report a known login-item state. Nothing changed."
+        }
+        notice.addButton(withTitle: "Done")
+        notice.addButton(withTitle: "Open Login Items")
+        notice.beginSheetModal(for: window) { response in
+            if response == .alertSecondButtonReturn { SMAppService.openSystemSettingsLoginItems() }
+        }
     }
 
     private func checkOrStartService() {

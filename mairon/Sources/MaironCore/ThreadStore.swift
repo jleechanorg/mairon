@@ -644,4 +644,10 @@ public struct SavedHistoryReceipt: Decodable, Sendable {
     public let id: UUID
     public let revision: String
     public let state: String
+    public let deliveryFailure: ChatDeliveryFailure?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, revision, state
+        case deliveryFailure = "delivery_failure"
+    }
 }

@@ -1,3 +1,5 @@
+#[cfg(any(test, target_os = "macos"))]
+mod chat_relay;
 mod gateway;
 mod placement;
 mod proposal;
@@ -15,8 +17,28 @@ fn cli() -> Result<i32, String> {
             .map(String::as_str)
             .ok_or_else(|| "missing argument".to_owned())
     };
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-automation-readiness" {
+        return chat_relay::verify_automation();
+    }
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-login-readiness" {
+        return chat_relay::verify_login_profile();
+    }
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-service" {
+        return chat_relay::serve_login();
+    }
+    #[cfg(target_os = "macos")]
+    if args.len() == 1 && arg(0)? == "chat-relay-service-plan" {
+        return Ok(chat_relay::print_login_service_plan());
+    }
     let state = Path::new(arg(1)?);
     match arg(0)? {
+        #[cfg(target_os = "macos")]
+        "chat-relay-readiness" if args.len() == 2 => chat_relay::verify_current_profile(state),
+        #[cfg(target_os = "macos")]
+        "chat-relay-replay" if args.len() == 2 => chat_relay::serve_isolated_replay(state),
         "setup" if args.len() == 3 => {
             registry::setup(state, Path::new(arg(2)?))?;
             Ok(0)

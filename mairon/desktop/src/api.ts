@@ -93,16 +93,20 @@ async function post(
     !!req.lane &&
     info.id === req.id &&
     info.lane === req.lane;
+  const instinctOffline = path === "/v1/chat" && response.status === 503 && notSent &&
+    req.lane === "instinct" && info.error === "destination is offline";
   const message =
-    response.status === 409 && notSent
-      ? typeof info.error === "string" ? info.error : "Not sent"
-      : response.status === 409
-        ? "The revision changed. Refresh to review the latest commit."
-        : response.status === 422
-          ? "Attachments unavailable for this destination."
-          : notSent
-            ? "Offline · not sent"
-            : "Could not confirm the response (" + response.status + ").";
+    instinctOffline
+      ? "destination is offline"
+      : response.status === 409 && notSent
+        ? typeof info.error === "string" ? info.error : "Not sent"
+        : response.status === 409
+          ? "The revision changed. Refresh to review the latest commit."
+          : response.status === 422
+            ? "Attachments unavailable for this destination."
+            : notSent
+              ? "Offline · not sent"
+              : "Could not confirm the response (" + response.status + ").";
   throw Object.assign(new Error(message), {
     status: response.status,
     notSent,

@@ -1941,7 +1941,13 @@ def create_handler(
                                     "message ID already belongs to different text"
                                 )
                             return self.respond(200, send_receipt(item, lane, app_send))
-                        chat = imsg.chat_id()
+                        try:
+                            chat = imsg.chat_id()
+                        except BridgeError:
+                            # Native destination lookup failed before reserving or dispatching this turn.
+                            return self.respond(503, {"error": "destination is offline",
+                                                      "not_sent": True, "id": identifier,
+                                                      "state": "pending", "lane": lane_id})
                         # Persist before sending. A crash or delivery error remains uncertain,
                         # and repeated requests never send the same message twice.
                         item = {

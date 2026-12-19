@@ -18,6 +18,24 @@ async function failure(call: Promise<unknown>) {
   assert.fail("expected the request to fail");
 }
 
+test("a bound Instinct offline refusal keeps the exact rubric wording without reflecting raw errors", async () => {
+  const sent = { op: "send", id: ID, lane: "instinct", text: "fixture" };
+  const receipt = { error: "destination is offline", not_sent: true, id: ID, lane: "instinct" };
+  reply(503, receipt);
+  const exact = await failure(chat(sent));
+  assert.equal(exact.status, 503);
+  assert.equal(exact.notSent, true);
+  assert.equal(exact.message, "destination is offline");
+  reply(503, { ...receipt, error: "synthetic private diagnostic" });
+  assert.equal((await failure(chat(sent))).message, "Offline · not sent");
+  reply(503, { ...receipt, id: "deadbeef-1234-4234-8234-123456789abc" });
+  const unbound = await failure(chat(sent));
+  assert.equal(unbound.notSent, false);
+  assert.equal(unbound.message, "Could not confirm the response (503).");
+  reply(503, { ...receipt, lane: "dot" });
+  assert.equal((await failure(chat({ ...sent, lane: "dot" }))).message, "Offline · not sent");
+});
+
 test("a destination change refused before dispatch is not sent and says why", async () => {
   reply(409, { error: "Destination changed. Select it again.", not_sent: true, id: ID, lane: "dot" });
   const error = await failure(chat({ op: "send", id: ID, lane: "dot", text: "hi" }));

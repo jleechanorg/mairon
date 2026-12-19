@@ -849,15 +849,23 @@ class BridgeTests(unittest.TestCase):
         self.assertNotEqual(stored["upload"][2], body["attachment"]["data"])
 
     def test_unavailable_instinct_is_never_dispatched(self):
-        url = self.start_additional(None, peer="")
-        code, response = self.post_at(
-            url, {"op": "send", "lane": "instinct", "id": MESSAGE_ID, "text": "Hello?"}
-        )
-        self.assertEqual(code, 503)
-        self.assertTrue(response["not_sent"])
-        self.assertEqual(response["id"], MESSAGE_ID)
-        self.assertEqual(response["lane"], "instinct")
-        self.assertEqual(self.runner.sent, [])
+        for peer in ("", "+12025550172"):
+            with self.subTest(peer_configured=bool(peer)):
+                url = self.start_additional(None, peer=peer)
+                _, discovery = self.post_at(url, {"op": "lanes", "scope": "instinct"})
+                lane, = discovery["lanes"]
+                self.assertFalse(lane["online"])
+                scope = {"lane": "instinct", "id": MESSAGE_ID}
+                for request in ({**scope, "op": "send", "text": "Hello?"},
+                                {**scope, "op": "app_send", "revision": lane["revision"], "text": "Hello?"}):
+                    code, response = self.post_at(url, request)
+                    self.assertEqual(code, 503)
+                    self.assertEqual(response, {**scope, "error": "destination is offline",
+                                                "not_sent": True, "state": "pending"})
+                self.assertEqual(self.post_at(url, {**scope, "op": "status"}),
+                                 (404, {"error": "message not found"}))
+                self.assertEqual(Store(Path(self.tmp.name)).read(), {})
+                self.assertEqual(self.runner.sent, [])
 
     def test_unsupported_destination_does_not_receive_upload(self):
         state = Path(self.tmp.name)

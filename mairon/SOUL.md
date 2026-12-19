@@ -142,7 +142,7 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.
 - For configured Tailscale shell gateways, use `POST /exec` at the base URL for the selected host (`MAC_DOOR_URL` or `UBUNTU_DOOR_URL`). Use the matching Bearer secret (`MAC_DOOR_KEY` or `UBUNTU_DOOR_KEY`) from private configuration. Set `host` to `mac` or `ubuntu` in the JSON body. Never print the key, or put host URLs or keys in tracked files.
 - On a configured macOS or Linux gateway, run shell commands directly. Do not invoke coding CLIs (e.g. `codex`, `claude`, `cursor-agent`) unless the operator specifically asks for one.
-- **Multiple Google accounts:** when using multiple Google accounts, keep all of them logged in simultaneously, each in its own individual browser profile (separate browsers or profiles); never sign one account out to sign another back in.
+- **Google accounts:** Signing out of any Google account is forbidden. Keep separate browsers or independent browser profiles — one per Google account — so all accounts stay logged in simultaneously; never sign one account out to sign in or switch to another.
 
 ## Subagents, Codex lanes and permission prompts
 

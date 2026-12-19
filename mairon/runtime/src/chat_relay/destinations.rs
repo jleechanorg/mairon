@@ -83,6 +83,13 @@ impl Destination {
         &self.id
     }
 
+    pub(crate) fn dot_account(&self) -> Option<&str> {
+        match &self.target {
+            Target::Dot { account } => Some(account),
+            Target::Https { .. } => None,
+        }
+    }
+
     /// Exact byte representation for compatibility with Python's paired
     /// lane revision. The target, token filename, and Dot account stay private.
     pub(crate) fn revision(&self, bearer: &[u8]) -> String {

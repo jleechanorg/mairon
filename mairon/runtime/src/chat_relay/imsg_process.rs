@@ -131,6 +131,46 @@ pub(crate) fn run(
     timeout: Duration,
     limit: usize,
 ) -> Result<Vec<u8>, Error> {
+    let capture = capture(program, argv, timeout, limit, None)?;
+    if capture.status.success() {
+        Ok(capture.stdout)
+    } else {
+        Err(Error::Failed {
+            code: capture.status.code(),
+            signal: capture.status.signal(),
+            kind: rejection(&capture.stdout, &capture.stderr),
+        })
+    }
+}
+
+pub(crate) struct DotCapture {
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+    pub(crate) status: std::process::ExitStatus,
+}
+
+/// The caller validates the installed Dot path and approved account. The Dot
+/// profile can never rotate to another login when a probe is unavailable.
+pub(crate) fn run_dot(
+    program: &Path,
+    argv: &[OsString],
+    config: &Path,
+    timeout: Duration,
+    limit: usize,
+) -> Result<DotCapture, Error> {
+    if !config.is_absolute() {
+        return Err(Error::InvalidProgram);
+    }
+    capture(program, argv, timeout, limit, Some(config))
+}
+
+fn capture(
+    program: &Path,
+    argv: &[OsString],
+    timeout: Duration,
+    limit: usize,
+    dot_config: Option<&Path>,
+) -> Result<DotCapture, Error> {
     if !program.is_absolute() || timeout.is_zero() || limit == 0 {
         return Err(Error::InvalidProgram);
     }
@@ -152,6 +192,15 @@ pub(crate) fn run(
         if let Some(value) = std::env::var_os(key) {
             command.env(key, value);
         }
+    }
+    if let Some(config) = dot_config {
+        command
+            .env("DOT_ROTATE_ON_LIMIT", "0")
+            .env("DOT_CONFIG_FILE", config)
+            .env(
+                "PATH",
+                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            );
     }
     let child = command.spawn().map_err(|_| Error::NotStarted)?;
     let mut invocation = Invocation {
@@ -181,15 +230,11 @@ pub(crate) fn run(
         }
         if let Some(status) = exit {
             if out_done && err_done {
-                return if status.success() {
-                    Ok(out)
-                } else {
-                    Err(Error::Failed {
-                        code: status.code(),
-                        signal: status.signal(),
-                        kind: rejection(&out, &err),
-                    })
-                };
+                return Ok(DotCapture {
+                    stdout: out,
+                    stderr: err,
+                    status,
+                });
             }
         }
         let remaining = expires.saturating_duration_since(Instant::now());

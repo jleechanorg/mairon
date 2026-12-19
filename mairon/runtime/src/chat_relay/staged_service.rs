@@ -365,7 +365,7 @@ async fn respond(
     if let Context::Login(login) = &context {
         if matches!(
             request.operation,
-            wire::Operation::Ping | wire::Operation::Status
+            wire::Operation::Ping | wire::Operation::Status | wire::Operation::Send
         ) && request
             .payload
             .get("lane")
@@ -374,7 +374,8 @@ async fn respond(
             let login = Arc::clone(login);
             let response = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                routes.respond_login_external_read(request, &login)
+                let _body_permit = body_permit;
+                routes.respond_login_external(request, &login)
             })
             .await;
             let (code, body) = response.unwrap_or((503, json!({"error":"relay unavailable"})));

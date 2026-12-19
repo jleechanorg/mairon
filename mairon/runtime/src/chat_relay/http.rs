@@ -152,7 +152,7 @@ impl Routes {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn respond_login_external_read(
+    pub(crate) fn respond_login_external(
         &self,
         action: wire::Request,
         login: &super::login::LoginProfile,
@@ -195,6 +195,21 @@ impl Routes {
             {
                 super::external_read::ping(lane, profile, pairing, &revision, &login.home)
             }
+            Operation::Send if lane.dot_account().is_none() => {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(f64::NAN, |elapsed| elapsed.as_secs_f64());
+                super::external_send::https_text(
+                    lane,
+                    profile,
+                    &self.ledger,
+                    pairing,
+                    &revision,
+                    &body,
+                    now,
+                )
+            }
+            Operation::Send => return reject(501, "Dot send not ready"),
             Operation::Status => super::external_read::poll(
                 lane,
                 profile,

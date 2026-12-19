@@ -29,7 +29,7 @@ The gated login route accepts the incumbent legacy `send` single-item forms (`at
 
 ## External status development checkpoint
 
-The gated login handler can probe one configured Dot or HTTPS route and can read a held exact-revision, text-only external turn. The registry and pairing must still match when a result comes back. No match preserves the held state, and a settled receipt never invokes the adapter again. Synthetic tests cover these decisions without accessing a configured account. This checkpoint does not implement external send, external attachment forwarding or background discovery. It does not turn any unverified lane green in the desktop list.
+The gated login handler can probe one configured Dot or HTTPS route and can read a held exact-revision, text-only external turn. The registry and pairing must still match when a result comes back. No match preserves the held state, and a settled receipt never invokes the adapter again. Synthetic tests cover these decisions without accessing a configured account. The gated HTTPS plain-send path checks the configured route and credential again, reserves the exact draft before the sole adapter call, and keeps an unverified result uncertain without replaying it after restart. Dot send, external attachment forwarding and background discovery are still open. It does not turn any unverified lane green in the desktop list.
 
 ## Candidate identity and read-only staging
 

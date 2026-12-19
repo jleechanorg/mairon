@@ -756,3 +756,59 @@ fn cached_turn_status_never_promotes_uncertainty_or_leaks_provider_identity() {
         Err(Error(400, "invalid request"))
     );
 }
+
+#[test]
+fn process_adapter_preserves_literal_argv_and_bounds_a_stalled_or_flooding_child() {
+    use super::imsg_process::{self, Error};
+    use std::{
+        ffi::OsString,
+        path::Path,
+        time::{Duration, Instant},
+    };
+    let sh = Path::new("/bin/sh");
+    let string = "literal $dollar $(is-not-run) and spaces\nsecond line";
+    let timeout = Duration::from_secs(2);
+    let args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+    assert_eq!(
+        imsg_process::run(
+            sh,
+            &args(&[
+                "-c",
+                "printf '%s' \"$1\"; printf 'omitted' >&2",
+                "fixture",
+                string
+            ]),
+            timeout,
+            80
+        ),
+        Ok(string.as_bytes().to_vec())
+    );
+    assert_eq!(
+        imsg_process::run(
+            sh,
+            &args(&["-c", "printf 'omitted exact failure' >&2; exit 7"]),
+            timeout,
+            80
+        ),
+        Err(Error::Failed)
+    );
+    assert_eq!(
+        imsg_process::run(sh, &args(&["-c", "printf 'too large'"]), timeout, 3),
+        Err(Error::OutputLimit)
+    );
+    let start = Instant::now();
+    assert_eq!(
+        imsg_process::run(
+            sh,
+            &args(&["-c", "exec /bin/sleep 10"]),
+            Duration::from_millis(60),
+            80
+        ),
+        Err(Error::Deadline)
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(
+        imsg_process::run(Path::new("imsg"), &[], timeout, 80),
+        Err(Error::InvalidProgram)
+    );
+}

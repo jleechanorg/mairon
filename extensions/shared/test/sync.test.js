@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { syncAll, syncNudge } = require(path.join(__dirname, '..', 'sync.js'));
+const { syncAll, syncNudge, syncApprovalRuntime } = require(path.join(__dirname, '..', 'sync.js'));
 
 const EXTENSIONS_DIR = path.resolve(__dirname, '..', '..');
 
@@ -91,5 +91,15 @@ test('syncNudge copies nudge-mode.js to all four extensions byte-identically', (
   for (const { extension, outPath, source } of results) {
     assert.equal(source, core, extension + ' source is the shared nudge module');
     assert.equal(fs.readFileSync(outPath, 'utf8'), source, extension + '/nudge.js is stale; run node extensions/shared/sync.js');
+  }
+});
+
+test('syncApprovalRuntime copies approval-runtime.js to all four extensions byte-identically', () => {
+  const core = fs.readFileSync(path.join(__dirname, '..', 'approval-runtime.js'), 'utf8');
+  const results = syncApprovalRuntime({ write: false });
+  assert.deepEqual(results.map((r) => r.extension), ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve']);
+  for (const { extension, outPath, source } of results) {
+    assert.equal(source, core, extension + ' source is the shared approval runtime');
+    assert.equal(fs.readFileSync(outPath, 'utf8'), source, extension + '/approval-runtime.js is stale; run node extensions/shared/sync.js');
   }
 });

@@ -57,6 +57,8 @@ The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Ev
 - `content.js`: thin wiring that mounts the shared content-script runtime.
 - `popup.html`, `popup.js`: settings popup (thin wiring to the shared popup code).
 - `nudge.js`: generated copy of `extensions/shared/nudge-mode.js` (shared optional nudge mode).
+- `payment-hold.js`: generated copy of `extensions/shared/payment-hold.js` (payment hold).
+- `approval-runtime.js`: generated copy of `extensions/shared/approval-runtime.js` (shared DOM helpers, badge controller, mutation scheduler, generation guard).
 - `icons/`: `icon16.png`, `icon48.png`, `icon128.png` — the ChatGPT knot brand mark, so the extension is recognizable in the toolbar.
 - `package.sh`: builds a local zip.
 - `test/dot-auto-approve.test.mjs`: `node --test` unit and headless-Chrome fixture tests.

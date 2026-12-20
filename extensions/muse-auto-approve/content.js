@@ -43,13 +43,14 @@
     return M.cleanText(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
   }
 
+  const RT = (typeof ApprovalRuntime !== 'undefined' && ApprovalRuntime) || null;
   // Parent that also crosses open shadow-root boundaries.
-  function parentOf(node) {
+  const parentOf = RT ? RT.parentOf : (node) => {
     if (!node) return null;
     if (node.parentElement) return node.parentElement;
     const root = node.getRootNode && node.getRootNode();
     return root && root.host ? root.host : null;
-  }
+  };
 
   function closestAcrossShadow(node, selector) {
     for (let n = node; n; n = parentOf(n)) if (n.matches && n.matches(selector)) return n;
@@ -57,14 +58,14 @@
   }
 
   // All open roots: document plus nested open shadow roots (hardening for web-component UIs).
-  function allRoots(root = document) {
+  const allRoots = RT ? RT.allRoots : (root = document) => {
     const roots = [root];
     for (const el of root.querySelectorAll('*')) {
       if (el.shadowRoot) roots.push(...allRoots(el.shadowRoot));
     }
     return roots;
-  }
-  const qsa = (sel) => allRoots().flatMap(r => [...r.querySelectorAll(sel)]);
+  };
+  const qsa = RT ? RT.qsa : ((sel) => allRoots().flatMap(r => [...r.querySelectorAll(sel)]));
 
   const api = { VERSION, labelOf, parentOf, closestAcrossShadow, allRoots, qsa,
     selectors: { BUTTON_SELECTOR, PRIMARY_SELECTOR, SUB_APPROVAL_SELECTOR, MENU_SELECTOR, PREVIEW_SELECTOR, BACKGROUND_SURFACE_SELECTOR, CARD_SELECTOR, AVATAR_SELECTOR } };
@@ -72,9 +73,13 @@
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
   // One live instance per page, even if the extension is reloaded or injected twice.
-  const GEN = (Number(window.__museAutoApproveGen) || 0) + 1;
-  window.__museAutoApproveGen = GEN;
-  if (typeof window.__museAutoApproveCleanup === 'function') { try { window.__museAutoApproveCleanup(); } catch (_) {} }
+  const generation = RT ? RT.createGeneration({ genKey: '__museAutoApproveGen', cleanupKey: '__museAutoApproveCleanup', versionKey: '__museAutoApproveVersion', version: VERSION })
+    : { gen: (Number(window.__museAutoApproveGen) || 0) + 1, superseded: () => (Number(window.__museAutoApproveGen) || 0) !== (Number(window.__museAutoApproveGen) || 0), setCleanup: (fn) => { window.__museAutoApproveCleanup = fn; } };
+  if (!RT) {
+    const GEN0 = (Number(window.__museAutoApproveGen) || 0) + 1;
+    window.__museAutoApproveGen = GEN0;
+    if (typeof window.__museAutoApproveCleanup === 'function') { try { window.__museAutoApproveCleanup(); } catch (_) {} }
+  }
 
   let settings = { ...M.SETTINGS_DEFAULTS };
   let allowOnce = [];
@@ -91,9 +96,8 @@
   let lastReviewAt = 0;
   let lastClickedBanner = '';
   let blockedBanner = { text: '', at: 0 };
-  let observedRoots = new WeakSet();
 
-  const alive = () => (Number(window.__museAutoApproveGen) || GEN) === GEN && !!chrome.runtime?.id;
+  const alive = () => (RT ? !generation.superseded() && !!chrome.runtime?.id : (Number(window.__museAutoApproveGen) || generation.gen) === generation.gen && !!chrome.runtime?.id);
   const hasChrome = typeof chrome !== 'undefined' && chrome.storage;
 
   function isClickable(el) {
@@ -381,8 +385,20 @@
   }
 
   // ---------- badge (no flashing: DOM is only touched when something changed) ----------
-  let badge = null, clickBound = false;
-  function onBadgeClick() {
+  const badgeApi = RT ? RT.createBadge({
+    id: MARKER + '-badge', marker: MARKER, title: 'Muse Auto-Approve v' + VERSION + ': click to toggle',
+    prefix: 'Muse auto-approve: ', version: VERSION, color: 'rgb(99, 61, 214)',
+    onToggle: () => {
+      if (!alive()) return;
+      settings.enabled = !settings.enabled;
+      if (hasChrome) chrome.storage.sync.set({ enabled: settings.enabled });
+      lastAction = settings.enabled ? 'enabled' : 'disabled';
+      scheduleScan();
+    },
+  }) : null;
+  let badgeFallback = null;
+  let clickBound = false;
+  function onBadgeClickFallback() {
     if (!alive()) return;
     settings.enabled = !settings.enabled;
     if (hasChrome) chrome.storage.sync.set({ enabled: settings.enabled });
@@ -390,52 +406,73 @@
     scheduleScan();
   }
   function renderBadge(pending) {
+    if (badgeApi) {
+      badgeApi.render({ enabled: settings.enabled, count: approvedCount, held: holds.size, heldDetail: [...holds.values()].join(' | '), pending, lastAction, version: VERSION, mode: settings.mode });
+      return;
+    }
     if (!document.documentElement) return;
-    if (!badge || !badge.isConnected) {
-      badge = document.getElementById(MARKER + '-badge');
-      if (!badge) {
-        badge = document.createElement('div');
-        badge.id = MARKER + '-badge';
-        badge.style.cssText = 'position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85;color:#fff';
-        badge.title = 'Muse Auto-Approve v' + VERSION + ': click to toggle';
-        document.documentElement.appendChild(badge);
+    if (!badgeFallback || !badgeFallback.isConnected) {
+      badgeFallback = document.getElementById(MARKER + '-badge');
+      if (!badgeFallback) {
+        badgeFallback = document.createElement('div');
+        badgeFallback.id = MARKER + '-badge';
+        badgeFallback.style.cssText = 'position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85;color:#fff';
+        badgeFallback.title = 'Muse Auto-Approve v' + VERSION + ': click to toggle';
+        document.documentElement.appendChild(badgeFallback);
       }
       clickBound = false;
     }
-    if (!clickBound) { badge.addEventListener('click', onBadgeClick); clickBound = true; }
+    if (!clickBound) { badgeFallback.addEventListener('click', onBadgeClickFallback); clickBound = true; }
     const held = holds.size;
-    const text = 'Muse auto-approve: ' + (settings.enabled ? 'ON' : 'OFF') + ' \u00b7 ' + approvedCount + (held ? ' \u00b7 held ' + held : '');
-    if (badge.textContent !== text) badge.textContent = text;
+    const text = 'Muse auto-approve: ' + (settings.enabled ? 'ON' : 'OFF') + ' · ' + approvedCount + (held ? ' · held ' + held : '');
+    if (badgeFallback.textContent !== text) badgeFallback.textContent = text;
     const bg = settings.enabled ? 'rgb(99, 61, 214)' : 'rgb(95, 99, 104)';
-    if (badge.style.backgroundColor !== bg) badge.style.background = bg;
-    if (badge.dataset.pending !== String(pending)) badge.dataset.pending = String(pending);
-    if (badge.dataset.held !== [...holds.values()].join(' | ')) badge.dataset.held = [...holds.values()].join(' | ');
-    if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
-    if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
-    if (badge.dataset.mode !== settings.mode) badge.dataset.mode = settings.mode;
+    if (badgeFallback.style.backgroundColor !== bg) badgeFallback.style.background = bg;
+    if (badgeFallback.dataset.pending !== String(pending)) badgeFallback.dataset.pending = String(pending);
+    if (badgeFallback.dataset.held !== [...holds.values()].join(' | ')) badgeFallback.dataset.held = [...holds.values()].join(' | ');
+    if (badgeFallback.dataset.last !== lastAction) badgeFallback.dataset.last = lastAction;
+    if (badgeFallback.dataset.version !== VERSION) badgeFallback.dataset.version = VERSION;
+    if (badgeFallback.dataset.mode !== settings.mode) badgeFallback.dataset.mode = settings.mode;
   }
 
   // ---------- scheduling ----------
   let pendingScan = null, observer = null, intervalId = null;
+  const scheduler = RT ? RT.createScheduler({
+    scheduleMs: 250, intervalMs: 1500, onScan: () => scan(),
+    shadowRoots: true,
+    attributeFilter: ['aria-expanded', 'aria-disabled', 'disabled', 'data-maa-state', 'data-hatch-approval-surface'],
+    badgeId: MARKER + '-badge', nudgeId: MARKER + '-nudge',
+    isBadgeElement: () => false,
+    isIgnoredNode: (n) => {
+      const el = n && (n.nodeType === 1 ? n : n.parentElement);
+      if (el && (badgeApi && badgeApi.element() && (el === badgeApi.element() || badgeApi.element().contains(el)))) return true;
+      if (el && badgeFallback && (el === badgeFallback || badgeFallback.contains(el))) return true;
+      const t = document.getElementById(MARKER + '-nudge');
+      return !!(el && t && (el === t || t.contains(el)));
+    },
+  }) : null;
+  const observedRoots = scheduler ? null : new WeakSet();
   function scheduleScan() {
+    if (scheduler) { scheduler.schedule(); return; }
     if (pendingScan) return;
     pendingScan = setTimeout(() => { pendingScan = null; scan(); }, 250);
   }
-  function isBadgeNode(n) {
+  function isBadgeNodeFallback(n) {
     const el = n && (n.nodeType === 1 ? n : n.parentElement);
-    if (el && badge && (el === badge || badge.contains(el))) return true;
+    if (el && badgeFallback && (el === badgeFallback || badgeFallback.contains(el))) return true;
     const t = document.getElementById(MARKER + '-nudge');
     return !!(el && t && (el === t || t.contains(el)));
   }
-  function onMutations(records) {
+  function onMutationsFallback(records) {
     for (const rec of records) {
-      if (isBadgeNode(rec.target)) continue;
-      if (rec.type === 'attributes' && rec.target === badge) continue;
+      if (isBadgeNodeFallback(rec.target)) continue;
+      if (rec.type === 'attributes' && rec.target === badgeFallback) continue;
       scheduleScan();
       return;
     }
   }
   function observeShadowRoots() {
+    if (scheduler) { scheduler.observeRoots(); return; }
     for (const r of allRoots()) {
       if (observedRoots.has(r) || r === document) continue;
       observedRoots.add(r);
@@ -443,22 +480,31 @@
     }
   }
   function cleanup() {
-    try { observer && observer.disconnect(); } catch (_) {}
-    if (intervalId) clearInterval(intervalId);
-    if (pendingScan) clearTimeout(pendingScan);
-    intervalId = null; pendingScan = null;
+    if (scheduler) scheduler.stop();
+    else {
+      try { observer && observer.disconnect(); } catch (_) {}
+      if (intervalId) clearInterval(intervalId);
+      if (pendingScan) clearTimeout(pendingScan);
+      intervalId = null; pendingScan = null;
+    }
+    if (badgeApi) badgeApi.destroy();
+    else { const b = document.getElementById(MARKER + '-badge'); if (b) { try { b.removeEventListener('click', onBadgeClickFallback); } catch (_) {} } clickBound = false; }
     if (nudge) { try { nudge.stop(); } catch (_) {} }
   }
-  window.__museAutoApproveCleanup = cleanup;
+  if (RT) generation.setCleanup(cleanup);
+  else window.__museAutoApproveCleanup = cleanup;
 
   function applySync(s) {
     settings = M.sanitizeSettings({ ...M.SETTINGS_DEFAULTS, ...s });
   }
 
   function start() {
-    observer = new MutationObserver(onMutations);
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-disabled', 'disabled', 'data-maa-state', 'data-hatch-approval-surface'] });
-    intervalId = setInterval(scan, 1500);
+    if (scheduler) scheduler.start();
+    else {
+      observer = new MutationObserver(onMutationsFallback);
+      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-disabled', 'disabled', 'data-maa-state', 'data-hatch-approval-surface'] });
+      intervalId = setInterval(scan, 1500);
+    }
     if (!hasChrome) { scan(); return; }
     Promise.all([
       chrome.storage.sync.get(null),

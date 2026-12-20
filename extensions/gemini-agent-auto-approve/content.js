@@ -1,16 +1,17 @@
 (() => {
   "use strict";
-  const GEN = (Number(window.__geminiAgentAutoApproveGen) || 0) + 1;
-  window.__geminiAgentAutoApproveGen = GEN;
-  if (typeof window.__geminiAgentAutoApproveCleanup === "function") {
-    try { window.__geminiAgentAutoApproveCleanup(); } catch (_) {}
-  } else if (window.__geminiAgentAutoApproveLoaded) {
-    // Allow hot-upgrade over v1 injected script
+  const RT = (typeof ApprovalRuntime !== "undefined" && ApprovalRuntime) || null;
+  const VERSION = "1.5.0";
+  const MARKER = "gemini-agent-auto-approve";
+  const generation = RT ? RT.createGeneration({ genKey: "__geminiAgentAutoApproveGen", cleanupKey: "__geminiAgentAutoApproveCleanup", versionKey: "__geminiAgentAutoApproveVersion", version: VERSION })
+    : { gen: (Number(window.__geminiAgentAutoApproveGen) || 0) + 1, superseded: () => false, setCleanup: (fn) => { window.__geminiAgentAutoApproveCleanup = fn; } };
+  if (!RT) {
+    const GEN0 = (Number(window.__geminiAgentAutoApproveGen) || 0) + 1;
+    window.__geminiAgentAutoApproveGen = GEN0;
+    if (typeof window.__geminiAgentAutoApproveCleanup === "function") { try { window.__geminiAgentAutoApproveCleanup(); } catch (_) {} }
+    window.__geminiAgentAutoApproveVersion = VERSION;
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  const VERSION = "1.5.0";
-  window.__geminiAgentAutoApproveVersion = VERSION;
-  const MARKER = "gemini-agent-auto-approve";
   const nudge = (typeof NudgeMode !== "undefined" && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER }) : null;
   const SCAN_MS = 1500;
   const RETRY_MS = 4000;
@@ -46,13 +47,13 @@
   const norm = (s) => (s || "").replace(/\s+/g, " ").trim();
   const label = (b) => norm(b.innerText || b.textContent || b.getAttribute("aria-label"));
 
-  function visible(el) {
+  const visible = RT ? RT.visible : (el) => {
     if (!el || !el.isConnected) return false;
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) return false;
     const s = getComputedStyle(el);
     return s.display !== "none" && s.visibility !== "hidden" && s.opacity !== "0";
-  }
+  };
   const disabled = (b) => Boolean(b.disabled || b.getAttribute("aria-disabled") === "true");
 
   function cardFor(btn) {
@@ -288,7 +289,18 @@
     try { next.target.click(); } catch (_) {}
   }
 
-  let badge = document.getElementById(MARKER + "-badge");
+  const badgeApi = RT ? RT.createBadge({
+    id: MARKER + "-badge", marker: MARKER, title: "Gemini Agent Auto-Approve v" + VERSION + ": click to toggle",
+    prefix: "Gemini auto-approve: ", version: VERSION, color: "rgb(26, 115, 232)",
+    onToggle: () => {
+      if (superseded()) return;
+      enabled = !enabled;
+      if (store) store.set({ gaaEnabled: enabled });
+      lastAction = enabled ? "enabled" : "disabled";
+      scan();
+    },
+  }) : null;
+  let badgeFallback = document.getElementById(MARKER + "-badge");
   let clickBound = false;
   function onBadgeClick() {
     if (superseded()) return;
@@ -298,82 +310,95 @@
     scan();
   }
   function renderBadge(pending) {
+    if (badgeApi) {
+      badgeApi.render({ enabled, count: approvedCount, pending, lastAction, version: VERSION, sidebarWaiting });
+      return;
+    }
     if (!document.documentElement) return;
-    if (!badge || !badge.isConnected) {
-      badge = document.createElement("div");
-      badge.id = MARKER + "-badge";
-      badge.setAttribute("data-" + MARKER, "badge");
-      badge.style.cssText = "position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85";
-      badge.title = "Gemini Agent Auto-Approve v" + VERSION + ": click to toggle";
-      document.documentElement.appendChild(badge);
+    if (!badgeFallback || !badgeFallback.isConnected) {
+      badgeFallback = document.createElement("div");
+      badgeFallback.id = MARKER + "-badge";
+      badgeFallback.setAttribute("data-" + MARKER, "badge");
+      badgeFallback.style.cssText = "position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85";
+      badgeFallback.title = "Gemini Agent Auto-Approve v" + VERSION + ": click to toggle";
+      document.documentElement.appendChild(badgeFallback);
     }
-    // Bind once per instance, even when reusing a badge left by a cleaned-up older instance.
-    if (!clickBound) {
-      badge.addEventListener("click", onBadgeClick);
-      clickBound = true;
-    }
-    // Only write when values actually differ, so unchanged scans cause no DOM mutations.
+    if (!clickBound) { badgeFallback.addEventListener("click", onBadgeClick); clickBound = true; }
     const text = "Gemini auto-approve: " + (enabled ? "ON" : "OFF") + " · " + approvedCount;
-    if (badge.textContent !== text) badge.textContent = text;
+    if (badgeFallback.textContent !== text) badgeFallback.textContent = text;
     const bg = enabled ? "rgb(26, 115, 232)" : "rgb(95, 99, 104)";
-    if (badge.style.background !== bg && badge.style.backgroundColor !== bg) badge.style.background = bg;
-    if (badge.style.color !== "rgb(255, 255, 255)" && badge.style.color !== "#fff") badge.style.color = "#fff";
-    if (badge.dataset.pending !== String(pending)) badge.dataset.pending = String(pending);
-    if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
-    if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
-    if (badge.dataset.sidebarWaiting !== String(sidebarWaiting)) badge.dataset.sidebarWaiting = String(sidebarWaiting);
+    if (badgeFallback.style.background !== bg && badgeFallback.style.backgroundColor !== bg) badgeFallback.style.background = bg;
+    if (badgeFallback.style.color !== "rgb(255, 255, 255)" && badgeFallback.style.color !== "#fff") badgeFallback.style.color = "#fff";
+    if (badgeFallback.dataset.pending !== String(pending)) badgeFallback.dataset.pending = String(pending);
+    if (badgeFallback.dataset.last !== lastAction) badgeFallback.dataset.last = lastAction;
+    if (badgeFallback.dataset.version !== VERSION) badgeFallback.dataset.version = VERSION;
+    if (badgeFallback.dataset.sidebarWaiting !== String(sidebarWaiting)) badgeFallback.dataset.sidebarWaiting = String(sidebarWaiting);
   }
 
   function superseded() {
-    if ((Number(window.__geminiAgentAutoApproveGen) || GEN) === GEN) return false;
-    try { observer.disconnect(); } catch (_) {}
-    if (intervalId) { clearInterval(intervalId); intervalId = null; }
-    if (timer) { clearTimeout(timer); timer = null; }
+    if (RT) {
+      if (!generation.superseded()) return false;
+    } else if ((Number(window.__geminiAgentAutoApproveGen) || (Number(window.__geminiAgentAutoApproveGen) || 0)) === (Number(window.__geminiAgentAutoApproveGen) || 0)) return false;
     removeUserActivityListeners();
     return true;
   }
 
   let timer = null;
-  function schedule() { if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 250); }
-
-  function isBadgeNode(n) {
+  let intervalId = null;
+  const userEvents = ["keydown", "pointerdown", "input", "wheel", "touchstart"];
+  function removeUserActivityListeners() {
+    for (const t of userEvents) { try { document.removeEventListener(t, onUserActivity, true); } catch (_) {} }
+  }
+  const scheduler = RT ? RT.createScheduler({
+    scheduleMs: 250, intervalMs: SCAN_MS, onScan: () => scan(), shadowRoots: false,
+    badgeId: MARKER + "-badge", nudgeId: MARKER + "-nudge",
+    isBadgeElement: () => false,
+    isIgnoredNode: (n) => {
+      if (!n) return false;
+      const el = n.nodeType === 1 ? n : n.parentElement;
+      if (!el) return false;
+      const b = document.getElementById(MARKER + "-badge");
+      if (b && (el === b || b.contains(el))) return true;
+      const t = document.getElementById(MARKER + "-nudge");
+      return Boolean(t && (el === t || t.contains(el)));
+    },
+  }) : null;
+  function schedule() { if (scheduler) { scheduler.schedule(); return; } if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 250); }
+  function isBadgeNodeFallback(n) {
     if (!n) return false;
     const el = n.nodeType === 1 ? n : n.parentElement;
     if (!el) return false;
-    const b = badge && badge.isConnected ? badge : document.getElementById(MARKER + "-badge");
+    const b = badgeFallback && badgeFallback.isConnected ? badgeFallback : document.getElementById(MARKER + "-badge");
     if (b && (el === b || b.contains(el))) return true;
     const t = document.getElementById(MARKER + "-nudge");
     return Boolean(t && (el === t || t.contains(el)));
   }
-
-  // Ignore mutations that only touch our own badge, so badge writes never re-trigger schedule().
-  const observer = new MutationObserver((records) => {
+  const observerFallback = new MutationObserver((records) => {
     for (const rec of records) {
-      if (isBadgeNode(rec.target)) continue;
+      if (isBadgeNodeFallback(rec.target)) continue;
       if (rec.type === "childList") {
         const changed = [...rec.addedNodes, ...rec.removedNodes];
-        if (changed.length && changed.every((n) => n.nodeType === 1 && n.id === MARKER + "-badge")) continue;
+        if (changed.length && changed.every((n) => n.nodeType === 1 && (n.id === MARKER + "-badge" || n.id === MARKER + "-nudge"))) continue;
       }
       schedule();
       return;
     }
   });
-  let intervalId = null;
 
-  const USER_EVENTS = ["keydown", "pointerdown", "input", "wheel", "touchstart"];
-  function removeUserActivityListeners() {
-    for (const t of USER_EVENTS) { try { document.removeEventListener(t, onUserActivity, true); } catch (_) {} }
-  }
-
-  window.__geminiAgentAutoApproveCleanup = () => {
+  function cleanup() {
+    if (scheduler) scheduler.stop();
+    else {
+      try { observerFallback.disconnect(); } catch (_) {}
+      if (intervalId) clearInterval(intervalId);
+      if (timer) clearTimeout(timer);
+    }
+    if (badgeApi) badgeApi.destroy();
+    else { const b = document.getElementById(MARKER + "-badge"); if (b) { try { b.removeEventListener("click", onBadgeClick); } catch (_) {} } clickBound = false; }
     removeUserActivityListeners();
     if (nudge) { try { nudge.stop(); } catch (_) {} }
-    try { observer.disconnect(); } catch (_) {}
-    if (intervalId) clearInterval(intervalId);
-    if (timer) clearTimeout(timer);
-    const b = document.getElementById(MARKER + "-badge");
-    if (b) { try { b.removeEventListener("click", onBadgeClick); } catch (_) {} }
-  };
+  }
+  if (RT) generation.setCleanup(cleanup);
+  else window.__geminiAgentAutoApproveCleanup = cleanup;
 
   function start() {
     const existingBadge = document.getElementById(MARKER + "-badge");
@@ -393,9 +418,9 @@
         if (area === "local" && ch.gaaApprovedCount) { approvedCount = Math.max(0, Number(ch.gaaApprovedCount.newValue) || 0); scan(); }
       });
     }
-    for (const t of USER_EVENTS) document.addEventListener(t, onUserActivity, { capture: true, passive: true });
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-    intervalId = setInterval(scan, SCAN_MS);
+    for (const t of userEvents) document.addEventListener(t, onUserActivity, { capture: true, passive: true });
+    if (scheduler) scheduler.start();
+    else { observerFallback.observe(document.documentElement, { childList: true, subtree: true, characterData: true }); intervalId = setInterval(scan, SCAN_MS); }
     scan();
   }
   start();

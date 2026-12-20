@@ -15,7 +15,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/$NAME"
 # Ship only runtime files: manifest, content script, icons, README.
-cp "$HERE/manifest.json" "$HERE/payment-hold.js" "$HERE/content.js" "$HERE/nudge.js" "$HERE/popup.html" "$HERE/popup.js" "$STAGE/$NAME/"
+cp "$HERE/manifest.json" "$HERE/payment-hold.js" "$HERE/approval-runtime.js" "$HERE/content.js" "$HERE/nudge.js" "$HERE/popup.html" "$HERE/popup.js" "$STAGE/$NAME/"
 [ -f "$HERE/README.md" ] && cp "$HERE/README.md" "$STAGE/$NAME/"
 cp -R "$HERE/icons" "$STAGE/$NAME/icons"
 find "$STAGE" -name '.DS_Store' -o -name '*.swp' -o -name '.git*' | xargs rm -rf 2>/dev/null || true

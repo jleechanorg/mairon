@@ -28,6 +28,7 @@
       ],
       "js": [
         "payment-hold.js",
+        "approval-runtime.js",
         "nudge.js",
         "content.js"
       ],

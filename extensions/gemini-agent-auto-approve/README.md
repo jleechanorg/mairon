@@ -28,6 +28,8 @@ The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Ev
 - `content.js`: auto-approve logic, payment hold, and status badge.
 - `payment-hold.js`: generated copy of `extensions/shared/payment-hold.js` (shared payment-only hold rule).
 - `nudge.js`: generated copy of `extensions/shared/nudge-mode.js` (shared optional nudge mode).
+- `payment-hold.js`: generated copy of `extensions/shared/payment-hold.js` (payment hold).
+- `approval-runtime.js`: generated copy of `extensions/shared/approval-runtime.js` (shared DOM helpers, badge controller, mutation scheduler, generation guard).
 - `popup.html`, `popup.js`: toolbar popup (Enabled checkbox, approval count, reset counter).
 - `icons/`: `icon16.png`, `icon48.png`, `icon128.png` — the Gemini sparkle brand mark, so the extension is recognizable in the toolbar.
 - `package.sh`: builds a clean, deterministic zip (does not run tests).

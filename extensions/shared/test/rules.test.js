@@ -168,3 +168,14 @@ test('sanitizeSettings clamps cooldown, rejects bad modes/types and keeps defaul
     assert.equal(D.cardKey('  Allow   Gmail?  '), 'allow gmail?');
   }
 });
+
+test('ApprovalRuntime exposes DOM helpers, generation guard, badge controller and scheduler', () => {
+  const RT = require(path.join(SHARED_DIR, 'approval-runtime.js'));
+  assert.equal(typeof RT.createGeneration, 'function');
+  assert.equal(typeof RT.createBadge, 'function');
+  assert.equal(typeof RT.createScheduler, 'function');
+  assert.equal(typeof RT.visible, 'function');
+  assert.equal(typeof RT.parentOf, 'function');
+  assert.equal(typeof RT.allRoots, 'function');
+  assert.equal(typeof RT.qsa, 'function');
+});

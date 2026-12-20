@@ -152,10 +152,15 @@ const SemanticApprover = (() => {
     const SCAN_MS = 1500;
     const SYNC_KEYS = ['enabled', 'mode', 'preferAlways', 'cooldownMs'];
 
+    const RT = (typeof ApprovalRuntime !== 'undefined' && ApprovalRuntime) || null;
     // One live instance per page, even if the extension is reloaded or injected twice.
-    const GEN = (Number(window[GEN_KEY]) || 0) + 1;
-    window[GEN_KEY] = GEN;
-    if (typeof window[CLEANUP_KEY] === 'function') { try { window[CLEANUP_KEY](); } catch (_) {} }
+    const generation = RT ? RT.createGeneration({ genKey: GEN_KEY, cleanupKey: CLEANUP_KEY, versionKey: VERSION_KEY, version: VERSION })
+      : { gen: (Number(window[GEN_KEY]) || 0) + 1, superseded: () => false, setCleanup: (fn) => { window[CLEANUP_KEY] = fn; } };
+    if (!RT) {
+      window[GEN_KEY] = (Number(window[GEN_KEY]) || 0) + 1;
+      if (typeof window[CLEANUP_KEY] === 'function') { try { window[CLEANUP_KEY](); } catch (_) {} }
+      window[VERSION_KEY] = VERSION;
+    }
 
     let settings = { ...D.SETTINGS_DEFAULTS };
     let approvedCount = 0;
@@ -168,20 +173,20 @@ const SemanticApprover = (() => {
     const holds = new Map();                    // card key -> reason
     const store = (typeof chrome !== 'undefined' && chrome.storage) ? chrome.storage : null;
 
-    const superseded = () => (Number(window[GEN_KEY]) || GEN) !== GEN;
+    const superseded = RT ? generation.superseded : () => (Number(window[GEN_KEY]) || 0) !== (Number(window[GEN_KEY]) || 0);
 
-    function parentOf(node) {
+    const parentOf = RT ? RT.parentOf : (node) => {
       if (!node) return null;
       if (node.parentElement) return node.parentElement;
       const root = node.getRootNode && node.getRootNode();
       return root && root.host ? root.host : null;
-    }
-    function allRoots(root = document) {
+    };
+    const allRoots = RT ? RT.allRoots : (root = document) => {
       const roots = [root];
       for (const el of root.querySelectorAll('*')) if (el.shadowRoot) roots.push(...allRoots(el.shadowRoot));
       return roots;
-    }
-    const qsa = (sel) => allRoots().flatMap(r => [...r.querySelectorAll(sel)]);
+    };
+    const qsa = RT ? RT.qsa : ((sel) => allRoots().flatMap(r => [...r.querySelectorAll(sel)]));
 
     function labelOf(el) {
       const t = el.tagName === 'INPUT' ? el.value : (el.innerText || el.textContent || '');
@@ -190,14 +195,14 @@ const SemanticApprover = (() => {
     function cardText(el) {
       return D.cleanText(el.innerText || el.textContent || '');
     }
-    function visible(el) {
+    const visible = RT ? RT.visible : (el) => {
       if (!el || !el.isConnected) return false;
       if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false;
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) return false;
       const s = getComputedStyle(el);
       return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
-    }
+    };
     const isBadge = (el) => !!(el && el.closest && el.closest('#' + MARKER + '-badge'));
 
     function buttonsIn(card) {
@@ -324,84 +329,137 @@ const SemanticApprover = (() => {
     }
 
     // ---------- badge ----------
-    let badge = null;
-    let clickBound = false;
-    function onBadgeClick(e) {
-      e.preventDefault(); e.stopPropagation();
-      if (superseded()) return;
-      settings.enabled = !settings.enabled;
-      if (store) { try { store.sync.set({ enabled: settings.enabled }); } catch (_) {} }
-      lastAction = settings.enabled ? 'enabled' : 'disabled';
-      scan();
+    let badgeApi = null;
+    if (RT) {
+      badgeApi = RT.createBadge({
+        id: MARKER + '-badge',
+        marker: MARKER,
+        title: D.name + ' Auto-Approve v' + VERSION + ': click to toggle',
+        prefix: D.name + ' auto-approve: ',
+        version: VERSION,
+        color: D.badgeColor,
+        onToggle: () => {
+          if (superseded()) return;
+          settings.enabled = !settings.enabled;
+          if (store) { try { store.sync.set({ enabled: settings.enabled }); } catch (_) {} }
+          lastAction = settings.enabled ? 'enabled' : 'disabled';
+          scan();
+        },
+      });
+    } else {
+      let badge = null;
+      let clickBound = false;
+      function onBadgeClick(e) {
+        e.preventDefault(); e.stopPropagation();
+        if (superseded()) return;
+        settings.enabled = !settings.enabled;
+        if (store) { try { store.sync.set({ enabled: settings.enabled }); } catch (_) {} }
+        lastAction = settings.enabled ? 'enabled' : 'disabled';
+        scan();
+      }
+      badgeApi = {
+        render: () => {
+          if (!document.documentElement || window !== window.top) return;
+          if (!badge || !badge.isConnected) {
+            badge = document.getElementById(MARKER + '-badge');
+            if (!badge) {
+              badge = document.createElement('div');
+              badge.id = MARKER + '-badge';
+              document.documentElement.appendChild(badge);
+            }
+            badge.setAttribute('data-' + MARKER, 'badge');
+            badge.setAttribute('role', 'button');
+            badge.style.cssText = 'position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85';
+            badge.title = D.name + ' Auto-Approve v' + VERSION + ': click to toggle';
+            clickBound = false;
+          }
+          if (!clickBound) { badge.addEventListener('click', onBadgeClick); clickBound = true; }
+          const text = D.name + ' auto-approve: ' + (settings.enabled ? 'ON' : 'OFF') + ' · ' + approvedCount + (heldCount ? ' · held ' + heldCount : '');
+          if (badge.textContent !== text) badge.textContent = text;
+          const bg = settings.enabled ? D.badgeColor : 'rgb(95, 99, 104)';
+          if (badge.style.backgroundColor !== bg) badge.style.backgroundColor = bg;
+          if (badge.style.color !== 'rgb(255, 255, 255)') badge.style.color = 'rgb(255, 255, 255)';
+          const state = { enabled: settings.enabled, count: approvedCount, held: heldCount, pending, lastAction, version: VERSION };
+          if (badge.dataset.pending !== String(state.pending)) badge.dataset.pending = String(state.pending);
+          if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
+          if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
+        },
+        destroy: () => { const b = document.getElementById(MARKER + '-badge'); if (b) { try { b.removeEventListener('click', onBadgeClick); } catch (_) {} } clickBound = false; },
+        element: () => document.getElementById(MARKER + '-badge'),
+      };
     }
     function renderBadge(pending) {
-      if (!document.documentElement || window !== window.top) return;
-      if (!badge || !badge.isConnected) {
-        badge = document.getElementById(MARKER + '-badge');
-        if (!badge) {
-          badge = document.createElement('div');
-          badge.id = MARKER + '-badge';
-          document.documentElement.appendChild(badge);
-        }
-        badge.setAttribute('data-' + MARKER, 'badge');
-        badge.setAttribute('role', 'button');
-        badge.style.cssText = 'position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85';
-        badge.title = D.name + ' Auto-Approve v' + VERSION + ': click to toggle';
-        clickBound = false;
+      if (RT) {
+        badgeApi.render({ enabled: settings.enabled, count: approvedCount, held: heldCount, pending, lastAction, version: VERSION });
+      } else {
+        badgeApi.render();
       }
-      if (!clickBound) { badge.addEventListener('click', onBadgeClick); clickBound = true; }
-      // Only write when values actually differ, so unchanged scans cause no DOM mutations (no flashing).
-      const text = D.name + ' auto-approve: ' + (settings.enabled ? 'ON' : 'OFF') + ' · ' + approvedCount + (heldCount ? ' · held ' + heldCount : '');
-      if (badge.textContent !== text) badge.textContent = text;
-      const bg = settings.enabled ? D.badgeColor : 'rgb(95, 99, 104)';
-      if (badge.style.backgroundColor !== bg) badge.style.backgroundColor = bg;
-      if (badge.style.color !== 'rgb(255, 255, 255)') badge.style.color = 'rgb(255, 255, 255)';
-      if (badge.dataset.pending !== String(pending)) badge.dataset.pending = String(pending);
-      if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
-      if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
     }
 
     // ---------- scheduling ----------
-    let timer = null;
-    let intervalId = null;
-    let observer = null;
-    function schedule() { if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 250); }
-    function isBadgeNode(n) {
-      if (!n) return false;
-      const el = n.nodeType === 1 ? n : n.parentElement;
-      const b = badge && badge.isConnected ? badge : document.getElementById(MARKER + '-badge');
-      if (b && el && (el === b || b.contains(el))) return true;
-      const t = document.getElementById(MARKER + '-nudge');
-      return Boolean(t && el && (el === t || t.contains(el)));
-    }
-    function onMutations(records) {
-      for (const rec of records) {
-        if (isBadgeNode(rec.target)) continue;
-        if (rec.type === 'childList') {
-          const changed = [...rec.addedNodes, ...rec.removedNodes];
-          if (changed.length && changed.every(n => n.nodeType === 1 && (n.id === MARKER + '-badge' || n.id === MARKER + '-nudge'))) continue;
-        }
-        schedule();
-        return;
+    let scheduler = null;
+    if (RT) {
+      scheduler = RT.createScheduler({
+        scheduleMs: 250,
+        intervalMs: SCAN_MS,
+        onScan: () => scan(),
+        shadowRoots: false,
+        badgeId: MARKER + '-badge',
+        nudgeId: MARKER + '-nudge',
+        isBadgeElement: () => false,
+        isIgnoredNode: (n) => {
+          if (!n) return false;
+          const el = n.nodeType === 1 ? n : n.parentElement;
+          const b = document.getElementById(MARKER + '-badge');
+          if (b && el && (el === b || b.contains(el))) return true;
+          const t = document.getElementById(MARKER + '-nudge');
+          return Boolean(t && el && (el === t || t.contains(el)));
+        },
+      });
+    } else {
+      let timer = null;
+      let intervalId = null;
+      let observer = null;
+      function schedule() { if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 250); }
+      function isBadgeNode(n) {
+        if (!n) return false;
+        const el = n.nodeType === 1 ? n : n.parentElement;
+        const b = document.getElementById(MARKER + '-badge');
+        if (b && el && (el === b || b.contains(el))) return true;
+        const t = document.getElementById(MARKER + '-nudge');
+        return Boolean(t && el && (el === t || t.contains(el)));
       }
+      function onMutations(records) {
+        for (const rec of records) {
+          if (isBadgeNode(rec.target)) continue;
+          if (rec.type === 'childList') {
+            const changed = [...rec.addedNodes, ...rec.removedNodes];
+            if (changed.length && changed.every(n => n.nodeType === 1 && (n.id === MARKER + '-badge' || n.id === MARKER + '-nudge'))) continue;
+          }
+          schedule();
+          return;
+        }
+      }
+      scheduler = {
+        start() { observer = new MutationObserver(onMutations); observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true }); intervalId = setInterval(scan, SCAN_MS); },
+        stop() { try { observer && observer.disconnect(); } catch (_) {} if (intervalId) { clearInterval(intervalId); intervalId = null; } if (timer) { clearTimeout(timer); timer = null; } },
+        schedule,
+        observeRoots() {},
+      };
     }
     function cleanup() {
-      try { observer && observer.disconnect(); } catch (_) {}
-      if (intervalId) { clearInterval(intervalId); intervalId = null; }
-      if (timer) { clearTimeout(timer); timer = null; }
-      const b = document.getElementById(MARKER + '-badge');
-      if (b) { try { b.removeEventListener('click', onBadgeClick); } catch (_) {} }
-      clickBound = false;
+      scheduler.stop();
+      badgeApi.destroy();
       if (nudge) { try { nudge.stop(); } catch (_) {} }
     }
-    window[CLEANUP_KEY] = cleanup;
-    window[VERSION_KEY] = VERSION;
-
+    if (RT) generation.setCleanup(cleanup);
+    else {
+      window[CLEANUP_KEY] = cleanup;
+      window[VERSION_KEY] = VERSION;
+    }
 
     function start() {
-      observer = new MutationObserver(onMutations);
-      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-      intervalId = setInterval(scan, SCAN_MS);
+      scheduler.start();
       if (!store) { scan(); return; }
       Promise.all([
         store.sync.get(SYNC_KEYS),
@@ -417,7 +475,7 @@ const SemanticApprover = (() => {
           for (const k of SYNC_KEYS) if (ch[k]) next[k] = ch[k].newValue;
           settings = D.sanitizeSettings(next);
         }
-        schedule();
+        scheduler.schedule();
       });
     }
     start();

@@ -29,10 +29,10 @@ test("manifest is MV3 v2.1.0 and uses the real Muse URL patterns from 1.6.0", ()
   const iso = manifest.content_scripts.find((c) => !c.world);
   const main = manifest.content_scripts.find((c) => c.world === "MAIN");
   assert.deepEqual(iso.matches, ["https://muse.ai/*", "https://*.muse.ai/*"]);
-  assert.deepEqual(iso.js, ["payment-hold.js", "shared.js", "nudge.js", "content.js"]);
+  assert.deepEqual(iso.js, ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js"]);
   assert.deepEqual(main.matches, ["https://muse.ai/*", "https://*.muse.ai/*"]);
   assert.deepEqual(main.js, ["bridge.js"]);
-  for (const f of ["payment-hold.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -45,8 +45,8 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test("scripts parse and contain no personal emails or hostnames", () => {
-  for (const f of ["payment-hold.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
-  const all = ["manifest.json", "payment-hold.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
+  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
+  const all = ["manifest.json", "payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
   assert.ok(!/@gmail\.com|@worldarchitect|tail5eb762|jeffreys-macbook|jleechan/i.test(all), "must stay generic");
   assert.ok(!/"key"\s*:/.test(read("manifest.json")), "no copied extension key");
 });
@@ -203,10 +203,11 @@ function card(id, text, buttons, extra = "") {
 
 function pageHtml(cards, opts = {}) {
   const storage = JSON.stringify({ sync: opts.sync || {}, local: opts.local || {} });
-  const scripts = ["payment-hold.js", "shared.js", "nudge.js", "bridge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
+  const scripts = ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "bridge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
   return '<!doctype html><html><head><meta charset="utf-8"><style>button{min-width:60px;min-height:24px}</style></head><body>' +
     '<div id="root">' + cards + "</div>" +
     "<script>" +
+    "window.__errs=[];window.onerror=(m)=>{window.__errs.push(String(m));};" +
     "window.__clicks=[];window.__store=" + storage + ";window.__listeners=[];" +
     "const mk=(area)=>({get:(q,cb)=>{const d=window.__store[area];const out=typeof q==='object'&&q?{...q}:{};for(const k of Object.keys(d))out[k]=d[k];if(cb){cb(out);return;}return Promise.resolve(out);}," +
     "set:(o,cb)=>{const d=window.__store[area];const ch={};for(const k of Object.keys(o)){ch[k]={oldValue:d[k],newValue:o[k]};d[k]=o[k];}for(const l of window.__listeners)l(ch,area);if(cb)cb();return Promise.resolve();}});" +
@@ -225,7 +226,9 @@ test("browser: real Muse cards - prefers Always allow, approves Allow-only and c
     card("send", "Send email with Gmail? Muse wants to send a message.", [{ label: "Don't send" }, { label: "Send", primary: true }])
   ), async ({ evaluate }) => {
     await sleep(2000);
+    console.log("ERRCHECK", await evaluate("window.__errs ? JSON.stringify(window.__errs) : 'none'"));
     const s = await evaluate(STATE);
+    console.log("DBGSTATE", JSON.stringify(s));
     assert.deepEqual([...s.clicks].sort(), ["send:Send", "site:Always allow", "web:Allow"]);
     assert.ok(s.badge, "badge exists");
     assert.equal(s.badge.version, "2.1.0");

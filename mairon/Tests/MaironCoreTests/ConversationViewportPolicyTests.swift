@@ -142,6 +142,29 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent, "leaving immediately cannot resurrect that notice")
     }
 
+    func testCoalescedLegacyCrossingSurvivesReversalBeforePublication() throws {
+        var witness = ConversationViewportPolicy.ManualBottomWitness()
+        witness.observe(motion: .programmatic, visible: true)
+        XCTAssertFalse(witness.drain())
+        witness.observe(motion: .reading, visible: false)
+        witness.observe(motion: .reading, visible: true)
+        witness.observe(motion: .reading, visible: false)
+        XCTAssertTrue(witness.pending)
+
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: .init(incomingSequence: 1, visible: false)))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: .init(incomingSequence: 1, visible: false,
+                                                 observedManualCrossing: witness.drain()), motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "the already-observed visit survives a reverse before UI publication")
+        XCTAssertFalse(witness.drain(), "the observation can only be delivered once")
+    }
+
     func testConfirmedNoticeSurvivesProgrammaticHideButNotQuickManualVisit() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)

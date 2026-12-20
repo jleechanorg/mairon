@@ -11,14 +11,14 @@ import AppKit
 /// iOS 17 does not have SwiftUI scroll phases. Read the enclosing scroll view
 /// without replacing its delegate or installing any new gesture recognizer.
 private struct LegacyViewportMotionObservation: UIViewRepresentable {
-    let onSample: (ConversationViewportPolicy.ScrollMotion, Bool?) -> Void
+    let onSample: (ConversationViewportPolicy.ScrollMotion, Bool?, Bool) -> Void
 
     func makeUIView(context: Context) -> Probe { Probe(frame: .zero) }
     func updateUIView(_ view: Probe, context: Context) { view.report = onSample }
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.disconnect() }
 
     final class Probe: UIView {
-        var report: ((ConversationViewportPolicy.ScrollMotion, Bool?) -> Void)?
+        var report: ((ConversationViewportPolicy.ScrollMotion, Bool?, Bool) -> Void)?
         private weak var scroll: UIScrollView?
         private var scrollObservers: [NSKeyValueObservation] = []
         private var ticker: CADisplayLink?
@@ -26,6 +26,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
         private var previousMotion: ConversationViewportPolicy.ScrollMotion?
         private var previousVisible: Bool?
         private var publishQueued = false
+        private var bottomWitness = ConversationViewportPolicy.ManualBottomWitness()
         private var stillFrames = 0
 
         override func didMoveToWindow() {
@@ -57,22 +58,32 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             owner.panGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
             scrollObservers = [
                 owner.observe(\.contentOffset) { [weak self] _, _ in
-                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                    self?.observedScrollChange()
                  },
                 owner.observe(\.bounds) { [weak self] _, _ in
-                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                    self?.observedScrollChange()
                  },
                 owner.observe(\.contentSize) { [weak self] _, _ in
-                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                    self?.observedScrollChange()
                  },
                 owner.observe(\.contentInset) { [weak self] _, _ in
-                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                    self?.observedScrollChange()
                  },
                 owner.observe(\.adjustedContentInset) { [weak self] _, _ in
-                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                    self?.observedScrollChange()
                  }
             ]
             measure()
+        }
+
+        nonisolated private func observedScrollChange() {
+            if Thread.isMainThread {
+                // UIKit reports main-thread scroll mutations synchronously. Record
+                // any crossing now, before a reversal in the same run-loop turn.
+                MainActor.assumeIsolated { measure() }
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.measure() }
+            }
         }
 
         @objc private func gestureChanged() { measure() }
@@ -94,12 +105,14 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
             let visible: Bool? = marker.height > 0 && viewport.height > 0
                 ? marker.minY >= viewport.minY - 1 && marker.maxY <= viewport.maxY + 1 : nil
-            if motion != previousMotion || visible != previousVisible {
-                if publishing {
+            bottomWitness.observe(motion: motion, visible: visible)
+            if motion != previousMotion || visible != previousVisible || bottomWitness.pending {
+                if publishing, let report {
                     previousMotion = motion
                     previousVisible = visible
-                    report?(motion, visible)
-                } else if !publishQueued {
+                    let crossed = bottomWitness.drain()
+                    report(motion, visible, crossed)
+                } else if !publishing && !publishQueued {
                     publishQueued = true
                     DispatchQueue.main.async { [weak self] in
                         guard let self else { return }
@@ -129,6 +142,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             lastOffset = nil
             previousMotion = nil
             previousVisible = nil
+            bottomWitness = .init()
             stillFrames = 0
         }
     }
@@ -1090,6 +1104,7 @@ struct LaneThreads: View {
         let marker: ViewportBottomMarker
         let visible: Bool?
         var legacyMotion: ConversationViewportPolicy.ScrollMotion? = nil
+        var legacyCrossing = false
     }
 
     private struct ViewportPlacement: Equatable {
@@ -1102,6 +1117,7 @@ struct LaneThreads: View {
         }
 
         var targetVisible: Bool { hasLayout && bottom?.visible == true }
+        var hasManualCrossing: Bool { bottom?.marker == snapshot.bottomMarker && bottom?.legacyCrossing == true }
     }
 
     private var viewportPlacement: ViewportPlacement {
@@ -1766,9 +1782,10 @@ struct LaneThreads: View {
                             }
                             .background {
                                 if #unavailable(iOS 18.0) {
-                                    LegacyViewportMotionObservation { motion, visible in
+                                    LegacyViewportMotionObservation { motion, visible, crossed in
                                         guard marker == viewportSnapshot.bottomMarker else { return }
-                                        let sample = ViewportBottom(marker: marker, visible: visible, legacyMotion: motion)
+                                        let sample = ViewportBottom(marker: marker, visible: visible,
+                                                                    legacyMotion: motion, legacyCrossing: crossed)
                                         if transcriptBottom != sample { transcriptBottom = sample }
                                     }
                                     .allowsHitTesting(false)
@@ -1791,9 +1808,10 @@ struct LaneThreads: View {
                 }
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
                     let snapshot = placement.snapshot
-                    let bottom = placement.hasLayout
+                    let bottom = placement.hasLayout || placement.hasManualCrossing
                         ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
-                                                                   visible: placement.targetVisible) : nil
+                                                                   visible: placement.targetVisible,
+                                                                   observedManualCrossing: placement.hasManualCrossing) : nil
                     let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
                         incomingSequence: snapshot.incomingSequence, incomingVisit: snapshot.incomingVisit, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,

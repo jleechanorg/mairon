@@ -17,10 +17,33 @@ public struct ConversationViewportPolicy: Sendable {
     public struct BottomSample: Sendable {
         public let incomingSequence: UInt64
         public let visible: Bool
+        public let observedManualCrossing: Bool
 
-        public init(incomingSequence: UInt64, visible: Bool) {
+        public init(incomingSequence: UInt64, visible: Bool, observedManualCrossing: Bool = false) {
             self.incomingSequence = incomingSequence
             self.visible = visible
+            self.observedManualCrossing = observedManualCrossing
+        }
+    }
+
+    /// Bridges a real manual crossing across one deferred native view publication.
+    /// A subsequent off-bottom frame must not overwrite the observed crossing.
+    public struct ManualBottomWitness: Sendable {
+        public private(set) var pending = false
+        private var wasReadingAtBottom = false
+
+        public init() {}
+
+        public mutating func observe(motion: ScrollMotion, visible: Bool?) {
+            let readingAtBottom = motion == .reading && visible == true
+            if readingAtBottom && !wasReadingAtBottom { pending = true }
+            wasReadingAtBottom = readingAtBottom
+        }
+
+        public mutating func drain() -> Bool {
+            let observed = pending
+            pending = false
+            return observed
         }
     }
 
@@ -90,7 +113,9 @@ public struct ConversationViewportPolicy: Sendable {
             initialPending = false
         }
         if let bottom, bottom.incomingSequence == incomingSequence {
-            if foreground && bottom.visible && (motion == .idle || (motion == .reading && confirmedAway)) {
+            let reachedBottom = (bottom.visible && motion == .idle)
+                || (confirmedAway && (bottom.observedManualCrossing || (bottom.visible && motion == .reading)))
+            if foreground && reachedBottom {
                 // A resting viewport can acknowledge a new delivery. During
                 // manual scrolling, acknowledge only a notice already seen away
                 // from bottom so a fresh in-flight sample cannot eat it.

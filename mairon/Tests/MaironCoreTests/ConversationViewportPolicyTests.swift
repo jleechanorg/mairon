@@ -141,6 +141,19 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent, "only a settled acknowledgement consumes the event")
     }
 
+    func testReplacingTranscriptEpochClearsPendingNoticeEvenWithSameRowIdentity() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "same", time: 1)
+        let start = try XCTUnwrap(policy.update(visit: "scope|old-epoch", tail: tail))
+        policy.confirmInitialPlacement(start, visit: "scope|old-epoch", targetVisible: true)
+        XCTAssertNil(policy.update(visit: "scope|old-epoch", tail: tail, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false)))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNotNil(policy.update(visit: "scope|new-epoch", tail: tail, incomingSequence: 1,
+                                      bottom: .init(incomingSequence: 1, visible: false)))
+        XCTAssertFalse(policy.hasNewContent)
+    }
+
     func testInitialPlacementWaitsForLayoutAndRetriesSameTailUntilVisible() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "same", time: 10)

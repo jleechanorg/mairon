@@ -288,11 +288,9 @@ public enum ThreadApplyResult: Sendable, Equatable {
 /// Incoming receipt identity for one verified transcript visit. Historical or
 /// replacement snapshots seed the ledger without announcing them as deliveries.
 public struct ThreadIncomingNoticeLedger: Sendable {
-    private static let limit = 32_768
     private var visit: String?
     private var epoch: String?
     private var observed: Set<String> = []
-    private var saturated = false
 
     public init() {}
 
@@ -303,35 +301,36 @@ public struct ThreadIncomingNoticeLedger: Sendable {
             self.visit = visit
             epoch = page.epoch
             observed.removeAll()
-            saturated = false
             if prior.epoch == epoch {
-                for row in prior.items where !row.fromMe && !row.isPlaceholder { record(row.guid) }
+                for row in prior.byGUID.values where !row.fromMe && !row.isPlaceholder { observed.insert(row.guid) }
             }
         }
-        guard !saturated else { return false }
         // A clean newest after cursor loss is hydration, not a verified forward
         // delivery. Ordinary reconnect resumes from the saved after cursor.
-        let isForward = kind == .after && !page.reset && prior.epoch == page.epoch
+        let progressed: Bool
+        if let was = Self.cursorPosition(prior.after), let now = Self.cursorPosition(page.nextAfter) {
+            progressed = now > was
+        } else { progressed = false }
+        let isForward = kind == .after && !page.reset && prior.epoch == page.epoch && progressed
         var delivered = false
         for row in page.items where !row.fromMe && !row.isPlaceholder && applied.contains(guid: row.guid) {
             guard !observed.contains(row.guid) else { continue }
-            if isForward && !row.retracted && !applied.isRetracted(guid: row.guid) && !prior.contains(guid: row.guid) {
+            // Edit refreshes can accompany forward pages; they are not fresh messages.
+            if isForward && !row.edited && !row.retracted && !applied.isRetracted(guid: row.guid)
+                && !prior.contains(guid: row.guid) {
                 delivered = true
             }
-            record(row.guid)
-            if saturated { return false }
+            observed.insert(row.guid)
         }
         return delivered
     }
 
-    private mutating func record(_ guid: String) {
-        guard !saturated else { return }
-        observed.insert(guid)
-        if observed.count >= Self.limit {
-            // Never evict and then reannounce a previously seen ID.
-            observed.removeAll()
-            saturated = true
-        }
+    private static func cursorPosition(_ cursor: String?) -> UInt64? {
+        guard let parts = cursor?.split(separator: ":", omittingEmptySubsequences: false), parts.count == 3, parts[0] == "v3",
+              (1...15).contains(parts[1].utf8.count), parts[1].utf8.allSatisfy({ (48...57).contains($0) }),
+              parts[2].utf8.count == 16,
+              parts[2].utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return UInt64(parts[1])
     }
 }
 
@@ -349,7 +348,7 @@ public struct ThreadStore: Codable, Sendable, Equatable {
     public private(set) var before: String?
     public private(set) var hasEarlier = false
     public private(set) var stale = false
-    private var byGUID: [String: ThreadItem] = [:]
+    fileprivate var byGUID: [String: ThreadItem] = [:]
     private var moreWaiting = false
     private var retractedGUIDs: Set<String>?
 

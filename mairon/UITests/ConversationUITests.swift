@@ -1185,8 +1185,6 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Synthetic outgoing message"].isHittable, "the outgoing row is still the tail")
         XCTAssertFalse(pill.exists, "manually reaching the bottom must dismiss the pill without tapping it")
         snap("pill-03-gone-at-bottom")
-        // Let the real bottom sample settle before leaving it again.
-        Thread.sleep(forTimeInterval: 0.35)
         for _ in 0..<4 {
             transcript.swipeDown(velocity: .fast)
             if !showsActualBottom() { break }

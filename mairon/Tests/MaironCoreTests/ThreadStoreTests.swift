@@ -11,28 +11,44 @@ final class ThreadStoreTests: XCTestCase {
         let epoch = "delivery-fixture"
         var ledger = ThreadIncomingNoticeLedger()
         var store = ThreadStore()
-        func apply(_ rows: [ThreadItem], kind: ThreadPageKind, reset: Bool = false) -> Bool {
-            let page = ThreadPage(items: rows, reset: reset, epoch: epoch)
+        func apply(_ rows: [ThreadItem], kind: ThreadPageKind, cursor: String? = nil, reset: Bool = false) -> Bool {
+            let page = ThreadPage(items: rows, nextAfter: cursor, reset: reset, epoch: epoch)
             let prior = store
             store.apply(page, kind: kind)
             return ledger.recordApplied(page, kind: kind, visit: "one", prior: prior, applied: store)
         }
-        XCTAssertFalse(apply([sent], kind: .newest))
+        func cursor(_ position: Int, digest: String = "0000000000000000") -> String { "v3:\(position):\(digest)" }
+        XCTAssertFalse(apply([sent], kind: .newest, cursor: cursor(10)))
         XCTAssertFalse(apply([old], kind: .before))
-        XCTAssertFalse(apply([old], kind: .after), "overlapping history is not a new delivery")
-        XCTAssertTrue(apply([smaller, sent], kind: .after))
+        let revised = ThreadItem(guid: "refresh-only", ts: 7, text: "revision without a forward position")
+        XCTAssertFalse(apply([revised], kind: .after, cursor: cursor(10, digest: "ffffffffffffffff")),
+                       "a changed digest is not a forward position")
+        XCTAssertFalse(apply([old], kind: .after, cursor: cursor(11)), "overlapping history is not a new delivery")
+        XCTAssertTrue(apply([smaller, sent], kind: .after, cursor: cursor(12)))
         XCTAssertEqual(store.items.last?.guid, sent.guid, "the new event did not replace the visible tail")
-        XCTAssertFalse(apply([smaller, sent], kind: .after))
-        XCTAssertFalse(apply([sent], kind: .after, reset: true), "a replacement snapshot is not a new delivery")
+        XCTAssertFalse(apply([smaller, sent], kind: .after, cursor: cursor(12)))
+        XCTAssertFalse(apply([sent], kind: .after, cursor: cursor(2), reset: true), "replacement is not a new delivery")
         XCTAssertFalse(store.contains(guid: smaller.guid), "test must actually evict the prior incoming row")
-        XCTAssertFalse(apply([smaller], kind: .after), "a replay cannot reannounce even after same-epoch eviction")
-        XCTAssertFalse(apply([later], kind: .newest), "cursor-loss replacement hydrates without announcing")
-        XCTAssertFalse(apply([later], kind: .after), "hydrated identity is already known")
+        XCTAssertFalse(apply([smaller], kind: .after, cursor: cursor(13)), "a replay cannot reannounce after eviction")
+        XCTAssertFalse(apply([later], kind: .newest, cursor: cursor(14)), "cursor-loss replacement only hydrates")
+        XCTAssertFalse(apply([later], kind: .after, cursor: cursor(15)), "hydrated identity is already known")
         let fresh = ThreadItem(guid: "later-delivery", ts: 12, text: "verified forward delivery")
-        XCTAssertTrue(apply([fresh], kind: .after), "normal forward sync can still announce after reconnect")
+        XCTAssertTrue(apply([fresh], kind: .after, cursor: cursor(16)), "normal forward sync can announce after reconnect")
         let removed = ThreadItem(guid: "tombstoned", ts: 13, text: "not displayed")
         let tombstone = ThreadItem(guid: removed.guid, ts: 13, retracted: true)
-        XCTAssertFalse(apply([removed, tombstone], kind: .after))
+        XCTAssertFalse(apply([removed, tombstone], kind: .after, cursor: cursor(17)))
+    }
+
+    private func item(_ guid: String, _ ts: Int, text: String? = nil, fromMe: Bool = false,
+                      origin: String = "external", turn: ThreadTurnRef? = nil) -> ThreadItem {
+        ThreadItem(guid: guid, ts: ts, fromMe: fromMe, text: text ?? guid, origin: origin, turn: turn)
+    }
+
+    private func page(_ items: [ThreadItem], after: String? = "v3:10:0000000000000000", before: String? = nil,
+                      earlier: Bool = false, more: Bool = false, epoch: String = "e1",
+                      stale: Bool = false, reset: Bool = false) -> ThreadPage {
+        ThreadPage(items: items, nextAfter: after, prevBefore: before, hasEarlier: earlier, hasMore: more,
+                   stale: stale, reset: reset, epoch: epoch)
     }
 
     func testTrackCaptionRequiresNonemptyIncomingAnswer() {

@@ -276,10 +276,8 @@ struct LaneThreads: View {
     @State private var transcriptViewport = ConversationViewportPolicy()
     @State private var viewportIncomingSequence: UInt64 = 0
     @State private var viewportNoticeLedger = ThreadIncomingNoticeLedger()
-    @State private var viewportScrollIdle = true
     @State private var initialThreadAuthorityVisit: String?
     @State private var transcriptBottom: ViewportBottom?
-    @State private var transcriptHeight: CGFloat = 0
     #endif
 
     private struct ForegroundSubmission {
@@ -399,7 +397,7 @@ struct LaneThreads: View {
         }
         applyThread(ThreadPage(items: rows + [
             ThreadItem(guid: "editor-proof-reference", ts: 1_800_000_011_000, text: "Viewport reference row")
-        ], epoch: "editor-refresh-proof"), kind: .newest)
+        ], nextAfter: "v3:11:0000000000000000", epoch: "editor-refresh-proof"), kind: .newest)
         editorFixtureStage = 1
     }
 
@@ -408,7 +406,8 @@ struct LaneThreads: View {
               editorFixtureStage == 1, selectedLaneID == "instinct", !composerFocused else { return }
         let sent = ThreadItem(guid: "editor-proof-outgoing", ts: 1_800_000_016_000,
                               fromMe: true, text: "Synthetic outgoing message")
-        applyThread(ThreadPage(items: [sent], epoch: "editor-refresh-proof"), kind: .after)
+        applyThread(ThreadPage(items: [sent], nextAfter: "v3:12:0000000000000000",
+                               epoch: "editor-refresh-proof"), kind: .after)
         editorFixtureStage = 4
     }
 
@@ -420,7 +419,8 @@ struct LaneThreads: View {
             ThreadItem(guid: "editor-proof-new-\(index)", ts: 1_800_000_012_000 + index * 1000,
                        text: "New synthetic tail update \(index + 1). This was inserted while editing.")
         }
-        applyThread(ThreadPage(items: rows, epoch: "editor-refresh-proof"), kind: .after)
+        applyThread(ThreadPage(items: rows, nextAfter: "v3:16:0000000000000000",
+                               epoch: "editor-refresh-proof"), kind: .after)
         editorFixtureStage = 3
     }
 
@@ -438,7 +438,8 @@ struct LaneThreads: View {
                 ThreadItem(guid: "editor-proof-new-\(index)", ts: 1_800_000_012_000 + index * 1000,
                            text: "New synthetic tail update \(index + 1). This was inserted while editing.")
             }
-            applyThread(ThreadPage(items: rows, epoch: "editor-refresh-proof"), kind: .after)
+            applyThread(ThreadPage(items: rows, nextAfter: "v3:16:0000000000000000",
+                               epoch: "editor-refresh-proof"), kind: .after)
             editorFixtureStage = 3
         }
     }
@@ -925,6 +926,10 @@ struct LaneThreads: View {
         let incomingSequence: UInt64
         let authoritative: Bool
         let canPlace: Bool
+
+        var bottomMarker: ViewportBottomMarker {
+            .init(visit: visit, tailID: tail?.id, incomingSequence: incomingSequence)
+        }
     }
 
     private struct ViewportMount: Hashable {
@@ -932,37 +937,30 @@ struct LaneThreads: View {
         let populated: Bool
     }
 
-    private struct ViewportBottom: Equatable {
+    private struct ViewportBottomMarker: Hashable {
         let visit: String
         let tailID: String?
         let incomingSequence: UInt64
-        let frame: CGRect
+    }
 
-        func isVisible(in height: CGFloat) -> Bool {
-            height.isFinite && height > 0 && frame.height > 0
-                && frame.minY >= -1 && frame.maxY <= height + 1
-        }
+    private struct ViewportBottom: Equatable {
+        let marker: ViewportBottomMarker
+        let visible: Bool?
     }
 
     private struct ViewportPlacement: Equatable {
         let snapshot: ViewportSnapshot
         let bottom: ViewportBottom?
-        let height: CGFloat
 
         var hasLayout: Bool {
-            guard let bottom, height.isFinite, height > 0, bottom.frame.height > 0 else { return false }
-            return bottom.visit == snapshot.visit && bottom.tailID == snapshot.tail?.id
-                && bottom.incomingSequence == snapshot.incomingSequence && bottom.frame.maxY.isFinite
+            bottom?.marker == snapshot.bottomMarker && bottom?.visible != nil
         }
 
-        var targetVisible: Bool {
-            guard hasLayout, let bottom else { return false }
-            return bottom.isVisible(in: height)
-        }
+        var targetVisible: Bool { hasLayout && bottom?.visible == true }
     }
 
     private var viewportPlacement: ViewportPlacement {
-        .init(snapshot: viewportSnapshot, bottom: transcriptBottom, height: transcriptHeight)
+        .init(snapshot: viewportSnapshot, bottom: transcriptBottom)
     }
 
     private var viewportVisit: String {
@@ -980,7 +978,8 @@ struct LaneThreads: View {
         }
         let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
         let authoritative = !showsThread || initialThreadAuthorityVisit == viewportVisit
-        return .init(visit: viewportVisit, tail: latest, incomingSequence: showsThread ? viewportIncomingSequence : 0,
+        let readingVisit = showsThread ? viewportVisit + "|" + (threadStore.epoch ?? "") : viewportVisit
+        return .init(visit: readingVisit, tail: latest, incomingSequence: showsThread ? viewportIncomingSequence : 0,
                      authoritative: authoritative,
                      canPlace: scenePhase == .active && !composerFocused)
     }
@@ -1547,14 +1546,6 @@ struct LaneThreads: View {
     #endif
 
     #if os(iOS)
-    @ViewBuilder private func observeViewportScroll<Content: View>(_ content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in viewportScrollIdle = phase == .idle }
-        } else {
-            content
-        }
-    }
-
     @ViewBuilder private var transcriptBottomSentinel: some View {
         #if MAIRON_UI_TEST_FIXTURES
         if Self.editorFixture {
@@ -1575,35 +1566,51 @@ struct LaneThreads: View {
         ScrollViewReader { proxy in
             Group {
                 #if os(iOS)
-                initialTranscriptAnchor(observeViewportScroll(ScrollView {
+                initialTranscriptAnchor(ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
                             .padding(.horizontal, 16).padding(.vertical, 18)
                         // This target exists even while most conversation rows
                         // are not materialized by the lazy stack.
-                        let snapshot = viewportSnapshot
-                        transcriptBottomSentinel.id("lane-bottom")
+                        let marker = viewportSnapshot.bottomMarker
+                        transcriptBottomSentinel
                             .onGeometryChange(for: ViewportBottom.self) { geometry in
-                                .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
-                                      incomingSequence: snapshot.incomingSequence, frame: geometry.frame(in: .named("lane-transcript")))
+                                // The viewport bounds and sentinel size come from the
+                                // same layout sample, both in the sentinel's coordinates.
+                                let viewport = geometry.bounds(of: .named("lane-transcript"))
+                                let visible = viewport.flatMap { bounds -> Bool? in
+                                    guard bounds.height > 0, bounds.minY.isFinite, bounds.maxY.isFinite,
+                                          geometry.size.height > 0 else { return nil }
+                                    return bounds.minY <= 1 && bounds.maxY >= geometry.size.height - 1
+                                }
+                                return .init(marker: marker, visible: visible)
                             } action: { measured in
-                                // Keep the actual frame fresh even while visibility is
-                                // unchanged; rotation or keyboard resize can follow.
+                                guard measured.marker == viewportSnapshot.bottomMarker else { return }
                                 if transcriptBottom != measured { transcriptBottom = measured }
                             }
+                            // A new delivery mounts a new observer. A callback from
+                            // the old layout stays tied to the old marker, even when
+                            // an outgoing row is still the displayed tail.
+                            .id(marker)
+                            .transition(.identity)
+                            .transaction { $0.animation = nil }
+                            .id("lane-bottom")
                     }
-                }))
+                })
                 .coordinateSpace(name: "lane-transcript")
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
                     let snapshot = placement.snapshot
                     let bottom = placement.hasLayout
                         ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
                                                                    visible: placement.targetVisible) : nil
-                    guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
+                    let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
                         incomingSequence: snapshot.incomingSequence, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,
-                        layoutReady: placement.hasLayout) else { return }
+                        layoutReady: placement.hasLayout)
+                    if placement.targetVisible {
+                        transcriptViewport.confirmVisibleBottom(snapshot.incomingSequence, visit: snapshot.visit)
+                    }
+                    guard let ticket else { return }
                     if placement.targetVisible {
                         transcriptViewport.confirmInitialPlacement(ticket, visit: snapshot.visit, targetVisible: true)
                     } else {
@@ -1615,16 +1622,6 @@ struct LaneThreads: View {
                             // confirm placement or keep the ticket pending for new geometry.
                         }
                     }
-                }
-                .task(id: viewportScrollIdle && viewportPlacement.targetVisible ? viewportPlacement : nil) {
-                    let sample = viewportPlacement
-                    guard viewportScrollIdle, sample.targetVisible else { return }
-                    // Geometry can be tagged with the newest event before scroll
-                    // inertia and relayout have settled. Cancel on any changed frame,
-                    // size, scroll phase, lane or event before acknowledging it.
-                    do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
-                    guard !Task.isCancelled, viewportScrollIdle, sample == viewportPlacement else { return }
-                    transcriptViewport.confirmVisibleBottom(sample.snapshot.incomingSequence, visit: sample.snapshot.visit)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                     // Focusing the composer can keep the tail in view only for a reader who has not moved away.

@@ -185,9 +185,14 @@ async function withPage(html, fn) {
     await fn({ evaluate });
     ws.close();
   } finally {
+    const exited = new Promise((res) => { if (proc.exitCode !== null || proc.signalCode !== null) res(); else proc.once("exit", res); });
     proc.kill("SIGKILL");
-    await sleep(200);
-    fs.rmSync(profile, { recursive: true, force: true });
+    await Promise.race([exited, sleep(5000)]);
+    // Chrome helpers can still be flushing the profile dir right after exit; retry the cleanup.
+    for (let i = 0; i < 10; i++) {
+      try { fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); break; }
+      catch (e) { if (i === 9) break; await sleep(300); }
+    }
   }
 }
 

@@ -24,7 +24,6 @@ const MAA = (() => {
   const QUOTED_RE = /[「『“"]([^」』”"]+)[」』”"]/;
   const ACCESS_RE = /(存取|訪問|访问|開啟|打開|打开|前往|瀏覽|浏览|アクセス|閲覧|接続|開く|開きます|\b(?:access|visit|open|browse)\b)/i;
   const UPLOAD_POLICY = 'connector.browser.page.upload';
-  const PURCHASE_RE = /(結帳|下訂單|購買|结账|结帐|下单|购买|想买|購入|注文|決済|支払|チェックアウト|買う|(?<!git )check ?out|place (?:an )?order|purchase|\bbuy\b|\bpayment\b|\bbilling\b|\bpay (?:now|with)\b|credit card|debit card|\bstripe\b|\bpaypal\b)/i;
 
   // Always-allow labels (en / zh-TW / zh-CN / ja). Broad "always allow all web access" style labels are excluded.
   const ALWAYS_RE = /^(?:一律允許|永久允許|總是允許|始終允許|永遠允許|一律允许|永久允许|总是允许|始终允许|always allow|allow always)|^(?!.*すべて).*常に許可(?:する)?$/i;
@@ -36,14 +35,6 @@ const MAA = (() => {
   const ALWAYS_SCOPES = ['destination', 'destination_domain'];
   const BROAD_LABEL_KINDS = ['allow_all_web_access_for_this_task'];
   const BROAD_SCOPES = ['connector_all_actions'];
-
-  // Extra configurable holds on top of purchases (destructive shell / git actions).
-  const DEFAULT_DENY_PATTERNS = [
-    '\\brm\\s+(-[a-z]+\\s+)*-[a-z]*r', '\\brm\\s+--recursive\\b',
-    '\\bgit\\s+checkout\\s+(-f|--force)\\b', '\\bgit\\s+reset\\s+--hard\\b', '\\bgit\\s+clean\\s+-[a-z]*f',
-    '\\bgit\\s+branch\\s+-D\\b', '\\bgit\\s+push\\b[^\\n]*\\s(--force(?!-with-lease)\\b|-f\\b)', '\\bforce[\\s-]?push',
-    '\\bmkfs\\b', '\\bdd\\s+if=', '\\bdrop\\s+(table|database)\\b', '\\btruncate\\s+table\\b',
-  ];
 
   function optionRole({ kind, labelKind, scope } = {}) {
     if (kind === 'deny' || kind === 'deny_always') return 'deny';
@@ -144,34 +135,21 @@ const MAA = (() => {
     return !!card.action && (settings.actions || []).some(a => scoped(a) && sameAction(a));
   }
 
-  function isPurchase(card) {
-    if (card.purchase) return true;
-    return PURCHASE_RE.test(card.title || card.action || '') || (!card.host && PURCHASE_RE.test(card.text || ''));
-  }
-
-  function compilePatterns(list) {
-    const out = [];
-    for (const p of Array.isArray(list) ? list : []) {
-      try { out.push(new RegExp(p, 'i')); } catch (_) { /* skip invalid */ }
-    }
-    return out;
-  }
-
-  function denyMatch(text, patterns) {
-    const t = cleanText(text);
-    for (const re of patterns) { const m = t.match(re); if (m) return m[0]; }
+  // Decide whether a card may be clicked automatically. Returns { ok, reason }.
+  // onceOnly: the user pressed "just this once" for this key in the popup (purchases allowed then, as in 1.6.0).
+  function paymentReason(card) {
+    if (card.purchase || card.attrs?.['data-maa-purchase']) return 'payment';
+    const text = (card.title || card.action || '') + ' ' + (card.text || '');
+    const hold = (typeof globalThis !== 'undefined' && globalThis.PaymentHold) || (typeof PaymentHold !== 'undefined' && PaymentHold) || null;
+    if (hold && hold.isPaymentText(text)) return 'payment: ' + hold.paymentMatch(text);
     return null;
   }
 
-  // Decide whether a card may be clicked automatically. Returns { ok, reason }.
-  // onceOnly: the user pressed "just this once" for this key in the popup (purchases allowed then, as in 1.6.0).
-  function decide(settings, card, onceOnly, denyPatterns) {
+  function decide(settings, card, onceOnly) {
     if (!settings.enabled) return { ok: false, reason: 'disabled' };
     if (onceOnly) return { ok: true, reason: 'once' };
-    if (isPurchase(card) || card.attrs?.['data-maa-purchase']) return { ok: false, reason: 'purchase' };
-    if (card.attrs?.['data-maa-deny']) return { ok: false, reason: 'denylist (data-maa-deny)' };
-    const hit = denyMatch(card.text || card.title || '', denyPatterns || compilePatterns(DEFAULT_DENY_PATTERNS));
-    if (hit) return { ok: false, reason: 'denylist match: ' + hit };
+    const pay = paymentReason(card);
+    if (pay) return { ok: false, reason: pay };
     const website = !!(card.host || card.site);
     const inMode = (settings.mode === 'all' && (website || settings.includeActions)) || isTrusted(settings, card);
     return inMode ? { ok: true, reason: settings.mode } : { ok: false, reason: 'not trusted' };
@@ -189,11 +167,14 @@ const MAA = (() => {
   }
 
   return {
-    VERSION, SETTINGS_DEFAULTS, LOCAL_DEFAULTS, DEFAULT_DENY_PATTERNS,
-    ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, PURCHASE_RE, UPLOAD_POLICY,
+    VERSION, SETTINGS_DEFAULTS, LOCAL_DEFAULTS,
+    ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, UPLOAD_POLICY,
     optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, hostMatches,
-    parseCard, cardKey, isTrusted, isPurchase, compilePatterns, denyMatch, decide, sanitizeSettings,
+    parseCard, cardKey, isTrusted, decide, paymentReason, sanitizeSettings,
   };
 })();
 
+if (typeof globalThis !== 'undefined' && typeof globalThis.PaymentHold === 'undefined' && typeof require !== 'undefined') {
+  try { globalThis.PaymentHold = require('./payment-hold.js'); } catch (_) {}
+}
 if (typeof module !== 'undefined' && module.exports) module.exports = MAA;

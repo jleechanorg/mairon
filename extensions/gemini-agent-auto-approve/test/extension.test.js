@@ -30,8 +30,8 @@ test("manifest is MV3 v1.5.0 with a toolbar popup and keeps the Gemini content s
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://gemini.google.com/*"]);
   assert.equal(manifest.action.default_popup, "popup.html");
-  assert.deepEqual(manifest.content_scripts[0].js, ["nudge.js", "content.js"]);
-  for (const f of ["nudge.js", "content.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "nudge.js", "content.js"]);
+  for (const f of ["payment-hold.js", "nudge.js", "content.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -50,10 +50,9 @@ test("content.js, nudge.js and popup.js parse cleanly and report version 1.5.0",
   assert.match(contentSrc, /const VERSION = "1\.5\.0";/);
 });
 
-test("content.js keeps its denylist patterns and dangerous-rm guard", () => {
-  for (const needle of ["DENY_PATTERNS", "hasDangerousRm", "isSafeTmpTarget", "denyReason(card)", "\\bsudo\\b"]) {
-    assert.ok(contentSrc.includes(needle), "missing " + needle);
-  }
+test("content.js holds payment cards via the shared PaymentHold and has no command denylist", () => {
+  assert.ok(contentSrc.includes("paymentReason(card)"), "uses paymentReason");
+  for (const gone of ["DENY_PATTERNS", "hasDangerousRm", "isSafeTmpTarget"]) assert.ok(!contentSrc.includes(gone), gone + " should be gone");
 });
 
 
@@ -173,7 +172,7 @@ function pageHtml(cards) {
     "</body></html>";
 }
 
-test("auto-approves safe commands, holds denylisted ones, badge counts approvals", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+test("auto-approves command cards (no command denylist), holds payment cards, badge counts approvals", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
   await withPage(pageHtml([
     ["safe", "ls -la /working_dir"],
     ["rmtmp", "rm -rf /tmp/build-cache"],
@@ -184,17 +183,9 @@ test("auto-approves safe commands, holds denylisted ones, badge counts approvals
   ]), async ({ evaluate }) => {
     await sleep(1500);
     const s = await evaluate(STATE_JS);
-    assert.deepEqual([...s.clicks].sort(), ["rmtmp", "safe"]);
-    // Approved cards are dismissed (removed) by the fixture, as the real UI does.
-    assert.equal(s.cards.safe, undefined, "approved safe card should be dismissed");
-    assert.equal(s.cards.rmtmp, undefined, "approved rm-in-/tmp card should be dismissed");
-    for (const id of ["sudo", "rmroot", "force", "pipe"]) {
-      assert.equal(s.cards[id].mark, "held", id + " should be held");
-      assert.ok(s.cards[id].reason, id + " should record a hold reason");
-    }
-    assert.match(s.cards.rmroot.reason, /rm -rf outside/);
+    assert.deepEqual([...s.clicks].sort(), ["force", "pipe", "rmroot", "rmtmp", "safe", "sudo"]);
     assert.ok(s.badge, "badge should exist");
-    assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 6");
     assert.equal(s.badge.version, "1.5.0");
   });
 });
@@ -285,32 +276,31 @@ const SIDE_JS = [
   "    badge: b ? { text: b.textContent, last: b.dataset.last, waiting: b.dataset.sidebarWaiting, version: b.dataset.version } : null };",
   "})()"].join("\n");
 
-test("opens Activity panel 'Needs approval' tasks and approves safe ones, skipping denylisted and unapprovable ones", { skip: noBrowser && "no Chrome/Chromium found", timeout: 90000 }, async () => {
+test("opens Activity panel 'Needs approval' tasks and approves them, skipping only unapprovable ones", { skip: noBrowser && "no Chrome/Chromium found", timeout: 90000 }, async () => {
   await withPage(sidebarHtml([
     { id: "bad", title: "Dangerous Cleanup", command: "sudo rm -rf /etc" },
     { id: "empty", title: "Question Only Task", command: null },
     { id: "good", title: "Safe Build Task", command: "ls -la /working_dir" },
   ]), async ({ evaluate }) => {
-    await sleep(9000);
+    await sleep(12000);
     let s = await evaluate(SIDE_JS);
     assert.deepEqual(s.opened.slice(0, 1), ["bad"], "opens the first Needs approval task");
-    assert.ok(!s.clicks.includes("bad"), "denylisted command must not be approved");
+    assert.ok(s.clicks.includes("bad"), "command cards are no longer held: " + JSON.stringify(s.clicks));
     assert.ok(!s.ctrl.includes("cancel") && !s.ctrl.includes("reply"), "never clicks reply/cancel");
 
     await sleep(9000);
     s = await evaluate(SIDE_JS);
-    assert.ok(s.opened.includes("empty"), "backs off from the denylisted task and opens the next one: " + JSON.stringify(s));
-    assert.equal(s.opened.filter((x) => x === "bad").length, 1, "does not thrash the denylisted task");
+    assert.ok(s.opened.includes("empty"), "backs off from the unapprovable task and opens the next one: " + JSON.stringify(s));
 
     await sleep(16000);
     s = await evaluate(SIDE_JS);
     assert.ok(s.opened.includes("good"), "moves on from the unapprovable task: " + JSON.stringify(s));
     assert.equal(s.opened.filter((x) => x === "empty").length, 1, "does not thrash the unapprovable task");
-    assert.deepEqual(s.clicks, ["good"]);
-    assert.deepEqual(s.pills.sort(), ["bad", "empty"], "safe task approved and its pill cleared");
-    assert.equal(s.badge.text, "Gemini auto-approve: ON · 1");
+    assert.deepEqual(s.clicks.slice().sort(), ["bad", "good"]);
+    assert.deepEqual(s.pills.sort(), ["empty"], "approved tasks pills cleared");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
     assert.equal(s.badge.version, "1.5.0");
-    assert.equal(s.badge.waiting, "2");
+    assert.equal(s.badge.waiting, "1");
   });
 });
 

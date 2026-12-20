@@ -27,6 +27,7 @@
         "https://claude.ai/*"
       ],
       "js": [
+        "payment-hold.js",
         "shared.js",
         "nudge.js",
         "content.js"

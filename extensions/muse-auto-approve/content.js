@@ -27,7 +27,6 @@
   const CARD_SELECTOR = '[data-testid="hatch-inline-approval-card"]:not([data-hatch-background-approval-surface="true"])';
   const AVATAR_SELECTOR = '[data-hatch-avatar-interaction="true"]';
   const ID_ATTR = 'data-maa-approval-id';
-  const PURCHASE_ATTR = 'data-maa-purchase';
   const MARK_EVENT = 'maa-mark';
   const MARK_REQUEST_ATTR = 'data-maa-mark-request';
   const MARKED_ATTR = 'data-maa-marked';
@@ -78,7 +77,6 @@
   if (typeof window.__museAutoApproveCleanup === 'function') { try { window.__museAutoApproveCleanup(); } catch (_) {} }
 
   let settings = { ...M.SETTINGS_DEFAULTS };
-  let denyPatterns = M.compilePatterns(M.DEFAULT_DENY_PATTERNS);
   let allowOnce = [];
   const usedOnce = new Set();
   const handledAt = new WeakMap();
@@ -177,8 +175,8 @@
     const token = Math.random().toString(36).slice(2);
     node.setAttribute(MARK_REQUEST_ATTR, token);
     node.dispatchEvent(new CustomEvent(MARK_EVENT));
-    if (node.getAttribute(MARKED_ATTR) === token) return node.hasAttribute(PURCHASE_ATTR);
-    return node.hasAttribute(PURCHASE_ATTR) ? true : null;
+    if (node.getAttribute(MARKED_ATTR) === token) return node.hasAttribute('data-maa-purchase');
+    return node.hasAttribute('data-maa-purchase') ? true : null;
   }
 
   function cardOf(node, buttons) {
@@ -188,9 +186,8 @@
     const purchase = p1 === true || p2 === true ? true : (p1 === null && p2 !== true ? null : false);
     const parsed = M.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR));
     const attrs = {};
-    for (const el of [node, buttons.body, ...buttons.body.querySelectorAll('[data-maa-purchase], [data-maa-deny]')]) {
-      for (const a of [PURCHASE_ATTR, 'data-maa-deny']) if (el.hasAttribute && el.hasAttribute(a)) attrs[a] = el.getAttribute(a);
-    }
+    const purchaseEl = [node, buttons.body, ...buttons.body.querySelectorAll('[data-maa-purchase]')].find(el => el.hasAttribute && el.hasAttribute('data-maa-purchase'));
+    if (purchaseEl) attrs['data-maa-purchase'] = purchaseEl.getAttribute('data-maa-purchase');
     return { ...parsed, purchase, text: labelOf(buttons.body), attrs, approvalId: attr(ID_ATTR) };
   }
 
@@ -238,7 +235,7 @@
     if (!node.isConnected) return false;
     const card = cardOf(node, buttons);
     if (M.cardKey(card) !== key) return false;
-    if (!M.decide(settings, card, onceOnly, denyPatterns).ok) return false;
+    if (!M.decide(settings, card, onceOnly).ok) return false;
     if (!target || !buttons.data) return true;
     const again = findAllowButtons(node);
     return M.samePick(buttons, again, target) || target.getAttribute('role') === 'menuitem';
@@ -288,7 +285,7 @@
       const policy = preview.getAttribute(POLICY_ATTR) || '';
       const card = { ...M.parseCard(labelOf(preview), '', policy, preview.getAttribute(SITE_ATTR) || ''), purchase, text: labelOf(preview), attrs: {} };
       const key = M.cardKey(card);
-      if (!M.decide(settings, card, onceAllowed(key), denyPatterns).ok) continue;
+      if (!M.decide(settings, card, onceAllowed(key)).ok) continue;
       if (canExpand && !trusted && settings.openBackground && now - (handledAt.get(preview) || 0) >= RETRY_AFTER_MS) {
         handledAt.set(preview, now);
         preview.click();
@@ -343,7 +340,7 @@
       if (card.approvalId) seenIds.add(card.approvalId);
       if (handledElsewhere(buttons, key, now)) { trusted++; busy.add(buttons.body); continue; }
       const onceOnly = onceAllowed(key);
-      const d = M.decide(settings, card, onceOnly, denyPatterns);
+      const d = M.decide(settings, card, onceOnly);
       const target = M.clickTarget(buttons, settings.preferAlways && !onceOnly);
       if (!d.ok || !target) {
         pending++;
@@ -465,13 +462,12 @@
     if (!hasChrome) { scan(); return; }
     Promise.all([
       chrome.storage.sync.get(null),
-      chrome.storage.local.get({ allowOnce: [], maaDenyPatterns: null, maaApprovals: 0, maaEnabled: null }),
+      chrome.storage.local.get({ allowOnce: [], maaApprovals: 0, maaEnabled: null }),
     ]).then(([sync, local]) => {
       // 1.0.0 of this extension stored its switch as local maaEnabled; carry it over once.
       if (sync.enabled === undefined && typeof local.maaEnabled === 'boolean') sync.enabled = local.maaEnabled;
       applySync(sync);
       allowOnce = Array.isArray(local.allowOnce) ? local.allowOnce : [];
-      if (Array.isArray(local.maaDenyPatterns)) denyPatterns = M.compilePatterns(local.maaDenyPatterns);
       approvedCount = Number(local.maaApprovals) || 0;
       scan();
     }).catch(() => scan());
@@ -482,7 +478,6 @@
       }
       if (area === 'local') {
         if (ch.allowOnce) { allowOnce = ch.allowOnce.newValue || []; for (const k of [...usedOnce]) if (!allowOnce.includes(k)) usedOnce.delete(k); }
-        if (ch.maaDenyPatterns) denyPatterns = M.compilePatterns(Array.isArray(ch.maaDenyPatterns.newValue) ? ch.maaDenyPatterns.newValue : M.DEFAULT_DENY_PATTERNS);
       }
       blockedBanner = { text: '', at: 0 };
       lastReviewAt = 0;

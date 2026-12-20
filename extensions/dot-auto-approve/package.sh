@@ -10,5 +10,5 @@ rm -f "$OUT"
 # Regenerate shared.js from extensions/shared when building inside the repo.
 if [ -f ../shared/sync.js ]; then node ../shared/sync.js; fi
 node --test test/*.test.mjs
-zip -qr "$OUT" manifest.json shared.js nudge.js content.js popup.html popup.js icons README.md
+zip -qr "$OUT" manifest.json payment-hold.js shared.js nudge.js content.js popup.html popup.js icons README.md
 echo "Packaged $OUT"

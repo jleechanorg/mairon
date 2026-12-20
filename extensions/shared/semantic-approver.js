@@ -46,17 +46,6 @@ const SemanticApprover = (() => {
     'let .{0,40} (use|access|run|connect)', 'needs? (your )?(approval|permission)', 'elicitation',
   ];
 
-  // Strict safety denylist: these cards are never auto-approved.
-  const DENY_RULES = [
-    ['purchase', /\b(purchase|purchases|buy|buying|checkout|check out|payment|payments|pay|paying|billing|billed|subscribe|subscription|upgrade (to )?(plus|pro|team|business)|add (a )?(payment|card)|credit card|debit card|stripe|paypal|invoice|pricing|place (an )?order|order now|wallet|top[- ]?up|add credits)\b/i],
-    ['destructive', /\b(delete|deletes|deleting|deletion|remove|removes|removing|erase|erases|destroy|reset|wipe|trash|permanently|archive all|clear (all|history)|drop (table|database)|truncate)\b/i],
-    ['sign-out', /\b(sign[ -]?out|log[ -]?out|signing out|logging out|log out of|sign out of)\b/i],
-    ['revoke', /\b(revok\w*|disconnect\w*|unlink|deauthori[sz]e|remove access)\b/i],
-    ['external-send', /\b(send|sends|sending|publish|publishes|publishing|post|posts|posting|tweet|share publicly|submit (the |an |this )?(email|form|message)|e-?mail (to|send)|direct message|\bdm\b|reply to|forward)\b/i],
-    ['account-security', /\b(change password|password|two[- ]factor|2fa|api key|secret key|security settings)\b/i],
-    ['destructive-command', /(\brm\s+(-[a-z]+\s+)*-[a-z]*r|\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f|push\b[^\n]*\s(--force(?!-with-lease)\b|-f\b))|\bforce[\s-]?push|\bsudo\b|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|\bkubectl\s+delete\b)/i],
-  ];
-
   // options: { name, marker, storageKey, badgeColor, windowPrefix, rules }
   // rules: optional { chat: RegExp, allowExtra: string[], approvalContextExtra: string[] }
   function createSemanticApprover(options) {
@@ -80,15 +69,6 @@ const SemanticApprover = (() => {
       return '';
     }
 
-    function denylistReason(text) {
-      const t = cleanText(text);
-      for (const [name, re] of DENY_RULES) {
-        const m = t.match(re);
-        if (m) return name + ': ' + m[0];
-      }
-      return null;
-    }
-
     function hasApprovalContext(text) {
       return APPROVAL_CONTEXT_RE.test(cleanText(text));
     }
@@ -107,8 +87,9 @@ const SemanticApprover = (() => {
       // or when it has an allow-type button and explicit approval wording.
       if (!(strong && (hasDeny || context)) && !(positives.length && hasDeny && context)) return null;
       if (!s.enabled) return { hold: 'disabled', pending: true };
-      const deny = denylistReason(cardText + ' ' + buttons.map(b => cleanLabel(b.label)).join(' '));
-      if (deny) return { hold: deny, pending: true };
+      const payText = cardText + ' ' + buttons.map(b => cleanLabel(b.label)).join(' ');
+      const hold = (typeof globalThis !== 'undefined' && globalThis.PaymentHold) || (typeof PaymentHold !== 'undefined' && PaymentHold) || null;
+      if (hold && hold.isPaymentText(payText)) return { hold: 'payment: ' + hold.paymentMatch(payText), pending: true };
       if (s.mode === 'strict' && !context) return { hold: 'strict mode: no explicit approval wording', pending: true };
       const pick = (role) => { const x = positives.find(p => p.r === role); return x ? x.i : -1; };
       let idx = -1;
@@ -136,9 +117,9 @@ const SemanticApprover = (() => {
     }
 
     const api = {
-      VERSION: opts.version || VERSION, SETTINGS_DEFAULTS, LIMITS, DENY_RULES,
+      VERSION: opts.version || VERSION, SETTINGS_DEFAULTS, LIMITS,
       ALWAYS_RE, ONCE_RE, ALLOW_RE, WEAK_RE, DENY_RE, APPROVAL_CONTEXT_RE,
-      cleanText, cleanLabel, classifyLabel, denylistReason, hasApprovalContext, chooseTarget, sanitizeSettings, cardKey,
+      cleanText, cleanLabel, classifyLabel, hasApprovalContext, chooseTarget, sanitizeSettings, cardKey,
       name: opts.name, marker: opts.marker, storageKey: opts.storageKey, badgeColor: opts.badgeColor, windowPrefix: opts.windowPrefix,
     };
     if (CHAT_RE) api.CHAT_RE = CHAT_RE;
@@ -470,4 +451,11 @@ const SemanticApprover = (() => {
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.SemanticApprover = SemanticApprover;
-if (typeof module !== 'undefined' && module.exports) module.exports = SemanticApprover;
+if (typeof module !== 'undefined' && module.exports) {
+  if (typeof globalThis.PaymentHold === 'undefined') {
+    try { globalThis.PaymentHold = require('./payment-hold.js'); } catch (_) {
+      try { globalThis.PaymentHold = require('../shared/payment-hold.js'); } catch (_) {}
+    }
+  }
+  module.exports = SemanticApprover;
+}

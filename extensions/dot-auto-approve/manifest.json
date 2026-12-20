@@ -28,6 +28,7 @@
         "https://chat.openai.com/*"
       ],
       "js": [
+        "payment-hold.js",
         "shared.js",
         "nudge.js",
         "content.js"

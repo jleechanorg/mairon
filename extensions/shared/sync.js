@@ -14,6 +14,8 @@ const NUDGE_PATH = path.join(SHARED_DIR, 'nudge-mode.js');
 const CONFIG_NAME = 'approver.config.js';
 const OUTPUT_NAME = 'shared.js';
 const NUDGE_OUTPUT = 'nudge.js';
+const PAYMENT_PATH = path.join(SHARED_DIR, 'payment-hold.js');
+const PAYMENT_OUTPUT = 'payment-hold.js';
 const ALL_EXTENSIONS = ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve'];
 
 function serialize(value, indent = 0) {
@@ -54,17 +56,25 @@ function buildSharedSource(coreSource, configRelativePath, config) {
   ].join('\n');
 }
 
-function syncNudge({ write = true } = {}) {
-  const source = fs.readFileSync(NUDGE_PATH, 'utf8');
+function syncFile(sourcePath, outputName, { write = true } = {}) {
+  const source = fs.readFileSync(sourcePath, 'utf8');
   const results = [];
   for (const ext of ALL_EXTENSIONS) {
-    const outPath = path.join(EXTENSIONS_DIR, ext, NUDGE_OUTPUT);
+    const outPath = path.join(EXTENSIONS_DIR, ext, outputName);
     results.push({ extension: ext, outPath, source });
     if (write && (!fs.existsSync(outPath) || fs.readFileSync(outPath, 'utf8') !== source)) {
       fs.writeFileSync(outPath, source);
     }
   }
   return results;
+}
+
+function syncNudge(options = {}) {
+  return syncFile(NUDGE_PATH, NUDGE_OUTPUT, options);
+}
+
+function syncPaymentHold(options = {}) {
+  return syncFile(PAYMENT_PATH, PAYMENT_OUTPUT, options);
 }
 
 function syncAll({ write = true } = {}) {
@@ -94,7 +104,7 @@ if (require.main === module) {
     console.error('Usage: node extensions/shared/sync.js [--check]');
     process.exitCode = 2;
   } else {
-    for (const result of syncAll({ write: !check }).concat(syncNudge({ write: !check }))) {
+    for (const result of syncAll({ write: !check }).concat(syncNudge({ write: !check })).concat(syncPaymentHold({ write: !check }))) {
       if (check) {
         const current = fs.existsSync(result.outPath) && fs.readFileSync(result.outPath, 'utf8') === result.source;
         if (!current) {
@@ -110,4 +120,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { syncAll, syncNudge, buildSharedSource, serialize };
+module.exports = { syncAll, syncNudge, syncPaymentHold, buildSharedSource, serialize };

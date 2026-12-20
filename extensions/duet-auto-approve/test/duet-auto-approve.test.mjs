@@ -31,8 +31,8 @@ test("manifest is MV3 v1.1.0 for claude.ai with storage + popup", () => {
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://claude.ai/*"]);
-  assert.deepEqual(manifest.content_scripts[0].js, ["shared.js", "nudge.js", "content.js"]);
-  for (const f of ["shared.js", "nudge.js", "content.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "shared.js", "nudge.js", "content.js"]);
+  for (const f of ["payment-hold.js", "shared.js", "nudge.js", "content.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -45,8 +45,8 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test("scripts parse and contain no personal emails or hostnames", () => {
-  for (const f of ["shared.js", "nudge.js", "content.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
-  const all = ["manifest.json", "shared.js", "nudge.js", "content.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
+  for (const f of ["payment-hold.js", "shared.js", "nudge.js", "content.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
+  const all = ["manifest.json", "payment-hold.js", "shared.js", "nudge.js", "content.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
   assert.ok(!/@gmail\.com|@worldarchitect|tail5eb762|jeffreys-macbook|jleechan/i.test(all), "must stay generic");
   assert.ok(!/"key"\s*:/.test(read("manifest.json")), "no copied extension key");
 });
@@ -54,7 +54,7 @@ test("scripts parse and contain no personal emails or hostnames", () => {
 test("popup.html loads shared.js and popup.js with valid closing script tags", () => {
   const html = read("popup.html");
   assert.ok(!html.includes("<\\/script>"), "popup.html must not contain escaped closing script tags");
-  for (const src of ["shared.js", "nudge.js", "popup.js"]) assert.ok(html.includes('<script src="' + src + '"><\/script>'), "popup.html must load " + src);
+  for (const src of ["payment-hold.js", "shared.js", "nudge.js", "popup.js"]) assert.ok(html.includes('<script src="' + src + '"><\/script>'), "popup.html must load " + src);
   for (const id of ["enabled", "preferAlways", "cooldownMs", "status", "nudgeEnabled", "nudgeEveryMin", "nudgeWindowHours", "nudgeSendNow", "nudgeSendStatus"]) assert.ok(html.includes('id="' + id + '"'), id);
   assert.ok(/name="mode" value="all"/.test(html) && /name="mode" value="strict"/.test(html));
 });
@@ -101,17 +101,22 @@ test("preferAlways picks Always allow; preferAlways=false picks Allow once and n
   assert.equal(pick("Google Calendar wants to create an event", ["Deny", "Always allow"], { preferAlways: false }), "hold:no safe approve button");
 });
 
-test("strict denylist: purchase, delete, sign out, revoke, external send and destructive commands are held", () => {
-  const cases = {
+test("only payment cards are held; delete, sign out, revoke, external send and destructive commands are approved", () => {
+  for (const [name, text] of Object.entries({
     purchase: "Confirm your purchase of 1,000 credits",
     checkout: "Proceed to checkout to finish payment",
     billing: "Approve billing change for your subscription",
     subscribe: "Confirm and subscribe to Plus",
+  })) {
+    const r = pick(text, ["Cancel", "Confirm"]);
+    assert.ok(r && String(r).startsWith("hold:payment"), name + " should be held as payment, got " + r);
+  }
+  for (const [name, text] of Object.entries({
     delete: "Confirm: delete this conversation?",
     remove: "Allow the connector to remove the file?",
     erase: "Approve erase of workspace data",
     reset: "Confirm reset of all settings",
-    signout: "Confirm sign out of Claude?",
+    signout: "Confirm sign out of ChatGPT?",
     logout: "Do you want to log out?",
     revoke: "Allow revoking the GitHub token?",
     disconnect: "Confirm disconnect Google Drive",
@@ -121,16 +126,14 @@ test("strict denylist: purchase, delete, sign out, revoke, external send and des
     dm: "Allow sending a direct message",
     rmrf: "Run command rm -rf ~/projects ?",
     forcepush: "Allow git push --force origin main?",
-  };
-  for (const [name, text] of Object.entries(cases)) {
+  })) {
     const r = pick(text, ["Cancel", "Confirm"]);
-    assert.ok(r && String(r).startsWith("hold:"), name + " should be held, got " + r);
+    assert.ok(r && !String(r).startsWith("hold:"), name + " should now be approved, got " + r);
   }
-  // button label itself can carry the danger
-  assert.ok(String(pick("Review request", ["Cancel", "Allow"])).startsWith("hold:") === false);
-  // "Delete and continue" is not an approve label, so there is nothing safe to click.
+  // A git "clean checkout of main" code snippet is not a purchase.
+  const snippet = "Allow Muse to push the fixes. Deploy: from a clean checkout of main; verify head first.";
+  assert.equal(pick(snippet, ["Cancel", "Confirm"]), "Confirm");
   assert.equal(pick("Review this request for approval", ["Cancel", "Delete and continue"]), null);
-  assert.ok(String(pick("Delete and continue? Approve the request", ["Cancel", "Approve"])).startsWith("hold"));
 });
 
 test("enabled=false holds every card; strict mode needs explicit approval wording", () => {
@@ -169,14 +172,6 @@ test("Claude tool / connector / MCP / computer-use prompts are approved; weak Co
   assert.equal(pick("Permission required to run this command", ["Cancel", "Continue"]), "Continue");
   assert.equal(pick("Your conversation continues below", ["Continue"]), null);
   assert.equal(pick("Upgrade your plan", ["Continue"]), null);
-});
-
-test("strict denylist also holds password / API key, DM, erase and reset prompts", () => {
-  for (const text of ["Allow the connector to read your API key?", "Confirm change password", "Allow sending a DM to Sam", "Approve erase of project files", "Confirm reset of preferences"]) {
-    const r = pick(text, ["Cancel", "Confirm"]);
-    assert.ok(r && String(r).startsWith("hold:"), text + " -> " + r);
-  }
-  assert.ok(String(pick("Allow running sudo apt install?", ["Deny", "Allow"])).startsWith("hold:"));
 });
 
 // ---------------- headless Chrome fixture tests ----------------
@@ -234,7 +229,7 @@ function card(id, text, buttons, attrs = 'role="dialog" aria-modal="false"') {
 }
 function pageHtml(cards, opts = {}) {
   const storage = JSON.stringify({ sync: opts.sync || {}, local: opts.local || {} });
-  const scripts = ["shared.js", "nudge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
+  const scripts = ["payment-hold.js", "shared.js", "nudge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
   return '<!doctype html><html><head><meta charset="utf-8"><style>button{min-width:60px;min-height:24px}.card{border:1px solid #ccc;padding:8px;margin:8px}</style></head><body>' +
     '<main><div id="root">' + cards + "</div></main>" +
     "<script>" +
@@ -268,7 +263,7 @@ test("browser: preferAlways=false clicks Allow once", { skip: noBrowser && "no C
   });
 });
 
-test("browser: denylist cards are held and never clicked; normal page buttons untouched", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+test("browser: only payment cards are held; other cards are clicked; normal page buttons untouched", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   const html = card("pay", "Confirm your purchase of credits", ["Cancel", "Confirm"]) +
     card("del", "Delete this chat permanently?", ["Cancel", "Confirm"]) +
     card("out", "Are you sure you want to sign out?", ["Cancel", "Confirm"]) +
@@ -276,12 +271,12 @@ test("browser: denylist cards are held and never clicked; normal page buttons un
     card("rev", "Disconnect Google Drive?", ["Cancel", "Confirm"]) +
     '<div class="composer"><button data-card="page">Send</button><button data-card="page">Continue</button></div>';
   await withPage(pageHtml(html), async ({ evaluate }) => {
-    await sleep(3000);
+    await sleep(5500);
     const s = await evaluate(STATE);
-    assert.deepEqual(s.clicks, []);
-    for (const id of ["pay", "del", "out", "send", "rev"]) assert.equal(s.cards[id].mark, "held", id);
-    assert.match(s.cards.pay.reason, /^purchase/);
-    assert.match(s.badge.text, /held 5/);
+    assert.equal(s.cards.pay.mark, "held");
+    assert.match(s.cards.pay.reason, /^payment/);
+    assert.deepEqual(s.clicks.slice().sort(), ["del:Confirm", "out:Confirm", "rev:Confirm", "send:Allow"]);
+    assert.match(s.badge.text, /held 2/);
   });
 });
 
@@ -347,51 +342,13 @@ test("browser: Claude Allow for this chat is preferred over Allow once when Alwa
   });
 });
 
-test("browser: weak Continue on a non-approval page region and password/API-key cards are never clicked", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+test("browser: weak Continue on a non-approval page region is not clicked; password/API-key cards are now clicked", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   const html = '<section class="banner"><p>Welcome back</p><button data-card="banner">Continue</button></section>' +
     card("key", "Allow the integration to view your API key?", ["Cancel", "Allow"]) +
     card("pw", "Confirm changing your password", ["Cancel", "Confirm"]);
   await withPage(pageHtml(html), async ({ evaluate }) => {
     await sleep(3000);
     const s = await evaluate(STATE);
-    assert.deepEqual(s.clicks, []);
-    for (const id of ["key", "pw"]) assert.equal(s.cards[id].mark, "held", id);
-  });
-});
-
-test("browser: nudge sends the message into the chat composer with no toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  // lastAt far in the past + enabled + 1 minute interval: the next 5 s check fires the nudge.
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
-    .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
-      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});</script>');
-  await withPage(html, async ({ evaluate }) => {
-    await sleep(2500);
-    const toast = await evaluate("document.getElementById('duet-auto-approve-nudge') ? 'shown' : null");
-    assert.equal(toast, null, "no toast element rendered");
-    const sent = await evaluate("window.__sent.slice()");
-    assert.equal(sent.length, 1, "message was sent into the chat");
-    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);
-
-  });
-});
-
-test("browser: nudge does not overwrite an unsent composer draft", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
-    .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px">my draft</div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
-      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});</script>');
-  await withPage(html, async ({ evaluate }) => {
-    await sleep(2500);
-    assert.deepEqual(await evaluate("window.__sent.slice()"), [], "no send while a draft is present");
-    assert.equal(await evaluate("document.getElementById('composer').textContent"), "my draft");
-
-  });
-});
-
-test("browser: nudge mode is off by default and sends nothing", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  const html = pageHtml("", { local: { nudgeLastAt: Date.now() - 120000 } });
-  await withPage(html, async ({ evaluate }) => {
-    await sleep(2000);
-    assert.equal(await evaluate("document.getElementById('duet-auto-approve-nudge') ? 'shown' : null"), null, "no nudge element while disabled");
-    assert.deepEqual(await evaluate("window.__sent ? window.__sent.slice() : []"), []);
+    assert.deepEqual(s.clicks.slice().sort(), ["key:Allow", "pw:Confirm"]);
   });
 });

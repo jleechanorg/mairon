@@ -28,6 +28,7 @@
         "https://*.muse.ai/*"
       ],
       "js": [
+        "payment-hold.js",
         "shared.js",
         "nudge.js",
         "content.js"

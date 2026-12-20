@@ -29,10 +29,10 @@ test("manifest is MV3 v2.1.0 and uses the real Muse URL patterns from 1.6.0", ()
   const iso = manifest.content_scripts.find((c) => !c.world);
   const main = manifest.content_scripts.find((c) => c.world === "MAIN");
   assert.deepEqual(iso.matches, ["https://muse.ai/*", "https://*.muse.ai/*"]);
-  assert.deepEqual(iso.js, ["shared.js", "nudge.js", "content.js"]);
+  assert.deepEqual(iso.js, ["payment-hold.js", "shared.js", "nudge.js", "content.js"]);
   assert.deepEqual(main.matches, ["https://muse.ai/*", "https://*.muse.ai/*"]);
   assert.deepEqual(main.js, ["bridge.js"]);
-  for (const f of ["shared.js", "nudge.js", "content.js", "bridge.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  for (const f of ["payment-hold.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -45,8 +45,8 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test("scripts parse and contain no personal emails or hostnames", () => {
-  for (const f of ["shared.js", "nudge.js", "content.js", "bridge.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
-  const all = ["manifest.json", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
+  for (const f of ["payment-hold.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
+  const all = ["manifest.json", "payment-hold.js", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
   assert.ok(!/@gmail\.com|@worldarchitect|tail5eb762|jeffreys-macbook|jleechan/i.test(all), "must stay generic");
   assert.ok(!/"key"\s*:/.test(read("manifest.json")), "no copied extension key");
 });
@@ -90,23 +90,22 @@ test("mode trusted only approves trusted sites/chats/actions (with subdomain + c
   assert.equal(M.decide(S({ mode: "trusted", actions: [{ title: "Send email", on: true, chats: [] }] }), action("Send email"), false).ok, true);
 });
 
-test("purchases are held in every mode; 'just this once' allows one", () => {
+test("payment cards are held in every mode; destructive commands are approved; 'just this once' allows a payment", () => {
   for (const title of ["Allow Muse to proceed to checkout?", "Confirm purchase of Pro plan", "Place an order on shop.example", "結帳 example.com"]) {
-    assert.equal(M.decide(S(), action(title), false).reason, "purchase", title);
+    const r = M.decide(S(), action(title), false);
+    assert.equal(r.ok, false, title);
+    assert.match(r.reason, /^payment/, title);
   }
-  assert.equal(M.decide(S(), { ...action("Continue"), purchase: true }, false).reason, "purchase");
-  assert.equal(M.decide(S(), { ...action("Continue"), attrs: { "data-maa-purchase": "1" } }, false).reason, "purchase");
+  assert.equal(M.decide(S(), { ...action("Continue"), purchase: true }, false).reason, "payment");
+  assert.equal(M.decide(S(), { ...action("Continue"), attrs: { "data-maa-purchase": "1" } }, false).reason, "payment");
   assert.equal(M.decide(S(), action("Confirm payment with your credit card"), false).ok, false);
   assert.equal(M.decide(S(), action("Allow Muse to proceed to checkout?"), true).ok, true);
-});
-
-test("destructive shell/git commands are held; configurable denylist overrides defaults", () => {
-  for (const t of ["Allow Muse to run: rm -rf ./build", "Allow Muse to run git reset --hard HEAD~3", "Allow Muse to run git checkout -f main", "Allow Muse to force-push to origin main", "git push --force origin main"]) {
-    assert.match(M.decide(S(), action("Run command", t), false).reason, /^denylist match/, t);
+  // Destructive shell/git actions are no longer held.
+  for (const t of ["Allow Muse to run: rm -rf ./build", "Allow Muse to run git reset --hard HEAD~3", "Allow Muse to force-push to origin main", "git push --force origin main"]) {
+    assert.equal(M.decide(S(), action("Run command", t), false).ok, true, t);
   }
-  assert.equal(M.decide(S(), action("Run command", "git push --force-with-lease origin main"), false).ok, true);
-  const custom = M.compilePatterns(["example\\.com"]);
-  assert.equal(M.decide(S(), { ...site("example.com"), text: "Allow Muse to access example.com?" }, false, custom).ok, false);
+  // A git "clean checkout of main" snippet is not a purchase.
+  assert.equal(M.decide(S(), action("Run command", "Deploy: from a clean checkout of main; verify head first."), false).ok, true);
   assert.equal(M.decide(S({ enabled: false }), site("example.com"), false).reason, "disabled");
 });
 
@@ -203,7 +202,7 @@ function card(id, text, buttons, extra = "") {
 
 function pageHtml(cards, opts = {}) {
   const storage = JSON.stringify({ sync: opts.sync || {}, local: opts.local || {} });
-  const scripts = ["shared.js", "nudge.js", "bridge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
+  const scripts = ["payment-hold.js", "shared.js", "nudge.js", "bridge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
   return '<!doctype html><html><head><meta charset="utf-8"><style>button{min-width:60px;min-height:24px}</style></head><body>' +
     '<div id="root">' + cards + "</div>" +
     "<script>" +
@@ -240,7 +239,7 @@ test("browser: preferAlways=false clicks Allow once instead of Always allow", { 
   });
 });
 
-test("browser: purchases, destructive commands and data-maa-purchase cards are held", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+test("browser: payment cards and data-maa-purchase cards are held; destructive command cards are approved", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   await withPage(pageHtml(
     card("buy", "Allow Muse to proceed to checkout and complete your purchase?", ["Deny", "Allow"]) +
     card("rm", "Run command? Allow Muse to run a shell command.", ["Deny", { label: "Run", primary: true }]).replace("</div></div>", "<pre>rm -rf ./build</pre></div></div>") +
@@ -248,15 +247,16 @@ test("browser: purchases, destructive commands and data-maa-purchase cards are h
     card("datap", "Allow Muse to continue with this request?", ["Deny", "Allow"], 'data-maa-purchase="1"') +
     card("ok", "Allow Muse to access example.com?", ["Deny", "Allow"])
   ), async ({ evaluate }) => {
-    await sleep(2200);
+    await sleep(2500);
     const s = await evaluate(STATE);
-    assert.deepEqual(s.clicks, ["ok:Allow"]);
-    for (const id of ["buy", "rm", "hard", "datap"]) {
+    assert.ok(s.clicks.includes("ok:Allow"), "ok clicked");
+    assert.ok(!s.clicks.includes("buy:Allow"), "payment card not clicked");
+    assert.ok(!s.clicks.includes("datap:Allow"), "data-maa-purchase card not clicked");
+    for (const id of ["buy", "datap"]) {
       assert.equal(s.cards[id].mark, "held", id + " held");
-      assert.ok(s.cards[id].reason, id + " reason");
+      assert.match(s.cards[id].reason, /payment/);
     }
-    assert.match(s.cards.buy.reason, /purchase/);
-    assert.match(s.badge.text, /held 3/);
+    assert.match(s.badge.text, /held 2/);
   });
 });
 

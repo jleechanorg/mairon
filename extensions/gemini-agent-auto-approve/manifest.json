@@ -27,6 +27,7 @@
         "https://gemini.google.com/*"
       ],
       "js": [
+        "payment-hold.js",
         "nudge.js",
         "content.js"
       ],

@@ -22,58 +22,18 @@
   const USER_IDLE_MS = 8000;           // grace window after the user typed/clicked before switching tasks
   const MAX_SIDEBAR_OPENS = 3;         // give up (long cooldown) on a task that keeps needing approval
 
-  // Commands we never auto-approve. Anything matching is left for a human.
-  const DENY_PATTERNS = [
-    /\bsudo\b/i,
-    /\bmkfs\b|\bdiskutil\s+(erase|partition)/i,
-    /\bdd\s+if=/i,
-    /\bgit\s+push\b[^\n]*\s(--force(?!-with-lease)|-f)\b/i,
-    /refs\/heads\/(main|master)[\s\S]{0,200}?\bforce=true/i,
-    /\bgit\s+(reset\s+--hard|clean\s+-[a-z]*f)/i,
-    /\bgh\s+repo\s+(delete|rename|archive)/i,
-    /\bgh\s+api\b[^\n]*(-X|--method)\s+DELETE/i,
-    /\bgit\s+branch\s+-D\b/,
-    /\b(drop|truncate)\s+(table|database|schema)\b/i,
-    /\bgcloud\b[^\n]*\b(delete|destroy)\b/i,
-    /\bkubectl\s+delete\b/i,
-    /\bshutdown\b|\breboot\b/i,
-    /\b(curl|wget)\b[^\n]*\|\s*(ba)?sh\b/i,
-    /\bchmod\s+-R\s+777\s+\//i,
-    /\bsecurity\s+(find|dump)-/i,
-    /\bgh\s+auth\s+(token|logout)/i,
-    /\b(log\s?out|sign\s?out)\b/i
-  ];
-
-  function isSafeTmpTarget(tok) {
-    const t = tok.replace(/^["']|["']$/g, "");
-    if (!t || t.includes("..") || t === "/tmp" || t === "/tmp/" || t === "/working_dir" || t === "/working_dir/") return false;
-    return /^(\/tmp\/[A-Za-z0-9._/@+-]+|\/working_dir\/[A-Za-z0-9._/@+-]+)$/.test(t);
+  function commandText(card) {
+    const t = card.innerText || "";
+    const a = t.search(/\n\s*Command\s*\n/);
+    const b = t.search(/Review actions and info/i);
+    if (a >= 0 && b > a) return t.slice(a, b);
+    return t;
   }
 
-  function hasDangerousRm(cmd) {
-    const parts = cmd.split(/(?:&&|\|\||;|\n|\|)/);
-    for (const part of parts) {
-      const m = part.match(/\brm\s+([^\n]+)/);
-      if (!m) continue;
-      const tokens = m[1].trim().split(/\s+/).filter(Boolean);
-      let hasR = false, hasF = false;
-      const targets = [];
-      for (const tok of tokens) {
-        if (tok === "--") continue;
-        if (tok.startsWith("-") && targets.length === 0) {
-          if (/[rR]/.test(tok) || tok === "--recursive") hasR = true;
-          if (/f/.test(tok) || tok === "--force") hasF = true;
-        } else {
-          targets.push(tok);
-        }
-      }
-      if (hasR && hasF) {
-        if (targets.length === 0) return "rm -rf (no targets)";
-        for (const tgt of targets) {
-          if (!isSafeTmpTarget(tgt)) return "rm -rf outside /tmp or /working_dir: " + tgt;
-        }
-      }
-    }
+  // Payment holds: cards whose text matches a real payment/billing action are held.
+  function paymentReason(card) {
+    const t = commandText(card);
+    if (typeof PaymentHold !== 'undefined' && PaymentHold && PaymentHold.isPaymentText(t)) return 'payment: ' + PaymentHold.paymentMatch(t);
     return null;
   }
 
@@ -105,21 +65,6 @@
     return null;
   }
 
-  function commandText(card) {
-    const t = card.innerText || "";
-    const a = t.search(/\n\s*Command\s*\n/);
-    const b = t.search(/Review actions and info/i);
-    if (a >= 0 && b > a) return t.slice(a, b);
-    return t;
-  }
-
-  function denyReason(card) {
-    const cmd = commandText(card);
-    const rmWhy = hasDangerousRm(cmd);
-    if (rmWhy) return rmWhy;
-    for (const re of DENY_PATTERNS) if (re.test(cmd)) return String(re);
-    return null;
-  }
 
   function findCards() {
     const buttons = [...document.querySelectorAll('button, [role="button"]')];
@@ -138,7 +83,7 @@
   // Returns { pending, actionable, held }:
   //  pending    = visible approval cards (Allow + Don't allow)
   //  actionable = pending cards that are safe and still have click attempts left
-  //  held       = pending cards blocked by the denylist
+  //  held       = pending cards blocked by a payment hold
   function scanChat() {
     const cards = findCards();
     let pending = 0, actionable = 0, held = 0;
@@ -146,7 +91,7 @@
       const target = allow.find((b) => visible(b) && !disabled(b));
       if (!target || !deny.some(visible)) continue;
       pending++;
-      const reason = denyReason(card);
+      const reason = paymentReason(card);
       if (reason) held++;
       const st0 = attempts.get(card) || { n: 0 };
       if (!reason && st0.n < MAX_ATTEMPTS) actionable++;

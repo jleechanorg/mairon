@@ -17,7 +17,7 @@
   const MAX_UP = 12;
   const KEY_UP = 24;
   const MAX_FIBERS = 50000;
-  const PURCHASE_RE = /checkout|purchase|payment|billing/i;
+  const PURCHASE_RE = /(?:\b(?:purchase|purchases|payment|payments|billing|subscribe|subscription|stripe|paypal|invoice|credit card|debit card|place (?:an )?order|pay now)\b|(?:proceed|go)\s+to\s+checkout\b|\bcheckout\s+(?:page|screen|now|and pay)\b)/i;
   const MARK_EVENT = 'maa-mark';
   const MARK_REQUEST_ATTR = 'data-maa-mark-request';
   const MARKED_ATTR = 'data-maa-marked';

@@ -113,38 +113,40 @@ test('chooseTarget base matching, strict mode and disabled hold behaviour', () =
   }
 });
 
-test('denylist holds purchase, destructive, sign-out, revoke, external-send, credentials and destructive commands for both extensions', () => {
-  const cases = [
-    'Confirm your purchase of 1,000 credits',
-    'Proceed to checkout to finish payment',
-    'Approve billing change for your subscription',
-    'Confirm and subscribe to Plus',
-    'Confirm: delete this conversation?',
-    'Allow the connector to remove the file?',
-    'Approve erase of workspace data',
-    'Confirm reset of all settings',
-    'Confirm sign out of ChatGPT?',
-    'Do you want to log out?',
-    'Allow revoking the GitHub token?',
-    'Confirm disconnect Google Drive',
-    'Gmail wants to send an email to alex@example.com',
-    'Allow publishing this page?',
-    'X wants to post this tweet',
-    'Allow sending a direct message',
-    'Allow the connector to read your API key?',
-    'Confirm change password',
-    'Run command rm -rf ~/projects ?',
-    'Allow git push --force origin main?',
-    'Allow running sudo apt install?',
-  ];
+test('only payment cards are held; delete, sign-out, revoke, external send, credentials and destructive commands are auto-approved', () => {
   for (const D of [Dot, Duet]) {
-    for (const text of cases) {
+    for (const text of ['Confirm your purchase of 1,000 credits', 'Proceed to checkout to finish payment', 'Approve billing change for your subscription', 'Confirm and subscribe to Plus']) {
       const r = pick(D, text, ['Cancel', 'Confirm']);
-      assert.ok(r && String(r).startsWith('hold:'), D.name + ' should hold "' + text + '", got ' + r);
+      assert.ok(r && String(r).startsWith('hold:payment'), D.name + ' should hold payment card "' + text + '", got ' + r);
     }
+    for (const text of [
+      'Confirm: delete this conversation?',
+      'Allow the connector to remove the file?',
+      'Approve erase of workspace data',
+      'Confirm reset of all settings',
+      'Confirm sign out of ChatGPT?',
+      'Do you want to log out?',
+      'Allow revoking the GitHub token?',
+      'Confirm disconnect Google Drive',
+      'Gmail wants to send an email to alex@example.com',
+      'Allow publishing this page?',
+      'X wants to post this tweet',
+      'Allow sending a direct message',
+      'Allow the connector to read your API key?',
+      'Confirm change password',
+      'Run command rm -rf ~/projects ?',
+      'Allow git push --force origin main?',
+      'Allow running sudo apt install?',
+    ]) {
+      const r = pick(D, text, ['Cancel', 'Confirm']);
+      assert.ok(r && !String(r).startsWith('hold:'), D.name + ' should auto-approve "' + text + '", got ' + r);
+    }
+    // A git "clean checkout of main" snippet is not a purchase.
+    const checkoutText = 'Allow Muse to push the fixes. Deploy: from a clean checkout of main; verify head first.';
+    const r = pick(D, checkoutText, ['Cancel', 'Confirm']);
+    assert.ok(r && !String(r).startsWith('hold:'), 'git checkout text must not be held, got ' + r);
   }
-  assert.equal(Dot.denylistReason('Review request'), null);
-  assert.match(Duet.denylistReason('Confirm your purchase'), /^purchase: /);
+  assert.ok(!('denylistReason' in Dot), 'denylistReason removed');
 });
 
 test('sanitizeSettings clamps cooldown, rejects bad modes/types and keeps defaults for both extensions', () => {

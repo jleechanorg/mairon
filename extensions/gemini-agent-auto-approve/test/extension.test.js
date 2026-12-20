@@ -355,3 +355,18 @@ test("approves the open chat's own card before opening sidebar tasks", { skip: n
     assert.deepEqual(s.clicks, ["current", "good"]);
   });
 });
+
+test("browser: nudge toast appears in Gemini when nudge is enabled and the interval elapsed", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+  const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
+    '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + (Date.now() - 120000) + '}};window.__listeners=[];' +
+    'const mk=(area)=>({get:(q,cb)=>{const d=window.__store[area];const out=typeof q==="object"&&q?{...q}:{};for(const k of Object.keys(d))out[k]=d[k];if(cb){cb(out);return;}return Promise.resolve(out);},set:(o)=>{Object.assign(window.__store[area],o);}});' +
+    'window.chrome={runtime:{id:"test"},storage:{sync:mk("sync"),local:mk("local"),onChanged:{addListener:(f)=>window.__listeners.push(f)}}};</script>' +
+    "<script>" + nudgeSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "</body></html>";
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2500);
+    const text = await evaluate("(() => { const t = document.getElementById('gemini-agent-auto-approve-nudge'); return t ? t.textContent : null; })()");
+    assert.ok(text, "nudge toast appears");
+    assert.match(text, /last 4 hours of asks/);
+  });
+});

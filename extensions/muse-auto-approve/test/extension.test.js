@@ -343,3 +343,21 @@ test("popup.html loads shared.js and popup.js with valid closing script tags", (
     assert.ok(html.includes('<script src="' + src + '"></script>'), "popup.html must load " + src);
   }
 });
+
+test("browser: nudge toast appears once the interval elapses when nudge is enabled", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } });
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2500);
+    const text = await evaluate("(() => { const t = document.getElementById('muse-auto-approve-nudge'); return t ? t.textContent : null; })()");
+    assert.ok(text, "nudge toast appears");
+    assert.match(text, /last 4 hours of asks/);
+  });
+});
+
+test("browser: nudge mode is off by default and shows no toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const html = pageHtml("", { local: { nudgeLastAt: Date.now() - 120000 } });
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2000);
+    assert.equal(await evaluate("document.getElementById('muse-auto-approve-nudge') ? 'shown' : null"), null, "no toast while nudge is disabled");
+  });
+});

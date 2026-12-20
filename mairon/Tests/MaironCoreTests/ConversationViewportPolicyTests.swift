@@ -269,7 +269,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent)
     }
 
-    func testConfirmedNoticeSurvivesProgrammaticHideButNotQuickManualVisit() throws {
+    func testProgrammaticVisibilityDoesNotDismissConfirmedNotice() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
         let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
@@ -280,16 +280,34 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertTrue(policy.hasNewContent)
         XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
                                    bottom: bottom, motion: .programmatic))
-        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertTrue(policy.hasNewContent, "a programmatic pass over bottom must not hide or consume the notice")
         XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
                                    bottom: away, motion: .programmatic))
-        XCTAssertTrue(policy.hasNewContent, "a programmatic pass over the bottom only hides")
+        XCTAssertTrue(policy.hasNewContent)
         XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
                                    bottom: bottom, motion: .reading))
         XCTAssertFalse(policy.hasNewContent)
         XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
                                    bottom: away, motion: .reading))
         XCTAssertFalse(policy.hasNewContent, "a real bottom visit consumes the notice even without an idle phase")
+    }
+
+    func testFirstProgrammaticAwayThenManualBottomCannotResurrectNotice() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        let bottom = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .programmatic))
+        XCTAssertFalse(policy.hasNewContent, "the initial motion sample must not flash a new pill")
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "the real manual crossing must be consumed before a fast reversal")
     }
 
     func testIncomingAtFirstAuthoritativeCatchUpCancelsDeferredPlacement() throws {

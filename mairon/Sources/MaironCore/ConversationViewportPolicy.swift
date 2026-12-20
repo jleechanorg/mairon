@@ -138,11 +138,17 @@ public struct ConversationViewportPolicy: Sendable {
                 pendingIncoming = false
                 confirmedAway = false
                 hasNewContent = false
-            } else if let visible = bottom.visible {
-                if foreground && !visible && (motion == .idle || motion == .reading) && pendingIncoming {
+            } else if foreground, let visible = bottom.visible {
+                if !visible && motion != .inFlight && pendingIncoming {
+                    // A measured off-bottom position can precede a manual
+                    // crossing, even if an animation was moving the viewport.
                     confirmedAway = true
                 }
-                hasNewContent = !visible && pendingIncoming
+                // Programmatic/in-flight frames never show or hide the pill.
+                // Reconcile its display only at rest or during real user motion.
+                if motion == .idle || motion == .reading {
+                    hasNewContent = !visible && pendingIncoming
+                }
             }
             // A retained crossing can have no current geometry; unknown is
             // never converted to evidence that the reader is away from bottom.

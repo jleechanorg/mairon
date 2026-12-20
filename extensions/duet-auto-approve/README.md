@@ -1,6 +1,8 @@
 # Duet Auto-Approve (MV3 Extension)
 
-Auto-clicks the approve button on Claude / Claude Duet tool, connector, MCP and computer-use approval prompts on `https://claude.ai/*`, with a strict safety denylist, cooldown and per-card deduplication, and a clickable on/off status badge (`Duet auto-approve: ON · N`).
+See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
+
+Auto-clicks the approve button on Claude / Claude Duet tool, connector, MCP and computer-use approval prompts on `https://claude.ai/*`, with a strict safety denylist, cooldown and per-card deduplication, and a clickable on/off status badge (`Duet auto-approve: ON · N`, with `· held M` appended while any cards are held).
 
 It follows the same architecture as [Dot Auto-Approve](../dot-auto-approve/) (semantic card detection, shared decision rules, cooldown, dedup, stuck-card cap, open Shadow DOM support, non-flashing badge, settings popup), adapted for Claude's approval buttons, including the session-scoped **Allow for this chat**.
 
@@ -17,7 +19,7 @@ Approval prompts are matched semantically, so the extension does not depend on C
    - **deny**: `Deny`, `Decline`, `Cancel`, `Reject`, `Not now`, `Don't allow`
 2. From an allow-type button, the card is the nearest `[role="dialog"]`, `[role="alertdialog"]`, `<dialog>`, approval-card container, or compact ancestor that also holds a deny/cancel button or approval wording (`wants to`, `permission`, `approve`, `connector`, `MCP`, `computer use`, `allow … to`, …). If that container is only the button row, it is widened to the ancestor that holds the prompt text.
 3. A card counts as an approval prompt only when an allow-type button is paired with a deny/cancel button or with explicit approval wording. Plain page buttons such as the composer's `Continue` are never clicked.
-4. The click target, when **Prefer "Always allow"** is on: `Always allow`, then `Allow for this chat`, then `Allow` / `Confirm` / `Approve`, then `Allow once`. With **Prefer "Always allow"** off, the target is `Allow once`, then `Allow` / `Confirm` / `Approve`; persistent grants (`Always allow`, `Allow for this chat`) are never clicked.
+4. The click target, when **Prefer "Always allow"** is on: `Always allow`, then `Allow for this chat`, then `Allow` / `Confirm` / `Approve`, then `Allow once`. With **Prefer "Always allow"** off, the target is `Allow once`, then `Allow` / `Confirm` / `Approve`; persistent grants (`Always allow`, `Allow for this chat`) are never clicked. A weak label (`Continue`, `Proceed`, `Run`, `Yes`, `OK`) is clicked only when no stronger approve button is available and the card has a deny button and explicit approval wording.
 
 Buttons and cards inside open shadow roots are included.
 
@@ -38,7 +40,7 @@ A card is **held** (never clicked, marked `data-duet-auto-approve="held"` with t
 - Global cooldown between automatic clicks (popup setting, default 1500 ms).
 - Per-card dedup: a clicked card is not clicked again for 6 s, including when it is re-rendered as a new element with the same text; after 3 attempts on a card that stays, it is left alone (`gave-up`).
 - The card is re-read right before clicking.
-- MutationObserver plus a 1.5 s interval fallback. The badge only updates the DOM when its text changes, so it does not flash.
+- MutationObserver plus a 1.5 s interval fallback. The badge writes to the DOM only when a value differs, so it does not flash.
 - One live instance per page: reloading the extension replaces the previous instance.
 
 ## Settings (toolbar popup)
@@ -48,8 +50,10 @@ A card is **held** (never clicked, marked `data-duet-auto-approve="held"` with t
 | Enabled | on | Master switch (also toggled by clicking the badge) |
 | Mode | all | `all`: every safe approval card. `strict`: only cards with explicit approval wording |
 | Prefer "Always allow" | on | Click `Always allow` (or `Allow for this chat`) when offered |
-| Cooldown (ms) | 1500 | Minimum gap between automatic clicks |
-| Approvals so far | – | Counter stored in `chrome.storage.local.duaApprovals` |
+| Cooldown (ms) | 1500 | Minimum gap between automatic clicks; accepted range 250–60000 (rounded and clamped) |
+| Approvals so far | – | Read-only count shown in the popup; stored in `chrome.storage.local.duaApprovals` |
+
+Settings (`enabled`, `mode`, `preferAlways`, `cooldownMs`) are stored in `chrome.storage.sync`.
 
 ## Files
 

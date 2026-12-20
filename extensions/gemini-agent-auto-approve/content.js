@@ -248,7 +248,7 @@
         sidebarOpen = null;
       } else if (chat.held > 0) {
         sidebarCooldown.set(o.key, now + SIDEBAR_COOLDOWN_MS);
-        lastAction = "sidebar: held by denylist, backing off " + o.key;
+        lastAction = "sidebar: held (payment), backing off " + o.key;
         sidebarOpen = null;
       } else if (chat.actionable > 0) {
         return; // in-chat scan is handling it

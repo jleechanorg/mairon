@@ -1,0 +1,167 @@
+'use strict';
+
+// Tests for the shared semantic auto-approve rules factory.
+// Run: node --test extensions/shared/test/*.test.js
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SHARED_DIR = path.join(__dirname, '..');
+const CORE_SRC = fs.readFileSync(path.join(SHARED_DIR, 'semantic-approver.js'), 'utf8');
+const Dot = require(path.join(SHARED_DIR, '..', 'dot-auto-approve', 'shared.js'));
+const Duet = require(path.join(SHARED_DIR, '..', 'duet-auto-approve', 'shared.js'));
+
+function loadCore() {
+  const mod = { exports: {} };
+  vm.runInNewContext(CORE_SRC, { module: mod, exports: mod.exports, globalThis: {} });
+  return mod.exports;
+}
+
+const make = (config) => loadCore().createSemanticApprover(config);
+const S = (D, o) => D.sanitizeSettings({ ...D.SETTINGS_DEFAULTS, ...(o || {}) });
+const B = (...labels) => labels.map((label) => ({ label }));
+const pick = (D, text, labels, o) => {
+  const r = D.chooseTarget(text, B(...labels), S(D, o));
+  if (!r) return null;
+  if (r.hold) return 'hold:' + r.hold;
+  return labels[r.target];
+};
+
+test("factory shape: VERSION, SETTINGS_DEFAULTS, LIMITS stay identical for Dot and Duet", () => {
+  for (const D of [Dot, Duet]) {
+    assert.equal(D.VERSION, '1.0.0');
+    assert.deepEqual(D.SETTINGS_DEFAULTS, { enabled: true, mode: 'all', preferAlways: true, cooldownMs: 1500 });
+    assert.deepEqual(D.LIMITS, { cooldownMin: 250, cooldownMax: 60000 });
+  }
+});
+
+test('classic script exposes createSemanticApprover on globalThis without Node module', () => {
+  const sandbox = {};
+  vm.runInNewContext(CORE_SRC, sandbox);
+  assert.equal(typeof sandbox.SemanticApprover.createSemanticApprover, 'function');
+  const custom = sandbox.SemanticApprover.createSemanticApprover({ name: 'Test', marker: 'test-approve', storageKey: 'tApprovals', badgeColor: 'rgb(1, 2, 3)', windowPrefix: '__testApprove', rules: {} });
+  assert.equal(custom.classifyLabel('Allow'), 'allow');
+  assert.equal(custom.classifyLabel('Allow for this chat'), '');
+  assert.equal(custom.CHAT_RE, undefined);
+});
+
+test('factory config wiring: name, marker, storageKey, badgeColor and windowPrefix', () => {
+  assert.equal(Dot.name, 'Dot');
+  assert.equal(Dot.marker, 'dot-auto-approve');
+  assert.equal(Dot.storageKey, 'daaApprovals');
+  assert.equal(Dot.badgeColor, 'rgb(16, 163, 127)');
+  assert.equal(Dot.windowPrefix, '__dotAutoApprove');
+  assert.equal(Duet.name, 'Duet');
+  assert.equal(Duet.marker, 'duet-auto-approve');
+  assert.equal(Duet.storageKey, 'duaApprovals');
+  assert.equal(Duet.badgeColor, 'rgb(193, 95, 60)');
+  assert.equal(Duet.windowPrefix, '__duetAutoApprove');
+});
+
+test('rules: dot vs duet label differences (chat role, Allow tool/Allow claude, MCP/computer use context)', () => {
+  for (const l of ['Allow for this chat', 'Allow for this conversation', 'Allow for this session', 'Allow for this task']) {
+    assert.equal(Dot.classifyLabel(l), '', l);
+    assert.equal(Duet.classifyLabel(l), 'chat', l);
+  }
+  assert.equal(Dot.classifyLabel('Allow tool'), '', 'dot base ALLOW_RE does not include "Allow tool"');
+  assert.equal(Duet.classifyLabel('Allow tool'), 'allow');
+  assert.equal(Dot.classifyLabel('Allow claude'), '');
+  assert.equal(Duet.classifyLabel('Allow claude'), 'allow');
+  assert.equal(Dot.hasApprovalContext('The MCP server is ready'), false);
+  assert.equal(Duet.hasApprovalContext('The MCP server is ready'), true);
+  assert.equal(Dot.hasApprovalContext('Computer use session requested'), false);
+  assert.equal(Duet.hasApprovalContext('Computer use session requested'), true);
+  // Shared base context still matches in both.
+  for (const D of [Dot, Duet]) assert.equal(D.hasApprovalContext('Gmail wants to read your inbox'), true);
+});
+
+test('chooseTarget order: duet prefers Always allow -> chat -> allow -> once; dot skips chat', () => {
+  const text = 'Allow Claude to use GitHub: search_repositories?';
+  assert.equal(pick(Duet, text, ['Deny', 'Allow once', 'Allow for this chat', 'Always allow']), 'Always allow');
+  assert.equal(pick(Duet, text, ['Deny', 'Allow once', 'Allow for this chat']), 'Allow for this chat');
+  assert.equal(pick(Duet, text, ['Deny', 'Allow for this chat', 'Allow']), 'Allow for this chat');
+  assert.equal(pick(Duet, text, ['Deny', 'Allow once', 'Allow for this chat', 'Always allow'], { preferAlways: false }), 'Allow once');
+  assert.equal(pick(Duet, text, ['Deny', 'Allow for this chat'], { preferAlways: false }), 'hold:no safe approve button');
+  // Dot has no chat role, so "Allow for this chat" is not an approve label for Dot at all.
+  assert.equal(pick(Dot, 'Allow Claude to use GitHub: search_repositories?', ['Deny', 'Allow for this chat', 'Allow']), 'Allow');
+  assert.equal(pick(Dot, 'Allow Claude to use GitHub: search_repositories?', ['Deny', 'Allow for this chat']), null);
+});
+
+test('chooseTarget order on the shared base: Always allow then Allow then Allow once; never persistent when preferAlways=false', () => {
+  const text = 'Google Calendar wants to create an event';
+  assert.equal(pick(Dot, text, ['Deny', 'Allow once', 'Allow', 'Always allow']), 'Always allow');
+  assert.equal(pick(Dot, text, ['Deny', 'Allow once', 'Allow']), 'Allow');
+  assert.equal(pick(Dot, text, ['Deny', 'Allow once']), 'Allow once');
+  assert.equal(pick(Dot, text, ['Deny', 'Always allow'], { preferAlways: false }), 'hold:no safe approve button');
+  assert.equal(pick(Dot, text, ['Deny', 'Allow once', 'Allow', 'Always allow'], { preferAlways: false }), 'Allow once');
+});
+
+test('chooseTarget base matching, strict mode and disabled hold behaviour', () => {
+  for (const D of [Dot, Duet]) {
+    assert.equal(pick(D, 'Gmail wants to read your inbox', ['Deny', 'Allow']), 'Allow');
+    assert.equal(pick(D, 'Allow Google Drive to access your files?', ['Cancel', 'Confirm']), 'Confirm');
+    assert.equal(pick(D, 'GitHub is asking for permission to create an issue', ['Decline', 'Approve']), 'Approve');
+    assert.equal(pick(D, 'Are you sure you want to continue?', ['Cancel', 'Continue']), 'Continue');
+    assert.equal(pick(D, 'Here is the summary of results', ['Continue']), null);
+    assert.equal(pick(D, 'Allow access?', ['Deny', 'Cancel']), null);
+    assert.equal(pick(D, 'Message actions', ['Reply', 'Copy']), null);
+    assert.equal(pick(D, 'Gmail wants to read your inbox', ['Deny', 'Allow'], { enabled: false }), 'hold:disabled');
+    assert.equal(pick(D, 'Continue with this step', ['Cancel', 'Allow'], { mode: 'strict' }), 'hold:strict mode: no explicit approval wording');
+    assert.equal(pick(D, 'Gmail wants to read your inbox', ['Deny', 'Allow'], { mode: 'strict' }), 'Allow');
+  }
+});
+
+test('denylist holds purchase, destructive, sign-out, revoke, external-send, credentials and destructive commands for both extensions', () => {
+  const cases = [
+    'Confirm your purchase of 1,000 credits',
+    'Proceed to checkout to finish payment',
+    'Approve billing change for your subscription',
+    'Confirm and subscribe to Plus',
+    'Confirm: delete this conversation?',
+    'Allow the connector to remove the file?',
+    'Approve erase of workspace data',
+    'Confirm reset of all settings',
+    'Confirm sign out of ChatGPT?',
+    'Do you want to log out?',
+    'Allow revoking the GitHub token?',
+    'Confirm disconnect Google Drive',
+    'Gmail wants to send an email to alex@example.com',
+    'Allow publishing this page?',
+    'X wants to post this tweet',
+    'Allow sending a direct message',
+    'Allow the connector to read your API key?',
+    'Confirm change password',
+    'Run command rm -rf ~/projects ?',
+    'Allow git push --force origin main?',
+    'Allow running sudo apt install?',
+  ];
+  for (const D of [Dot, Duet]) {
+    for (const text of cases) {
+      const r = pick(D, text, ['Cancel', 'Confirm']);
+      assert.ok(r && String(r).startsWith('hold:'), D.name + ' should hold "' + text + '", got ' + r);
+    }
+  }
+  assert.equal(Dot.denylistReason('Review request'), null);
+  assert.match(Duet.denylistReason('Confirm your purchase'), /^purchase: /);
+});
+
+test('sanitizeSettings clamps cooldown, rejects bad modes/types and keeps defaults for both extensions', () => {
+  for (const D of [Dot, Duet]) {
+    const S_ = (o) => S(D, o);
+    assert.deepEqual(S_({}), { enabled: true, mode: 'all', preferAlways: true, cooldownMs: 1500 });
+    assert.equal(S_({ cooldownMs: 10 }).cooldownMs, 250);
+    assert.equal(S_({ cooldownMs: 999999 }).cooldownMs, 60000);
+    assert.equal(S_({ cooldownMs: 'abc' }).cooldownMs, 1500);
+    assert.equal(S_({ cooldownMs: null }).cooldownMs, 1500);
+    assert.equal(S_({ cooldownMs: '' }).cooldownMs, 1500);
+    assert.equal(S_({ cooldownMs: '3000' }).cooldownMs, 3000);
+    assert.equal(S_({ mode: 'weird' }).mode, 'all');
+    assert.equal(S_({ mode: 'strict' }).mode, 'strict');
+    assert.equal(S_({ enabled: 'yes' }).enabled, true);
+    assert.equal(S_({ enabled: false }).enabled, false);
+    assert.equal(S_({ preferAlways: 'no' }).preferAlways, true);
+    assert.equal(D.cardKey('  Allow   Gmail?  '), 'allow gmail?');
+  }
+});

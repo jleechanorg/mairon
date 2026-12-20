@@ -14,7 +14,7 @@ install, update and safety notes also live in the
 |---|---|---|---|---|---|---|
 | [`dot-auto-approve/`](dot-auto-approve/README.md) | Dot Auto-Approve 1.0.0 | `https://chatgpt.com/*`, `https://chat.openai.com/*` | ChatGPT Dot tool, connector and action approval cards | Semantic button-label + context matching | Yes | `enabled`, `mode` (`all` / `strict`), `preferAlways`, `cooldownMs` (default 1500 ms; range 250–60000) in `chrome.storage.sync` |
 | [`duet-auto-approve/`](duet-auto-approve/README.md) | Duet Auto-Approve 1.0.0 | `https://claude.ai/*` | Claude / Claude Duet tool, connector, MCP and computer-use prompts, including **Allow for this chat** | Semantic button-label + context matching | Yes | `enabled`, `mode` (`all` / `strict`), `preferAlways`, `cooldownMs` (default 1500 ms; range 250–60000) in `chrome.storage.sync` |
-| [`gemini-agent-auto-approve/`](gemini-agent-auto-approve/README.md) | Gemini Agent Auto-Approve 1.2.0 | `https://gemini.google.com/*` | Gemini Agent **Run Command** cards (clicks **Allow**) | Card text (`flagged as potentially unsafe` + `Run Command`) | No | Badge toggle (`gaaEnabled`) and counter (`gaaApprovedCount`) in `chrome.storage.local` |
+| [`gemini-agent-auto-approve/`](gemini-agent-auto-approve/README.md) | Gemini Agent Auto-Approve 1.3.0 | `https://gemini.google.com/*` | Gemini Agent **Run Command** cards (clicks **Allow**) | Card text (`flagged as potentially unsafe` + `Run Command`) | No | Badge toggle (`gaaEnabled`) and counter (`gaaApprovedCount`) in `chrome.storage.local` |
 | [`muse-auto-approve/`](muse-auto-approve/README.md) | Muse Auto-Approve 2.0.0 | `https://muse.ai/*`, `https://*.muse.ai/*` | Muse approval cards, including connector actions and background approvals | Muse's markers (`data-testid`, `data-hatch-*`) plus a MAIN-world `bridge.js` reading React data and stamping `data-maa-*` | Yes | `enabled`, `mode` (`all` / `trusted`), `includeActions`, `preferAlways`, `openBackground`, trust lists `sites`, `chats`, `actions` in `chrome.storage.sync`; `allowOnce`, `maaDenyPatterns`, `maaApprovals` in `chrome.storage.local` |
 
 ## Per-extension summary
@@ -35,9 +35,12 @@ install, update and safety notes also live in the
 - **[Gemini Agent Auto-Approve](gemini-agent-auto-approve/README.md)** — Single script
   (`content.js`) that finds Gemini Agent `Run Command` cards by card text
   (`flagged as potentially unsafe` + `Run Command`) and clicks **Allow** after checking
-  the command against its denylist. No popup; the badge toggles `gaaEnabled` and the
-  counter `gaaApprovedCount` is persisted in `chrome.storage.local`. Held cards carry
-  `data-gemini-agent-auto-approve="held"` and `data-gemini-agent-auto-approve-reason`.
+  the command against its denylist. 1.3.0 also opens Activity panel **Needs approval**
+  background tasks when the open chat has no safe approval left and the user is idle
+  (8 s, with a 60 s per-task cooldown; 5 min after 3 failed opens). No popup; the badge
+  toggles `gaaEnabled` and the counter `gaaApprovedCount` is persisted in
+  `chrome.storage.local`. Held cards carry `data-gemini-agent-auto-approve="held"` and
+  `data-gemini-agent-auto-approve-reason`.
 - **[Muse Auto-Approve](muse-auto-approve/README.md)** — Behavioural clone of the installed
   *Auto Approve for Muse 1.6.0* extension: reuses Muse's own card markers and the 1.6.0
   storage layout (`chrome.storage.sync` settings, `allowOnce` / `maaDenyPatterns` /
@@ -110,7 +113,7 @@ tests: `node --test extensions/shared/test/*.test.js`. Run from the repository r
 |---|---|---|
 | dot | `(cd extensions/dot-auto-approve && node --test test/*.test.mjs)` | `(cd extensions/dot-auto-approve && ./package.sh)` — runs tests, writes `dist/dot-auto-approve-1.0.0.zip` |
 | duet | `(cd extensions/duet-auto-approve && node --test test/*.test.mjs)` | `(cd extensions/duet-auto-approve && ./package.sh)` — runs tests, writes `dist/duet-auto-approve-1.0.0.zip` |
-| gemini | `(cd extensions/gemini-agent-auto-approve && node --test)` | `(cd extensions/gemini-agent-auto-approve && ./package.sh)` — does not run tests, writes `<repo>/dist/gemini-agent-auto-approve-1.2.0.zip` (or the `/tmp/gemini-agent-auto-approve-dist` fallback) |
+| gemini | `(cd extensions/gemini-agent-auto-approve && node --test)` | `(cd extensions/gemini-agent-auto-approve && ./package.sh)` — does not run tests, writes `<repo>/dist/gemini-agent-auto-approve-1.3.0.zip` (or the `/tmp/gemini-agent-auto-approve-dist` fallback) |
 | muse | `(cd extensions/muse-auto-approve && node --test test/*.test.js)` | `(cd extensions/muse-auto-approve && ./package.sh)` — runs tests, writes `dist/muse-auto-approve-2.0.0.zip` |
 
 Headless-Chrome fixture tests are skipped when no Chrome/Chromium binary is found

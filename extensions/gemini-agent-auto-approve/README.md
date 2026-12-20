@@ -51,7 +51,7 @@ cd extensions/gemini-agent-auto-approve
 ./package.sh            # writes <repo>/dist/gemini-agent-auto-approve-<version>.zip (or /tmp/gemini-agent-auto-approve-dist/ if <repo>/dist is not writable)
 ./package.sh /some/dir  # writes the zip to a custom directory
 ```
-`<repo>` is two levels above the extension folder, so the default output is `<repo>/dist/gemini-agent-auto-approve-1.2.0.zip`, not `extensions/gemini-agent-auto-approve/dist/`. `package.sh` does not run the tests; it requires `python3` and builds the archive with the standard-library `zipfile` module.
+`<repo>` is two levels above the extension folder, so the default output is `<repo>/dist/gemini-agent-auto-approve-1.3.0.zip`, not `extensions/gemini-agent-auto-approve/dist/`. `package.sh` does not run the tests; it requires `python3` and builds the archive with the standard-library `zipfile` module.
 
 The zip contains only runtime files (`manifest.json`, `content.js`, `icons/`, `README.md`) under a single top-level `gemini-agent-auto-approve-<version>/` folder; tests and repo metadata are excluded. Builds are deterministic (sorted entries, fixed timestamps). To install from the zip, unzip it and load the inner folder as unpacked (steps above).
 

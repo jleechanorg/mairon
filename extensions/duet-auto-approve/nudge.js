@@ -15,6 +15,7 @@ const NudgeMode = (() => {
   };
   const STORAGE_AREA = 'sync';
   const CHECK_MS = 5000;
+  const SEND_NOW_TYPE = 'nudge-now';
 
   function clampInt(value, min, max, fallback) {
     const n = Number(value);
@@ -237,8 +238,24 @@ const NudgeMode = (() => {
       });
     }
     timer = setInterval(check, CHECK_MS);
+    // Popup "Send now": run one nudge immediately, regardless of the interval, and report the result.
+    let onMessage = null;
+    if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+      onMessage = (msg, sender, sendResponse) => {
+        if (!msg || msg.type !== SEND_NOW_TYPE) return undefined;
+        lastAt = Date.now();
+        try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
+        Promise.resolve(sendMessage(opts, message(settings))).then((result) => {
+          showToast(result);
+          sendResponse({ ok: !!result.ok, method: result.method || null, reason: result.reason || null });
+        }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
+        return true;
+      };
+      try { chrome.runtime.onMessage.addListener(onMessage); } catch (_) {}
+    }
     const stop = () => {
       if (timer) { clearInterval(timer); timer = null; }
+      if (onMessage) { try { chrome.runtime.onMessage.removeListener(onMessage); } catch (_) {} onMessage = null; }
       removeToast();
     };
     return { stop, check };
@@ -274,9 +291,31 @@ const NudgeMode = (() => {
       if (area !== STORAGE_AREA) return;
       if (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours]) load();
     });
+    const sendNow = $('nudgeSendNow');
+    const sendStatus = $('nudgeSendStatus');
+    if (sendNow) {
+      sendNow.addEventListener('click', () => {
+        if (sendStatus) sendStatus.textContent = 'Sending...';
+        const setStatus = (text) => { if (sendStatus) sendStatus.textContent = text; };
+        if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.query) { setStatus('No tab access.'); return; }
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const tab = tabs && tabs[0];
+          if (!tab || tab.id === undefined) { setStatus('No active tab.'); return; }
+          try {
+            chrome.tabs.sendMessage(tab.id, { type: SEND_NOW_TYPE }, (res) => {
+              const err = chrome.runtime && chrome.runtime.lastError;
+              if (err) { setStatus('No nudge content script in this tab. Open the site and reload.'); return; }
+              if (!res) { setStatus('No response from the page.'); return; }
+              if (res.ok) setStatus(res.method === 'button' ? 'Sent (Send button).' : 'Sent (Enter).');
+              else setStatus('Not sent: ' + (res.reason || 'unknown'));
+            });
+          } catch (e) { setStatus('No nudge content script in this tab. Open the site and reload.'); }
+        });
+      });
+    }
   }
 
-  return { DEFAULTS, LIMITS, KEYS, STORAGE_AREA, DEFAULT_COMPOSER_SELECTORS, DEFAULT_SEND_SELECTORS, sanitize, message, due, fromStorage, toStorage, sendMessage, attachContentScript, attachPopup };
+  return { DEFAULTS, LIMITS, KEYS, STORAGE_AREA, SEND_NOW_TYPE, DEFAULT_COMPOSER_SELECTORS, DEFAULT_SEND_SELECTORS, sanitize, message, due, fromStorage, toStorage, sendMessage, attachContentScript, attachPopup };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.NudgeMode = NudgeMode;

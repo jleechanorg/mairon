@@ -142,14 +142,19 @@ test('headless-style mock: content mount shows the toast only after the interval
 
 test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync storage', () => {
   const els = {};
-  const el = (id) => (els[id] = els[id] || { id, checked: false, value: '', listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
+  const el = (id) => (els[id] = els[id] || { id, checked: false, value: '', textContent: '', listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
   const syncStore = { nudgeEnabled: true, nudgeEveryMin: 30, nudgeWindowHours: 6 };
   const listeners = [];
   const syncApi = {
     get(d, cb) { cb({ ...d, ...syncStore }); },
     set(o) { const ch = {}; for (const k of Object.keys(o)) { ch[k] = { oldValue: syncStore[k], newValue: o[k] }; syncStore[k] = o[k]; } for (const l of listeners) l(ch, 'sync'); },
   };
-  const chrome = { storage: { sync: syncApi, local: { get: (d, cb) => cb({ ...d }), set: () => {} }, onChanged: { addListener: (f) => listeners.push(f) } } };
+  let sentMessage = null;
+  const chrome = {
+    runtime: { lastError: null },
+    tabs: { query: (q, cb) => cb([{ id: 42 }]), sendMessage: (tabId, msg, cb) => { sentMessage = { tabId, msg }; cb({ ok: true, method: 'button' }); } },
+    storage: { sync: syncApi, local: { get: (d, cb) => cb({ ...d }), set: () => {} }, onChanged: { addListener: (f) => listeners.push(f) } },
+  };
   const document = { getElementById: el, querySelectorAll: () => [] };
   const mod = { exports: {} };
   const vm2 = require('node:vm');
@@ -167,6 +172,49 @@ test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync
   els.nudgeWindowHours.value = '0'; els.nudgeWindowHours.listeners.change();
   assert.equal(syncStore.nudgeWindowHours, 1);
   assert.equal(els.nudgeWindowHours.value, '1');
+  // Send now button messages the active tab with the nudge-now type and reports the result.
+  els.nudgeSendNow.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(sentMessage)), { tabId: 42, msg: { type: 'nudge-now' } });
+  assert.equal(els.nudgeSendStatus.textContent, 'Sent (Send button).');
+});
+
+test('content runtime answers the nudge-now message by sending and replying with the result', async () => {
+  const listeners = [];
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4 };
+  const localStore = {};
+  const comp = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sendBtn.clicked = true; } };
+  const makeNode = () => ({ id: '', style: {}, attributes: {}, children: [], textContent: '', setAttribute(k, v) { this.attributes[k] = v; }, appendChild(c) { this.children.push(c); }, addEventListener() {}, remove() {} });
+  const document = {
+    documentElement: { querySelectorAll: () => [], appendChild() {} },
+    getElementById: () => null,
+    createElement: () => makeNode(),
+    querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [comp] : String(sel).includes('Send') ? [sendBtn] : []),
+  };
+  let onMessage = null;
+  const chrome = {
+    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    storage: {
+      sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); } },
+      local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(localStore, o) },
+      onChanged: { addListener: (f) => listeners.push(f) },
+    },
+  };
+  const mod = { exports: {} };
+  const vm2 = require('node:vm');
+  vm2.runInNewContext(SRC, { module: mod, exports: mod.exports, globalThis: {}, chrome, document, setInterval: () => 1, clearInterval: () => {}, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }), window: {}, Date, Number, Math, Promise, Object, Array, Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; } });
+  const N3 = mod.exports;
+  N3.attachContentScript({ marker: 'test-approve' });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(typeof onMessage, 'function', 'runtime message listener registered');
+  const reply = await new Promise((resolve) => {
+    const keepAlive = onMessage({ type: 'nudge-now' }, {}, resolve);
+    assert.equal(keepAlive, true, 'sendResponse is async');
+  });
+  assert.equal(reply.ok, true);
+  assert.equal(reply.method, 'button');
+  assert.equal(sendBtn.clicked, true);
+  assert.match(comp.textContent, /last 4 hours of asks/);
 });
 
 

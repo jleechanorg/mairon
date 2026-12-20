@@ -4,7 +4,8 @@
   "version": "2.1.0",
   "description": "Auto-clicks Always allow / Allow on Muse approval cards using Muse's own card markers, with 1.6.0-compatible settings (enabled, mode, includeActions, preferAlways, trust lists), purchase and destructive-action holds, click dedup, and a non-flashing badge.",
   "permissions": [
-    "storage"
+    "storage",
+    "activeTab"
   ],
   "icons": {
     "16": "icons/icon16.png",

@@ -173,6 +173,7 @@ These rules grant no new authority. Existing gates and explicit limits win. This
 ## PR & Review Discipline
 
 - **Needs Review block.** End every fleet or PR update with a `Needs Review` block listing each PR awaiting review as `PR# @ SHA -> needed gate -> assigned reviewer -> PT ETA`. Never list a PR there without an assigned reviewer already dispatched.
+- **Reviewer quorum (2026-12-19).** Dots and Instinct are two distinct reviewer classes. By default, in every repository, two independent reviewers satisfy the review quorum, with no distinct-class requirement. Only the WorldAI backend and frontend require two distinct reviewer classes, and only for risky PRs or PRs exceeding 150 prod LOC; smaller, non-risky WorldAI PRs need two independent reviewers.
 - **Slice budget.** Default to slices of at most 150 prod LOC per PR; when a larger PR is unavoidable, record the exception and its reason on the PR.
 - **One writer, pinned preview.** Each branch has exactly one writer, and the preview under review is pinned to an exact SHA before requesting Stage 5; stop drip pushes while review is in flight.
 

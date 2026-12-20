@@ -30,6 +30,13 @@ VERDICT (APPROVED / CHANGES_REQUESTED / WITHHELD) on <SHA> -> next owner (<role>
 
 Choose exactly one verdict and use the full reviewed head SHA. APPROVED routes to the next required gate or owner; CHANGES_REQUESTED routes to the writer with the concrete fix; WITHHELD routes to whoever can clear the missing proof, permission, or reviewer. A review approval is not merge authorization.
 
+## Reviewer quorum
+
+- **Dots and Instinct are two distinct reviewer classes.** One Dot vote plus one Instinct vote counts as two independent reviewers and as two distinct classes. A reviewer never votes on work it produced.
+- **Default, every repository:** two independent full-scope reviewers satisfy the two-reviewer quorum. Distinct reviewer classes are not required.
+- **WorldAI backend (`worldarchitect.ai`) and frontend (`worldai_frontend`) exception:** two distinct reviewer classes are required only for a risky PR or a PR exceeding 150 production LOC. A WorldAI PR that is neither risky nor over 150 prod LOC needs two independent reviewers. Risky follows the repository's gated/high-risk classes (security, permissions, approval or merge authority, destructive operations, credentials, shared or game-state integrity, prompt/schema contracts, deploy/release controls).
+- These rules change review counting only; they grant no merge authority.
+
 ## Small PR slicing and merge boundary
 
 - Default to **at most 150 prod LOC**. Slice by independently shippable and testable behavior. If a larger slice is unavoidable, record the exception and reason on the PR.

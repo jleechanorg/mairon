@@ -1152,7 +1152,7 @@ final class ConversationUITests: XCTestCase {
         let transcript = app.scrollViews.firstMatch
         XCTAssertTrue(transcript.exists)
         transcript.swipeDown(velocity: .fast)
-        let oldRows = (1...10).map { app.staticTexts["Synthetic history \($0). A fixed scroll reference in the conversation."] }
+        let oldRows = (1...24).map { app.staticTexts["Synthetic history \($0). A fixed scroll reference in the conversation."] }
         guard let anchor = oldRows.first(where: { $0.isHittable && transcript.frame.contains($0.frame) }) else {
             XCTFail("test setup could not find an older visible conversation row")
             return
@@ -1177,14 +1177,21 @@ final class ConversationUITests: XCTestCase {
             guard bottom.exists, bottom.frame.height > 0 else { return false }
             return bottom.frame.maxY <= transcript.frame.maxY + 1 && bottom.frame.minY >= transcript.frame.minY - 1
         }
-        for _ in 0..<4 {
+        XCTAssertFalse(showsActualBottom(), "the reading anchor is away from bottom before scrolling")
+        let partialStart = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        let partialEnd = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.54))
+        partialStart.press(forDuration: 0.15, thenDragTo: partialEnd)
+        XCTAssertFalse(showsActualBottom(), "the intermediate swipe must stop before bottom")
+        XCTAssertTrue(pill.exists, "the notice must remain while the bottom marker is offscreen")
+        snap("pill-03-still-visible-before-bottom")
+        for _ in 0..<7 {
             transcript.swipeUp(velocity: .fast)
             if showsActualBottom() && !pill.exists { break }
         }
         XCTAssertTrue(showsActualBottom(), "the transcript bottom sentinel must be inside the viewport")
         XCTAssertTrue(app.staticTexts["Synthetic outgoing message"].isHittable, "the outgoing row is still the tail")
         XCTAssertFalse(pill.exists, "manually reaching the bottom must dismiss the pill without tapping it")
-        snap("pill-03-gone-at-bottom")
+        snap("pill-04-gone-at-bottom")
         for _ in 0..<4 {
             transcript.swipeDown(velocity: .fast)
             if !showsActualBottom() { break }

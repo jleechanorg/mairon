@@ -20,7 +20,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
     final class Probe: UIView {
         var report: ((ConversationViewportPolicy.ScrollMotion, Bool?) -> Void)?
         private weak var scroll: UIScrollView?
-        private var offsetObserver: NSKeyValueObservation?
+        private var scrollObservers: [NSKeyValueObservation] = []
         private var ticker: CADisplayLink?
         private var lastOffset: CGPoint?
         private var previousMotion: ConversationViewportPolicy.ScrollMotion?
@@ -38,17 +38,40 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             if window != nil { connect() }
         }
 
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            if window != nil { measure() }
+        }
+
         private func connect() {
             var ancestor = superview
             while let current = ancestor, !(current is UIScrollView) { ancestor = current.superview }
-            guard let owner = ancestor as? UIScrollView, owner !== scroll else { return }
+            guard let owner = ancestor as? UIScrollView else { return }
+            if owner === scroll {
+                measure()
+                return
+            }
             disconnect()
             scroll = owner
             lastOffset = owner.contentOffset
             owner.panGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
-            offsetObserver = owner.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { [weak self] in self?.measure() }
-            }
+            scrollObservers = [
+                owner.observe(\.contentOffset) { [weak self] _, _ in
+                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                 },
+                owner.observe(\.bounds) { [weak self] _, _ in
+                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                 },
+                owner.observe(\.contentSize) { [weak self] _, _ in
+                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                 },
+                owner.observe(\.contentInset) { [weak self] _, _ in
+                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                 },
+                owner.observe(\.adjustedContentInset) { [weak self] _, _ in
+                    DispatchQueue.main.async { [weak self] in self?.measure() }
+                 }
+            ]
             measure()
         }
 
@@ -99,8 +122,8 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
         func disconnect() {
             ticker?.invalidate()
             ticker = nil
-            offsetObserver?.invalidate()
-            offsetObserver = nil
+            scrollObservers.forEach { $0.invalidate() }
+            scrollObservers.removeAll()
             scroll?.panGestureRecognizer.removeTarget(self, action: #selector(gestureChanged))
             scroll = nil
             lastOffset = nil
@@ -500,8 +523,9 @@ struct LaneThreads: View {
 
     private func prepareEditorFixture() {
         guard Self.editorFixture, Self.uiFixtureLanes != nil, selectedLaneID == "instinct", client == nil else { return }
-        let rows = (0..<10).map { index in
-            ThreadItem(guid: "editor-proof-\(index)", ts: 1_800_000_000_000 + index * 1000,
+        let extraRows = ProcessInfo.processInfo.environment["MAIRON_UI_OUTGOING_PILL_PROOF"] == "1" ? 14 : 0
+        let rows = (0..<(10 + extraRows)).map { index in
+            ThreadItem(guid: "editor-proof-\(index)", ts: 1_800_000_000_000 + (index - extraRows) * 1000,
                        text: "Synthetic history \(index + 1). A fixed scroll reference in the conversation.")
         }
         applyThread(ThreadPage(items: rows + [
@@ -529,7 +553,10 @@ struct LaneThreads: View {
                        text: "New synthetic tail update \(index + 1). This was inserted while editing.")
         }
         applyThread(ThreadPage(items: rows, nextAfter: "v3:16:0000000000000000",
-                                   epoch: "editor-refresh-proof", deliveryGUIDs: rows.map(\.guid)), kind: .after)
+                                   epoch: "editor-refresh-proof",
+                                   deliveryPositions: Dictionary(uniqueKeysWithValues: rows.enumerated().map {
+                                       ($0.element.guid, UInt64($0.offset + 13))
+                                   })), kind: .after)
         editorFixtureStage = 3
     }
 
@@ -548,7 +575,10 @@ struct LaneThreads: View {
                            text: "New synthetic tail update \(index + 1). This was inserted while editing.")
             }
             applyThread(ThreadPage(items: rows, nextAfter: "v3:16:0000000000000000",
-                                   epoch: "editor-refresh-proof", deliveryGUIDs: rows.map(\.guid)), kind: .after)
+                                   epoch: "editor-refresh-proof",
+                                   deliveryPositions: Dictionary(uniqueKeysWithValues: rows.enumerated().map {
+                                       ($0.element.guid, UInt64($0.offset + 13))
+                                   })), kind: .after)
             editorFixtureStage = 3
         }
     }

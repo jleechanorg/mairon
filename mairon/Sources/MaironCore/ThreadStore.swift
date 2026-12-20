@@ -220,12 +220,12 @@ public struct ThreadPage: Codable, Sendable, Equatable {
     public let reset: Bool
     public let epoch: String
     public let appReplyLinks: AppReplyLinkSnapshot?
-    public let deliveryGUIDs: [String]?
+    public let deliveryPositions: [String: UInt64]?
 
     private enum CodingKeys: String, CodingKey {
         case items, stale, reset, epoch
         case appReplyLinks = "app_reply_links"
-        case deliveryGUIDs = "delivery_guids"
+        case deliveryPositions = "delivery_positions"
         case nextAfter = "next_after"
         case prevBefore = "prev_before"
         case hasEarlier = "has_earlier"
@@ -242,10 +242,10 @@ public struct ThreadPage: Codable, Sendable, Equatable {
         reset: Bool = false,
         epoch: String,
         appReplyLinks: AppReplyLinkSnapshot? = nil,
-        deliveryGUIDs: [String]? = nil
+        deliveryPositions: [String: UInt64]? = nil
     ) {
         self.appReplyLinks = appReplyLinks
-        self.deliveryGUIDs = deliveryGUIDs
+        self.deliveryPositions = deliveryPositions
         self.items = items
         self.nextAfter = nextAfter
         self.prevBefore = prevBefore
@@ -259,7 +259,7 @@ public struct ThreadPage: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         appReplyLinks = try? values.decodeIfPresent(AppReplyLinkSnapshot.self, forKey: .appReplyLinks)
-        deliveryGUIDs = try? values.decodeIfPresent([String].self, forKey: .deliveryGUIDs)
+        deliveryPositions = try? values.decodeIfPresent([String: UInt64].self, forKey: .deliveryPositions)
         items = try values.decode([ThreadItem].self, forKey: .items)
         nextAfter = try values.decodeIfPresent(String.self, forKey: .nextAfter)
         prevBefore = try values.decodeIfPresent(String.self, forKey: .prevBefore)
@@ -315,20 +315,17 @@ public struct ThreadIncomingNoticeLedger: Sendable {
         // A clean newest after cursor loss is hydration, not a verified forward
         // delivery. Ordinary reconnect resumes from the saved after cursor.
         let advancedTo = Self.cursorPosition(page.nextAfter)
-        let progressed: Bool
-        if let was = Self.cursorPosition(prior.after), let now = advancedTo {
-            progressed = now > max(was, highWater ?? was)
-        } else { progressed = false }
-        let isForward = kind == .after && !page.reset && prior.epoch == page.epoch && progressed
+        let priorFloor = Self.cursorPosition(prior.after).map { max($0, highWater ?? $0) }
+        let isForward = kind == .after && !page.reset && prior.epoch == page.epoch
         if (kind == .after || kind == .newest), applied.after == page.nextAfter, let now = advancedTo {
             highWater = max(highWater ?? 0, now)
         }
-        let proved = Set(page.deliveryGUIDs ?? [])
         var delivered = false
         for row in page.items where !row.fromMe && !row.isPlaceholder && applied.contains(guid: row.guid) {
             guard !observed.contains(row.guid) else { continue }
-            if isForward && proved.contains(row.guid) && !row.retracted && !applied.isRetracted(guid: row.guid)
-                && !prior.contains(guid: row.guid) {
+            if isForward, let floor = priorFloor, let upper = advancedTo,
+               let position = page.deliveryPositions?[row.guid], position > floor, position <= upper,
+               !row.retracted, !applied.isRetracted(guid: row.guid), !prior.contains(guid: row.guid) {
                 delivered = true
             }
             observed.insert(row.guid)

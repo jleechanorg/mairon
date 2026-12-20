@@ -759,7 +759,7 @@ class PagingTests(Fixture):
         self.serve()
         store, cursor = self.sync(limit=100)
         self.assertEqual(len(store), 100)
-        _, delivered = self.chat.msg("late from another device, older timestamp", ms=BASE_MS - 10_000_000)
+        position, delivered = self.chat.msg("late from another device, older timestamp", ms=BASE_MS - 10_000_000)
         _, outgoing = self.chat.msg("sent from another device", me=True)
         self.chat.tapback(guids[0], 2001, prefix="bp:")
         self.chat.db.execute("UPDATE message SET text='edited', date_edited=1 WHERE guid=?", (guids[1],))
@@ -773,10 +773,10 @@ class PagingTests(Fixture):
         self.assertEqual((by_guid[guids[1]]["text"], by_guid[guids[1]]["edited"]), ("edited", True))
         self.assertEqual((by_guid[guids[2]]["text"], by_guid[guids[2]]["retracted"]), (None, True))
         self.assertIn(outgoing, by_guid)
-        self.assertEqual(page["delivery_guids"], [delivered])
+        self.assertEqual(page["delivery_positions"], {delivered: position})
         again = self.thread(after=page["next_after"])
         self.assertEqual(again["items"], [])
-        self.assertEqual(again["delivery_guids"], [])
+        self.assertEqual(again["delivery_positions"], {})
 
     def test_wait_returns_early_on_change_and_at_timeout_otherwise(self):
         _, old = self.chat.msg("old")

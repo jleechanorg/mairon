@@ -12,8 +12,8 @@ final class ThreadStoreTests: XCTestCase {
         var ledger = ThreadIncomingNoticeLedger()
         var store = ThreadStore()
         func apply(_ rows: [ThreadItem], kind: ThreadPageKind, cursor: String? = nil,
-                   reset: Bool = false, proved: [String]? = nil) -> Bool {
-            let page = ThreadPage(items: rows, nextAfter: cursor, reset: reset, epoch: epoch, deliveryGUIDs: proved)
+                   reset: Bool = false, proved: [String: UInt64]? = nil) -> Bool {
+            let page = ThreadPage(items: rows, nextAfter: cursor, reset: reset, epoch: epoch, deliveryPositions: proved)
             let prior = store
             store.apply(page, kind: kind)
             return ledger.recordApplied(page, kind: kind, visit: "one", prior: prior, applied: store)
@@ -26,26 +26,47 @@ final class ThreadStoreTests: XCTestCase {
                        "a changed digest is not a forward position")
         XCTAssertFalse(apply([old], kind: .after, cursor: cursor(11)), "overlapping history is not a new delivery")
         let touched = ThreadItem(guid: "previously-unseen-touch", ts: 2, text: "metadata refresh")
-        XCTAssertTrue(apply([smaller, sent, touched], kind: .after, cursor: cursor(12), proved: [smaller.guid]))
+        XCTAssertTrue(apply([smaller, sent, touched], kind: .after, cursor: cursor(12), proved: [smaller.guid: 12]))
         XCTAssertEqual(store.items.last?.guid, sent.guid, "the new event did not replace the visible tail")
-        XCTAssertFalse(apply([smaller, sent], kind: .after, cursor: cursor(12), proved: [smaller.guid]))
+        XCTAssertFalse(apply([smaller, sent], kind: .after, cursor: cursor(12), proved: [smaller.guid: 12]))
         XCTAssertFalse(apply([sent], kind: .after, cursor: cursor(2), reset: true), "replacement is not a new delivery")
         XCTAssertFalse(store.contains(guid: smaller.guid), "test must actually evict the prior incoming row")
         let historic = ThreadItem(guid: "not-in-old-window", ts: 8, text: "historical row not previously loaded")
-        XCTAssertFalse(apply([historic], kind: .after, cursor: cursor(8), proved: [historic.guid]), "partial cursor recovery below the visit high-water cannot announce")
-        XCTAssertFalse(apply([smaller], kind: .after, cursor: cursor(13), proved: [smaller.guid]), "a replay cannot reannounce after eviction")
+        XCTAssertFalse(apply([historic], kind: .after, cursor: cursor(8), proved: [historic.guid: 8]), "partial cursor recovery below the visit high-water cannot announce")
+        XCTAssertFalse(apply([smaller], kind: .after, cursor: cursor(13), proved: [smaller.guid: 12]), "a replay cannot reannounce after eviction")
         XCTAssertFalse(apply([later], kind: .newest, cursor: cursor(14)), "cursor-loss replacement only hydrates")
         XCTAssertFalse(apply([later], kind: .after, cursor: cursor(15)), "hydrated identity is already known")
         let fresh = ThreadItem(guid: "later-delivery", ts: 12, text: "verified forward delivery")
-        XCTAssertTrue(apply([fresh], kind: .after, cursor: cursor(16), proved: [fresh.guid]), "normal forward sync can announce after reconnect")
+        XCTAssertTrue(apply([fresh], kind: .after, cursor: cursor(16), proved: [fresh.guid: 16]), "normal forward sync can announce after reconnect")
         let removed = ThreadItem(guid: "tombstoned", ts: 13, text: "not displayed")
         let tombstone = ThreadItem(guid: removed.guid, ts: 13, retracted: true)
-        XCTAssertFalse(apply([removed, tombstone], kind: .after, cursor: cursor(17), proved: [removed.guid]))
+        XCTAssertFalse(apply([removed, tombstone], kind: .after, cursor: cursor(17), proved: [removed.guid: 17]))
         let legacy = ThreadItem(guid: "legacy", ts: 14, text: "keep rendering even without proof")
         XCTAssertFalse(apply([legacy], kind: .after, cursor: cursor(18)), "legacy pages cannot announce unproved rows")
         XCTAssertTrue(store.contains(guid: legacy.guid))
         let unseen = ThreadItem(guid: "extra-unseen", ts: 1, text: "unseen historic update")
-        XCTAssertFalse(apply([unseen], kind: .after, cursor: cursor(19), proved: []))
+        XCTAssertFalse(apply([unseen], kind: .after, cursor: cursor(19), proved: [:]))
+    }
+
+    func testMixedRecoveryPageRequiresEachDeliveryToClearItsOwnCursorFloor() {
+        var ledger = ThreadIncomingNoticeLedger()
+        var store = ThreadStore()
+        func apply(_ rows: [ThreadItem], _ position: Int, _ kind: ThreadPageKind,
+                   reset: Bool = false, proved: [String: UInt64]? = nil) -> Bool {
+            let prior = store
+            let page = ThreadPage(items: rows, nextAfter: "v3:\(position):0000000000000000",
+                                  reset: reset, epoch: "same", deliveryPositions: proved)
+            store.apply(page, kind: kind)
+            return ledger.recordApplied(page, kind: kind, visit: "same-visit", prior: prior, applied: store)
+        }
+        let current = ThreadItem(guid: "current", ts: 100, fromMe: true, text: "current")
+        XCTAssertFalse(apply([current], 100, .newest))
+        XCTAssertFalse(apply([current], 50, .after, reset: true))
+        let historical = ThreadItem(guid: "previously-unseen", ts: 750, text: "older history with misleading timestamp")
+        let outgoing = ThreadItem(guid: "sent", ts: 101, fromMe: true, text: "sent")
+        XCTAssertFalse(apply([historical, outgoing], 101, .after, proved: [historical.guid: 75]))
+        let new = ThreadItem(guid: "new", ts: 10, text: "new incoming with older timestamp")
+        XCTAssertTrue(apply([new], 102, .after, proved: [new.guid: 102]))
     }
 
     private func item(_ guid: String, _ ts: Int, text: String? = nil, fromMe: Bool = false,

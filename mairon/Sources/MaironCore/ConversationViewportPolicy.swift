@@ -75,7 +75,7 @@ public struct ConversationViewportPolicy: Sendable {
         if !placedInitial {
             placedInitial = true
             initialPending = true
-        } else if (authoritativeReached || readerChoseHistory) && advancedIncoming {
+        } else if advancedIncoming {
             // A real delivery takes precedence over any deferred first alignment.
             pendingIncoming = true
             initialPending = false

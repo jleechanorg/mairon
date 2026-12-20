@@ -153,6 +153,20 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertTrue(policy.hasNewContent)
     }
 
+    func testForwardArrivalBeforeAuthorityIsNotLostToLaterAlignment() throws {
+        var policy = ConversationViewportPolicy()
+        let cache = ConversationViewportPolicy.Tail(id: "cache", time: 1)
+        let live = ConversationViewportPolicy.Tail(id: "live", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: cache, authoritative: false))
+        XCTAssertNil(policy.update(visit: "one", tail: live, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false), authoritative: false))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: live, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false), authoritative: true))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertFalse(policy.permitsInitialPlacement(first, visit: "one"))
+    }
+
     func testReplacingTranscriptEpochClearsPendingNoticeEvenWithSameRowIdentity() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "same", time: 1)

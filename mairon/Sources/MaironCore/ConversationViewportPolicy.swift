@@ -97,9 +97,10 @@ public struct ConversationViewportPolicy: Sendable {
         // Only a new incoming event from an applied forward page can advance this value.
         let advancedIncoming = incomingSequence > lastIncomingSequence && incomingVisit == visit
         if advancedIncoming { lastIncomingSequence = incomingSequence }
-        // Away belongs to the pending incoming event in this foreground visit.
-        // A later outgoing echo changes the layout marker, not that observation.
-        if advancedIncoming || !foreground || foregroundLayoutGeneration != foregroundGeneration {
+        // Keep the measured reading position across arrivals while there is
+        // still an unread notice in this foreground visit. The new marker must
+        // still prove bottom; a later receipt cannot invalidate the user's drag.
+        if (advancedIncoming && !pendingIncoming) || !foreground || foregroundLayoutGeneration != foregroundGeneration {
             confirmedAway = false
         }
         foregroundLayoutGeneration = foregroundGeneration

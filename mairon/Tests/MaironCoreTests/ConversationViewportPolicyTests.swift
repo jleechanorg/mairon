@@ -186,6 +186,29 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent)
     }
 
+    func testSecondArrivalDuringManualScrollKeepsAQuickBottomVisitAuthoritative() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "first-tail", time: 2)
+        let next = ConversationViewportPolicy.Tail(id: "second-tail", time: 3)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail, foregroundGeneration: 1))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let initialAway = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: initialAway, foregroundGeneration: 1))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: next, incomingSequence: 2, incomingVisit: "one",
+                                   bottom: initialAway, foregroundGeneration: 1, motion: .reading, layoutReady: false))
+        XCTAssertTrue(policy.hasNewContent, "the second receive does not move the reader or use old geometry")
+        XCTAssertNil(policy.update(visit: "one", tail: next, incomingSequence: 2, incomingVisit: "one",
+                                   bottom: .init(incomingSequence: 2, visible: true),
+                                   foregroundGeneration: 1, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: next, incomingSequence: 2, incomingVisit: "one",
+                                   bottom: .init(incomingSequence: 2, visible: false),
+                                   foregroundGeneration: 1, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "a quick reversal before idle must not undo the bottom visit")
+    }
+
     func testOutgoingEchoDoesNotStrandConfirmedIncomingNotice() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "incoming-tail", time: 2)

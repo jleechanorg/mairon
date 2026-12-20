@@ -27,6 +27,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
         private var previousVisible: Bool?
         private var publishQueued = false
         private var bottomWitness = ConversationViewportPolicy.ManualBottomWitness()
+        private var motionEvidence = ConversationViewportPolicy.ManualScrollMotionEvidence()
         private var stillFrames = 0
 
         override func didMoveToWindow() {
@@ -55,6 +56,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             disconnect()
             scroll = owner
             lastOffset = owner.contentOffset
+            _ = motionEvidence.sample(offset: Double(owner.contentOffset.y), phase: .inFlight)
             owner.panGestureRecognizer.addTarget(self, action: #selector(gestureChanged))
             scrollObservers = [
                 owner.observe(\.contentOffset) { [weak self] _, _ in
@@ -97,11 +99,12 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             } else if frame {
                 stillFrames = min(stillFrames + 1, 2)
             }
-            let motion: ConversationViewportPolicy.ScrollMotion
-            if scroll.isDragging || scroll.isDecelerating { motion = .reading; stillFrames = 0 }
-            else if scroll.isTracking { motion = .inFlight; stillFrames = 0 }
-            else if stillFrames < 2 { motion = .programmatic }
-            else { motion = .idle }
+            let phase: ConversationViewportPolicy.ScrollMotion
+            if scroll.isDragging || scroll.isDecelerating { phase = .reading; stillFrames = 0 }
+            else if scroll.isTracking { phase = .inFlight; stillFrames = 0 }
+            else if stillFrames < 2 { phase = .programmatic }
+            else { phase = .idle }
+            let motion = motionEvidence.sample(offset: Double(scroll.contentOffset.y), phase: phase)
             let marker = convert(bounds, to: scroll)
             let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
             let visible: Bool? = marker.height > 0 && viewport.height > 0
@@ -144,6 +147,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             previousMotion = nil
             previousVisible = nil
             bottomWitness = .init()
+            motionEvidence = .init()
             stillFrames = 0
         }
     }
@@ -421,6 +425,8 @@ struct LaneThreads: View {
     @State private var viewportIncomingVisit: String?
     @State private var viewportNoticeLedger = ThreadIncomingNoticeLedger()
     @State private var viewportScrollMotion: ConversationViewportPolicy.ScrollMotion = .idle
+    @State private var viewportScrollPhase: ConversationViewportPolicy.ScrollMotion = .idle
+    @State private var viewportMotionEvidence = ConversationViewportPolicy.ManualScrollMotionEvidence()
     @State private var viewportLayoutCycle: UInt64 = 0
     @State private var viewportForegroundGeneration: UInt64 = 0
     @State private var viewportManualCrossingID: UInt64 = 0
@@ -1732,15 +1738,23 @@ struct LaneThreads: View {
 
     @ViewBuilder private func observeViewportScroll<Content: View>(_ content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                switch phase {
-                case .idle: recordViewportMotion(.idle)
-                case .interacting, .decelerating: recordViewportMotion(.reading)
-                case .tracking: recordViewportMotion(.inFlight)
-                case .animating: recordViewportMotion(.programmatic)
-                @unknown default: recordViewportMotion(.inFlight)
+            content
+                .onScrollPhaseChange { _, phase, context in
+                    let observed: ConversationViewportPolicy.ScrollMotion
+                    switch phase {
+                    case .idle: observed = .idle
+                    case .interacting, .decelerating: observed = .reading
+                    case .tracking: observed = .inFlight
+                    case .animating: observed = .programmatic
+                    @unknown default: observed = .inFlight
+                    }
+                    viewportScrollPhase = observed
+                    recordViewportMotion(viewportMotionEvidence.sample(offset: Double(context.geometry.contentOffset.y),
+                                                                       phase: observed))
                 }
-            }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, offset in
+                    recordViewportMotion(viewportMotionEvidence.sample(offset: Double(offset), phase: viewportScrollPhase))
+                }
         } else {
             content
         }
@@ -1821,7 +1835,8 @@ struct LaneThreads: View {
                     let bottom = placement.hasLayout || placement.manualCrossingID != nil
                         ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
                                                                    visible: placement.hasLayout ? placement.targetVisible : nil,
-                                                                   manualCrossingID: placement.manualCrossingID) : nil
+                                                                   manualCrossingID: placement.manualCrossingID,
+                                                                   crossingProvedMovement: placement.manualCrossingID != nil) : nil
                     let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
                         incomingSequence: snapshot.incomingSequence, incomingVisit: snapshot.incomingVisit, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,

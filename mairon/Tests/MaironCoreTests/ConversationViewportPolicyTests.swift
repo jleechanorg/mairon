@@ -292,6 +292,50 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent, "a real bottom visit consumes the notice even without an idle phase")
     }
 
+    func testDragPhaseWithNoOffsetChangeCannotAcknowledgeProgrammaticallyVisibleBottom() throws {
+        var evidence = ConversationViewportPolicy.ManualScrollMotionEvidence()
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        let bottom = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one", bottom: away))
+        XCTAssertTrue(policy.hasNewContent)
+        _ = evidence.sample(offset: 200, phase: .programmatic)
+        _ = evidence.sample(offset: 200, phase: .inFlight)
+        let dragWithoutMotion = evidence.sample(offset: 200, phase: .reading)
+        XCTAssertEqual(dragWithoutMotion, .inFlight)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: dragWithoutMotion))
+        XCTAssertTrue(policy.hasNewContent, "a gesture reported at a stationary bottom is not a manual visit")
+        let realDrag = evidence.sample(offset: 197, phase: .reading)
+        XCTAssertEqual(realDrag, .reading)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: realDrag))
+        XCTAssertFalse(policy.hasNewContent)
+    }
+
+    func testFirstProvedLegacyCrossingAcknowledgesEvenAfterCoalescedReversal() throws {
+        var evidence = ConversationViewportPolicy.ManualScrollMotionEvidence()
+        var witness = ConversationViewportPolicy.ManualBottomWitness()
+        _ = evidence.sample(offset: 180, phase: .inFlight)
+        witness.observe(motion: evidence.sample(offset: 180, phase: .reading), visible: true)
+        XCTAssertFalse(witness.pending, "stationary interaction cannot witness a bottom visit")
+        witness.observe(motion: evidence.sample(offset: 200, phase: .reading), visible: true)
+        witness.observe(motion: evidence.sample(offset: 185, phase: .reading), visible: false)
+        XCTAssertTrue(witness.drain())
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let reversed = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false,
+                                                               manualCrossingID: 1, crossingProvedMovement: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: reversed, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "the measured crossing should survive coalescing without prior away")
+    }
+
     func testTrackingAloneCannotConfirmAwayOrConsumeButMeasuredManualBottomDoes() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)

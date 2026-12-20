@@ -14,15 +14,38 @@ public struct ConversationViewportPolicy: Sendable {
         case idle, reading, programmatic, inFlight
     }
 
+    /// A gesture phase by itself does not prove the viewport moved.
+    public struct ManualScrollMotionEvidence: Sendable {
+        private var reference: Double?
+        private var moved = false
+
+        public init() {}
+
+        public mutating func sample(offset: Double, phase: ScrollMotion) -> ScrollMotion {
+            guard offset.isFinite else { return .inFlight }
+            guard phase == .reading else {
+                reference = offset
+                moved = false
+                return phase
+            }
+            if let reference, abs(offset - reference) > 0.5 { moved = true }
+            if reference == nil { reference = offset }
+            return moved ? .reading : .inFlight
+        }
+    }
+
     public struct BottomSample: Sendable {
         public let incomingSequence: UInt64
         public let visible: Bool?
         public let manualCrossingID: UInt64?
+        public let crossingProvedMovement: Bool
 
-        public init(incomingSequence: UInt64, visible: Bool?, manualCrossingID: UInt64? = nil) {
+        public init(incomingSequence: UInt64, visible: Bool?, manualCrossingID: UInt64? = nil,
+                    crossingProvedMovement: Bool = false) {
             self.incomingSequence = incomingSequence
             self.visible = visible
             self.manualCrossingID = manualCrossingID
+            self.crossingProvedMovement = crossingProvedMovement
         }
     }
 
@@ -131,10 +154,10 @@ public struct ConversationViewportPolicy: Sendable {
             } else { unseenCrossing = false }
             // A current, measured bottom during real user motion is itself
             // enough. Touch tracking and programmatic motion are not reading.
-            // A coalesced crossing without that current geometry still needs
-            // prior measured-away context from this foreground visit.
+            // A synchronous native crossing with actual motion remains
+            // evidence after reversal. An unproven token still needs away.
             let reachedBottom = (bottom.visible == true && (motion == .idle || motion == .reading))
-                || (confirmedAway && unseenCrossing)
+                || (unseenCrossing && (bottom.crossingProvedMovement || confirmedAway))
             if foreground && reachedBottom {
                 pendingIncoming = false
                 confirmedAway = false

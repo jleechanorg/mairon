@@ -102,5 +102,10 @@ def main():
             print("UNVERIFIED", str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__)
 
 
+    from muse import heartbeat
+    tag = f"MB-{hour}-Muse"
+    print(tag, clean(heartbeat(state, tag, request(tag), STATUS)))
+
+
 if __name__ == "__main__":
     main()

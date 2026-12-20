@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PHASES = ("seed", "same", "changed", "mutable-seed", "mutable-failure", "mutable-recovery", "mutable-repaired", "media-seed", "media-held", "media-repaired",
-          "discovery-offline", "discovery-stale", "discovery-recovered", "tail-seed", "tail-relaunch")
+          "discovery-offline", "discovery-stale", "discovery-recovered", "tail-seed", "tail-relaunch", "scope-fast", "scope-warm")
 ROWS = {
     "seed": ("cold-a", "Cold launch seed row", 1_800_000_000_000, 1),
     "same": ("cold-b", "Same revision appended row", 1_800_000_001_000, 2),
@@ -88,6 +88,19 @@ def make_handler(root, bearer, replacement):
             if op == "ping":
                 self.send_json(200, {"ok": True})
             elif op == "lanes":
+                if req.get("scope") is not None:
+                    if phase != "scope-fast" or req != {"op": "lanes", "scope": "instinct"}:
+                        if phase == "scope-warm":
+                            (root / "scope-request-during-warm-cache").touch()
+                        self.send_json(400, {"error": "scoped discovery unsupported in this phase"})
+                        return
+                    (root / "scope-lane-requested").touch()
+                    if (root / "scope-page-serving").exists():
+                        (root / "scope-lane-revalidated").touch()
+                    self.send_json(200, {"scope": "instinct", "lanes": [
+                        {"id": "instinct", "name": "Instinct", "kind": "imessage", "online": True, "revision": "a" * 64},
+                    ]})
+                    return
                 (root / f"lanes-held-{phase}").touch()
                 deadline = time.monotonic() + 18
                 while not (root / f"release-{phase}").exists():
@@ -110,6 +123,27 @@ def make_handler(root, bearer, replacement):
                 if self.send_json(200, reply):
                     (root / f"lanes-served-{phase}").touch()
             elif op == "thread" and req.get("lane") == "instinct":
+                if phase in ("scope-fast", "scope-warm"):
+                    held = not (root / f"release-{phase}").exists()
+                    if held and (phase != "scope-fast" or not (root / "scope-lane-requested").exists()
+                                 or req.get("after") or req.get("before") or req.get("wait_ms")):
+                        (root / "unexpected-operation").touch()
+                        self.send_json(409, {"error": "test expected a bounded, scoped startup read"})
+                        return
+                    phase_row = {"guid": "scope-first", "ts": 1_800_000_000_000,
+                                 "text": "First verified Instinct fixture row"}
+                    seq = 1 if phase == "scope-fast" else 2
+                    items = [] if req.get("after") else [phase_row]
+                    if phase == "scope-warm" and req.get("after") == cursor(1):
+                        items.append({"guid": "scope-second", "ts": 1_800_000_001_000,
+                                      "text": "Background refreshed Instinct fixture row"})
+                        (root / "scope-warm-cursor-resumed").touch()
+                    if not items:
+                        time.sleep(0.15)
+                    if held:
+                        (root / "scope-page-serving").touch()
+                    self.send_json(200, {"items": items, "next_after": cursor(seq), "epoch": "scope-latency-fixture"})
+                    return
                 if not (root / f"release-{phase}").exists():
                     (root / f"thread-while-held-{phase}").touch()
                     self.send_json(409, {"error": "thread requested before validation"})

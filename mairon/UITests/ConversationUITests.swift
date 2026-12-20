@@ -849,6 +849,82 @@ final class ConversationUITests: XCTestCase {
         snap("cold-start-changed-revision-isolated")
     }
 
+    /// The fresh read must beat full discovery, then survive a warm launch with all reads held.
+    func testColdInstinctLoadsBeforeFullDiscoveryAndWarmCacheNeedsNoNetwork() throws {
+        continueAfterFailure = false
+        guard let directory = ProcessInfo.processInfo.environment["MAIRON_COLD_CACHE_RELAY_DIR"] else {
+            throw XCTSkip("Requires the fresh disposable paired TLS simulator fixture")
+        }
+        let root = URL(fileURLWithPath: directory, isDirectory: true)
+        let app = XCUIApplication()
+        app.launchEnvironment["MAIRON_UI_FIXTURE_STATE"] = "empty"
+        defer { app.terminate() }
+        func write(_ name: String, _ value: String = "") throws {
+            try Data(value.utf8).write(to: root.appendingPathComponent(name), options: .atomic)
+        }
+        func exists(_ marker: String) -> Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(marker).path) }
+        func wait(_ marker: String) -> Bool {
+            let deadline = ProcessInfo.processInfo.systemUptime + 5
+            while !exists(marker), ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            return exists(marker)
+        }
+        let composer = app.descendants(matching: .any)["lane-composer"].firstMatch
+        func assertReadOnly() {
+            XCTAssertTrue(composer.exists)
+            XCTAssertFalse(composer.isEnabled)
+            XCTAssertTrue(app.buttons["lane-send"].exists)
+            XCTAssertFalse(app.buttons["lane-send"].isEnabled)
+            XCTAssertFalse(app.buttons["verified-thread-reply-scope-first"].exists)
+            XCTAssertFalse(exists("unexpected-operation"))
+        }
+        func record(_ label: String, started: TimeInterval) {
+            let observed = Int((ProcessInfo.processInfo.systemUptime - started) * 1_000)
+            let timing = XCTAttachment(string: "\(label)-launch-call-to-first-observed-row-ms=\(observed)")
+            timing.lifetime = .keepAlways
+            add(timing)
+        }
+        let row = app.staticTexts["First verified Instinct fixture row"]
+        try write("phase", "scope-fast")
+        let started = ProcessInfo.processInfo.systemUptime
+        app.launch()
+        openTab(app, "Chat")
+        XCTAssertTrue(wait("lanes-held-scope-fast"), "full discovery must actually be in flight")
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "fresh history must render before full discovery returns")
+        XCTAssertTrue(row.isHittable)
+        XCTAssertTrue(exists("scope-page-serving"))
+        XCTAssertTrue(exists("scope-lane-revalidated"))
+        XCTAssertFalse(exists("lanes-served-scope-fast"))
+        XCTAssertFalse(exists("lanes-timeout-scope-fast"))
+        assertReadOnly()
+        record("fresh", started: started)
+        snap("scoped-start-before-full-roster")
+        try write("release-scope-fast")
+        XCTAssertTrue(wait("lanes-served-scope-fast"))
+        expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: composer)
+        waitForExpectations(timeout: 6)
+        app.terminate()
+
+        try write("phase", "scope-warm")
+        let reopened = ProcessInfo.processInfo.systemUptime
+        app.launch()
+        openTab(app, "Chat")
+        XCTAssertTrue(wait("lanes-held-scope-warm"))
+        XCTAssertTrue(row.waitForExistence(timeout: 3), "warm relaunch must show the local row before any network reply")
+        XCTAssertTrue(row.isHittable)
+        XCTAssertFalse(exists("scope-request-during-warm-cache"))
+        XCTAssertFalse(exists("lanes-served-scope-warm"))
+        XCTAssertFalse(exists("lanes-timeout-scope-warm"))
+        assertReadOnly()
+        record("warm", started: reopened)
+        snap("cached-relaunch-before-any-network-reply")
+        try write("release-scope-warm")
+        XCTAssertTrue(app.staticTexts["Background refreshed Instinct fixture row"].waitForExistence(timeout: 8))
+        XCTAssertTrue(exists("scope-warm-cursor-resumed"))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "First verified Instinct fixture row").count, 1)
+        XCTAssertFalse(exists("unexpected-operation"))
+        snap("cached-relaunch-background-refresh")
+    }
+
     func testColdRelaunchPlacesLatestAfterFirstAuthoritativeThread() throws {
         guard let directory = ProcessInfo.processInfo.environment["MAIRON_COLD_CACHE_RELAY_DIR"] else {
             throw XCTSkip("Requires the paired disposable TLS simulator fixture")

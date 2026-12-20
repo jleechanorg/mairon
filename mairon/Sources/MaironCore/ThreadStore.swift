@@ -477,11 +477,12 @@ public struct ThreadStore: Codable, Sendable, Equatable {
     }
 
     /// What is written to disk: the newest 500 items. Trimmed history is re-anchored on the next sync.
-    public func persisted() -> ThreadStore {
+    public func persisted(limit: Int = ThreadStore.persistedLimit) -> ThreadStore {
+        let retainedLimit = max(1, min(limit, Self.persistedLimit))
         var copy = self
         copy.retractedGUIDs = (retractedGUIDs ?? []).union(byGUID.values.filter(\.retracted).map(\.guid))
-        copy.byGUID = Dictionary(uniqueKeysWithValues: items.suffix(Self.persistedLimit).map { ($0.guid, $0) })
-        guard byGUID.count > Self.persistedLimit else { return copy }
+        copy.byGUID = Dictionary(uniqueKeysWithValues: items.suffix(retainedLimit).map { ($0.guid, $0) })
+        guard byGUID.count > retainedLimit else { return copy }
         copy.before = nil
         copy.hasEarlier = true
         return copy

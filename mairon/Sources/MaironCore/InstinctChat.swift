@@ -332,6 +332,28 @@ public struct InstinctChatClient: Sendable {
         return try Self.decodeLanes(data)
     }
 
+    /// Independent cold-start read. The caller keeps full roster verification as its effect gate.
+    public func instinctStartupPreview(expectedPairing: String) async throws -> ConversationStartupCache? {
+        var discovery = try Self.jsonRequest(url: endpoint.appending(path: "v1/chat"),
+                                             body: ["op": "lanes", "scope": "instinct"])
+        discovery.timeoutInterval = 2
+        let initialData = try await fetch(discovery, expectedPairing: expectedPairing)
+        let lane = try Self.decodeInstinctStartupLane(initialData)
+        try Task.checkCancellation()
+        var request = try threadRequest(after: nil, before: nil, limit: 100, waitMs: 0)
+        request.timeoutInterval = 4
+        let (data, response) = try await fetchResponse(request, expectedPairing: expectedPairing)
+        try Self.validateThreadStatus(response.statusCode, data: data)
+        let page = try Self.decodeThread(data)
+        // The legacy thread operation carries no lane revision. Revalidate the scoped
+        // identity after the page rather than displaying a result across a rotation.
+        try Task.checkCancellation()
+        let confirmedData = try await fetch(discovery, expectedPairing: expectedPairing)
+        let confirmed = try Self.decodeInstinctStartupLane(confirmedData)
+        return ConversationStartupCache.preview(origin: origin, pairing: expectedPairing, lane: lane,
+                                                confirmedLane: confirmed, page: page)
+    }
+
     public func send(id: UUID, text: String, lane: String = "instinct", attachment: ChatUpload? = nil, revision: String? = nil, replyTo: ChatReplyTarget? = nil) async throws -> ChatTurn {
         try await perform(
             id: id,
@@ -674,6 +696,16 @@ public struct InstinctChatClient: Sendable {
               Set(lanes.map(\.id)).count == lanes.count
         else { throw InstinctClientError.invalidResponse }
         return lanes
+    }
+
+    static func decodeInstinctStartupLane(_ data: Data) throws -> ChatLane {
+        struct Envelope: Decodable { let scope: String }
+        let lanes = try decodeLanes(data)
+        guard try JSONDecoder().decode(Envelope.self, from: data).scope == "instinct",
+              lanes.count == 1, let lane = lanes.first, lane.id == "instinct", lane.kind == "imessage", lane.online,
+              let revision = lane.revision, ConversationStartupCache.Scope.validRevision(revision)
+        else { throw InstinctClientError.invalidResponse }
+        return lane
     }
 
     private static func validateLane(_ lane: String) throws {

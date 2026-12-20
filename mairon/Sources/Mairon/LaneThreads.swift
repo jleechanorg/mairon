@@ -260,6 +260,7 @@ struct LaneThreads: View {
     @State private var syncedReplyDrafts: [SyncedReplySelection: String] = [:]
     @State private var threadLoadedOrigin = ""
     @State private var startupScope: ConversationStartupCache.Scope?
+    @State private var startupPreviewScope: ConversationStartupCache.Scope?
     @State private var startupPairing: String?
     @State private var startupReadOnly = false
     @State private var verifiedMutableScopes: [String: AttachmentScope] = [:]
@@ -564,8 +565,10 @@ struct LaneThreads: View {
     private func laneNotice(_ name: String) -> (text: String, icon: String, identifier: String)? {
         switch lanePresentation {
         case .checking:
-            return (startupReadOnly ? "Showing cached messages while checking the relay." : "Checking the relay…",
-                    "arrow.clockwise", "lane-checking")
+            let text = startupPreviewScope != nil ? "Showing Instinct messages while checking other destinations."
+                : startupReadOnly && !threadStore.isEmpty ? "Showing cached messages while checking the relay."
+                : "Checking the relay…"
+            return (text, "arrow.clockwise", "lane-checking")
         case .stale:
             return (startupReadOnly
                     ? "Couldn’t verify the relay. Cached messages are read-only."
@@ -846,6 +849,7 @@ struct LaneThreads: View {
                 if Self.usesScopedStartupCache, startupPairing != nil, startupPairing != pairing {
                     client = nil
                     startupScope = nil
+                    startupPreviewScope = nil
                     startupReadOnly = false
                     clearUnverifiedMutableState()
                     threadStore = ThreadStore()
@@ -1984,6 +1988,7 @@ struct LaneThreads: View {
             client = nil
             if Self.usesScopedStartupCache {
                 startupScope = nil
+                startupPreviewScope = nil
                 startupPairing = nil
                 startupReadOnly = false
                 threadStore = ThreadStore()
@@ -2008,6 +2013,7 @@ struct LaneThreads: View {
             clearUnverifiedMutableState()
             let cache = ConversationStartupCache.read(origin: nextOrigin, pairing: requestedPairing)
             startupScope = cache?.scope
+            startupPreviewScope = nil
             threadStore = cache?.thread ?? ThreadStore()
             startupReadOnly = true
             lanes = cache.map { [ChatLane(id: "instinct", name: "Instinct", kind: "assistant",
@@ -2034,6 +2040,32 @@ struct LaneThreads: View {
         #if MAIRON_UI_TEST_FIXTURES
         auditMutableFixture("starting")
         #endif
+        // A cache miss should not wait for status checks on unrelated assistants. This task
+        // can only install display rows; the ordinary discovery path alone sets `client`,
+        // enables mutable scopes, and starts the authoritative refresh loop.
+        let bootstrap: Task<Void, Never>?
+        if Self.usesScopedStartupCache, startupReadOnly, showsThread, threadStore.isEmpty, let requestedPairing {
+            bootstrap = Task { @MainActor in
+                do {
+                    guard let preview = try await next.instinctStartupPreview(expectedPairing: requestedPairing),
+                          !Task.isCancelled, laneDiscoveryGeneration == generation, startupReadOnly,
+                          origin == nextOrigin, startupPairing == requestedPairing,
+                          next.currentReplyPairing == requestedPairing, showsThread, threadStore.isEmpty,
+                          startupScope == nil || startupScope == preview.scope else { return }
+                    startupScope = preview.scope
+                    startupPreviewScope = preview.scope
+                    threadStore = preview.thread
+                    // A display-only lane keeps the recipient visible without enabling actions.
+                    lanes = [ChatLane(id: "instinct", name: "Instinct", kind: "assistant",
+                                      online: false, attachments: false, revision: preview.scope.revision)]
+                } catch {
+                    // Old relays or a failed scoped read keep the ordinary discovery path.
+                }
+            }
+        } else {
+            bootstrap = nil
+        }
+        defer { bootstrap?.cancel() }
         do {
             if Self.usesScopedStartupCache && requestedPairing == nil { throw InstinctClientError.missingCredential }
             let refusalStamp = lanesAwaitingDiscovery.stamp
@@ -2081,6 +2113,10 @@ struct LaneThreads: View {
             }
             client = next
             lanes = available
+            if let previewScope = startupPreviewScope {
+                startupPreviewScope = nil
+                if previewScope == startupScope { persistThread(threadStore) }
+            }
             laneDiscoveryResult = .verified
             lanesAwaitingDiscovery.acceptDiscovery(startedAt: refusalStamp)
             for lane in available where lanesAwaitingDiscovery.contains(lane.id) {

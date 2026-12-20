@@ -8,7 +8,7 @@
     // Allow hot-upgrade over v1 injected script
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  const VERSION = "1.3.0";
+  const VERSION = "1.4.0";
   window.__geminiAgentAutoApproveVersion = VERSION;
   const MARKER = "gemini-agent-auto-approve";
   const SCAN_MS = 1500;
@@ -440,6 +440,8 @@
       });
       chrome.storage.onChanged.addListener((ch, area) => {
         if (area === "local" && ch.gaaEnabled) { enabled = ch.gaaEnabled.newValue !== false; scan(); }
+        // The popup's Reset button zeroes gaaApprovedCount; mirror it in the badge.
+        if (area === "local" && ch.gaaApprovedCount) { approvedCount = Math.max(0, Number(ch.gaaApprovedCount.newValue) || 0); scan(); }
       });
     }
     for (const t of USER_EVENTS) document.addEventListener(t, onUserActivity, { capture: true, passive: true });

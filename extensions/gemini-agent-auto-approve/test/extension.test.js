@@ -22,13 +22,15 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.3.0 and keeps the Gemini content script", () => {
+test("manifest is MV3 v1.4.0 with a toolbar popup and keeps the Gemini content script", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.3.0");
+  assert.equal(manifest.version, "1.4.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://gemini.google.com/*"]);
+  assert.equal(manifest.action.default_popup, "popup.html");
   assert.deepEqual(manifest.content_scripts[0].js, ["content.js"]);
+  for (const f of ["content.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -40,15 +42,52 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
   }
 });
 
-test("content.js parses cleanly and reports version 1.3.0", () => {
+test("content.js and popup.js parse cleanly and report version 1.4.0", () => {
   assert.doesNotThrow(() => new vm.Script(contentSrc, { filename: "content.js" }));
-  assert.match(contentSrc, /const VERSION = "1\.3\.0";/);
+  assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(ROOT, "popup.js"), "utf8"), { filename: "popup.js" }));
+  assert.match(contentSrc, /const VERSION = "1\.4\.0";/);
 });
 
 test("content.js keeps its denylist patterns and dangerous-rm guard", () => {
   for (const needle of ["DENY_PATTERNS", "hasDangerousRm", "isSafeTmpTarget", "denyReason(card)", "\\bsudo\\b"]) {
     assert.ok(contentSrc.includes(needle), "missing " + needle);
   }
+});
+
+
+test("popup.js: Enabled checkbox binds gaaEnabled, counter and Reset bind gaaApprovedCount", () => {
+  const popupSrc = fs.readFileSync(path.join(ROOT, "popup.js"), "utf8");
+  const els = {};
+  const el = (id) => (els[id] = els[id] || { id, checked: false, textContent: "", listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
+  const store = { local: { gaaEnabled: true, gaaApprovedCount: 7 }, sync: {} };
+  const listeners = [];
+  const localApi = {
+    get(defaults, cb) { cb({ ...defaults, ...store.local }); },
+    set(obj, cb) {
+      const ch = {};
+      for (const k of Object.keys(obj)) { ch[k] = { oldValue: store.local[k], newValue: obj[k] }; store.local[k] = obj[k]; }
+      for (const l of listeners) l(ch, "local");
+      if (cb) cb();
+    },
+  };
+  const chrome = { runtime: { getManifest: () => ({ version: "1.4.0" }) }, storage: { local: localApi, onChanged: { addListener: (f) => listeners.push(f) } } };
+  const document = { getElementById: el };
+  vm.runInNewContext(popupSrc, { chrome, document });
+  assert.equal(els.ver.textContent, "v1.4.0");
+  assert.equal(els.enabled.checked, true);
+  assert.equal(els.status.textContent, "Approvals so far: 7");
+  // unchecking Enabled writes gaaEnabled=false
+  els.enabled.checked = false;
+  els.enabled.listeners.change();
+  assert.equal(store.local.gaaEnabled, false);
+  // Reset writes gaaApprovedCount=0 and the counter re-renders via onChanged
+  els.reset.listeners.click();
+  assert.equal(store.local.gaaApprovedCount, 0);
+  assert.equal(els.status.textContent, "Approvals so far: 0");
+  // external change (badge approval) updates the popup counter
+  localApi.set({ gaaApprovedCount: 3 });
+  assert.equal(els.status.textContent, "Approvals so far: 3");
+  assert.equal(els.enabled.checked, false);
 });
 
 function findChrome() {
@@ -154,7 +193,7 @@ test("auto-approves safe commands, holds denylisted ones, badge counts approvals
     assert.match(s.cards.rmroot.reason, /rm -rf outside/);
     assert.ok(s.badge, "badge should exist");
     assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
-    assert.equal(s.badge.version, "1.3.0");
+    assert.equal(s.badge.version, "1.4.0");
   });
 });
 
@@ -268,7 +307,7 @@ test("opens Activity panel 'Needs approval' tasks and approves safe ones, skippi
     assert.deepEqual(s.clicks, ["good"]);
     assert.deepEqual(s.pills.sort(), ["bad", "empty"], "safe task approved and its pill cleared");
     assert.equal(s.badge.text, "Gemini auto-approve: ON · 1");
-    assert.equal(s.badge.version, "1.3.0");
+    assert.equal(s.badge.version, "1.4.0");
     assert.equal(s.badge.waiting, "2");
   });
 });

@@ -90,7 +90,7 @@ test('headless-style mock: content mount sends only after the interval, never re
     const node = { children: [], style: {}, attributes: {}, listeners: {}, textContent: '', id: '', querySelectorAll: () => [], setAttribute(k, v) { this.attributes[k] = v; }, appendChild(c) { this.children.push(c); }, addEventListener(t, f) { this.listeners[t] = f; }, remove() { const i = appended.indexOf(this); if (i >= 0) appended.splice(i, 1); } };
     return node;
   };
-  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sendBtn.clicked = true; } };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sendBtn.clicked = true; comp.textContent = ''; } };
   const composerEl = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
   const document = {
     documentElement: { appendChild: (n) => appended.push(n), querySelectorAll: () => [] },
@@ -184,7 +184,7 @@ test('content runtime answers the nudge-now message by sending and replying with
   const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4 };
   const localStore = {};
   const comp = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
-  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sendBtn.clicked = true; } };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sendBtn.clicked = true; comp.textContent = ''; } };
   const makeNode = () => ({ id: '', style: {}, attributes: {}, children: [], textContent: '', setAttribute(k, v) { this.attributes[k] = v; }, appendChild(c) { this.children.push(c); }, addEventListener() {}, remove() {} });
   const document = {
     documentElement: { querySelectorAll: () => [], appendChild() {} },
@@ -215,15 +215,16 @@ test('content runtime answers the nudge-now message by sending and replying with
   assert.equal(reply.ok, true);
   assert.equal(reply.method, 'button');
   assert.equal(sendBtn.clicked, true);
-  assert.match(comp.textContent, /last 4 hours of asks/);
+  // Composer was cleared by the mock send, proving the submit was confirmed.
+  assert.equal(comp.textContent, '');
 });
 
 
 test('sendMessage: writes the composer, clicks the send button, and never overwrites a draft', async () => {
   const M = require(path.join(SHARED_DIR, 'nudge-mode.js'));
   const mkDoc = (composerVal, hasButton) => {
-    const comp = { tagName: 'DIV', isConnected: true, textContent: composerVal || '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent(e) { (this.events = this.events || []).push(e.type); }, querySelectorAll: () => [] };
-    const btn = hasButton ? { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { btn.clicked = true; } } : null;
+    const comp = { tagName: 'DIV', isConnected: true, textContent: composerVal || '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent(e) { (this.events = this.events || []).push(e.type); if (e && e.type === 'keydown' && e.key === 'Enter') this.textContent = ''; }, querySelectorAll: () => [] };
+    const btn = hasButton ? { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { btn.clicked = true; comp.textContent = ''; } } : null;
     return {
       documentElement: { querySelectorAll: () => [] },
       querySelectorAll: (sel) => (sel.includes('contenteditable') ? [comp] : sel.includes('Send') ? (btn ? [btn] : []) : []),
@@ -234,7 +235,8 @@ test('sendMessage: writes the composer, clicks the send button, and never overwr
   let d = mkDoc('', true); global.document = d;
   let r = await M.sendMessage({}, 'hello');
   assert.equal(r.ok, true); assert.equal(r.method, 'button');
-  assert.equal(d._comp.textContent, 'hello'); assert.equal(d._btn.clicked, true);
+  // The mock site clears the composer on send, so confirmation passes and the text is gone.
+  assert.equal(d._comp.textContent, ''); assert.equal(d._btn.clicked, true);
   d = mkDoc('draft in progress', true); global.document = d;
   r = await M.sendMessage({}, 'hello');
   assert.equal(r.ok, false); assert.equal(r.reason, 'composer draft');
@@ -245,7 +247,7 @@ test('sendMessage: writes the composer, clicks the send button, and never overwr
   assert.ok(d._comp.events.includes('keydown'));
   // A send button that is disabled at first and enables a bit later is clicked once enabled.
   const comp2 = { tagName: 'DIV', isConnected: true, textContent: '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
-  const btn2 = { tagName: 'BUTTON', isConnected: true, disabled: true, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { btn2.clicked = true; } };
+  const btn2 = { tagName: 'BUTTON', isConnected: true, disabled: true, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { btn2.clicked = true; comp2.textContent = ''; } };
   global.document = { documentElement: { querySelectorAll: () => [] }, querySelectorAll: (sel) => (sel.includes('contenteditable') ? [comp2] : sel.includes('Send') ? [btn2] : []), getElementById: () => null, createElement: () => ({}) };
   setTimeout(() => { btn2.disabled = false; }, 150);
   r = await M.sendMessage({}, 'delayed');

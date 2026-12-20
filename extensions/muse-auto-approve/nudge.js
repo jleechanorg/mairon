@@ -160,7 +160,21 @@ const NudgeMode = (() => {
       probe();
     });
   }
-  // Writes the composer and sends. Returns a Promise<{ ok, method?, reason? }>.
+  // Resolve true when the composer is empty (the send was submitted and the site cleared
+  // the input), false if text is still sitting there after the timeout.
+  function whenComposerEmpty(el, timeoutMs) {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + (timeoutMs || 3000);
+      const probe = () => {
+        if (!composerText(el)) return resolve(true);
+        if (Date.now() >= deadline) return resolve(false);
+        setTimeout(probe, 100);
+      };
+      probe();
+    });
+  }
+  // Writes the composer and sends, then verifies the site actually accepted the message
+  // (the composer clears). Returns { ok, method?, reason? }.
   async function sendMessage(options, text) {
     const opts = options || {};
     if (typeof document === 'undefined') return { ok: false, reason: 'no document' };
@@ -169,16 +183,16 @@ const NudgeMode = (() => {
     // Never overwrite an unsent draft the user is typing.
     if (composerText(composer)) return { ok: false, reason: 'composer draft' };
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
-    const button = await whenSendEnabled(opts, 1500);
+    // Try the Send button first (it may be disabled for a tick after the input event).
+    const button = await whenSendEnabled(opts, 2500);
     if (button) {
-      try { button.click(); return { ok: true, method: 'button' }; } catch (e) { /* fall through to Enter */ }
+      try { button.click(); } catch (e) { /* fall through to Enter */ }
+      if (await whenComposerEmpty(composer, 3000)) return { ok: true, method: 'button' };
     }
-    try {
-      pressEnter(composer);
-      return { ok: true, method: 'enter' };
-    } catch (e) {
-      return { ok: false, reason: 'send failed' };
-    }
+    // Fallback: press Enter, then verify again.
+    try { pressEnter(composer); } catch (e) { return { ok: false, reason: 'send failed' }; }
+    if (await whenComposerEmpty(composer, 3000)) return { ok: true, method: 'enter' };
+    return { ok: false, reason: 'send not confirmed' };
   }
 
   // Content-script mount. options: { marker, composerSelectors, sendButtonSelectors }

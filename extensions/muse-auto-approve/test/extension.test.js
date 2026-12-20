@@ -351,7 +351,7 @@ test("popup.html loads shared.js and popup.js with valid closing script tags", (
 test("browser: nudge sends the message into the chat composer with no toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
     .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
-      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});</script>');
+      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
   await withPage(html, async ({ evaluate }) => {
     await sleep(2500);
     assert.equal(await evaluate("document.getElementById('muse-auto-approve-nudge') ? 'shown' : null"), null, "no toast element rendered");

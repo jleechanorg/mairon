@@ -352,7 +352,7 @@ test("browser: nudge sends the message into the Gemini composer with no toast", 
   const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
     '<div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
     '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + (Date.now() - 120000) + '}};window.__listeners=[];window.__sent=[];' +
-    'document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});' +
+    'document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});' +
     'const mk=(area)=>({get:(q,cb)=>{const d=window.__store[area];const out=typeof q==="object"&&q?{...q}:{};for(const k of Object.keys(d))out[k]=d[k];if(cb){cb(out);return;}return Promise.resolve(out);},set:(o)=>{Object.assign(window.__store[area],o);}});' +
     'window.chrome={runtime:{id:"test"},storage:{sync:mk("sync"),local:mk("local"),onChanged:{addListener:(f)=>window.__listeners.push(f)}}};</script>' +
     "<script>" + rtSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + nudgeSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +

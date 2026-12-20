@@ -421,6 +421,8 @@ struct LaneThreads: View {
     @State private var viewportNoticeLedger = ThreadIncomingNoticeLedger()
     @State private var viewportScrollMotion: ConversationViewportPolicy.ScrollMotion = .idle
     @State private var viewportLayoutCycle: UInt64 = 0
+    @State private var viewportForegroundGeneration: UInt64 = 0
+    @State private var viewportManualCrossingID: UInt64 = 0
     @State private var viewportObservedScene: ScenePhase?
     @State private var initialThreadAuthorityVisit: String?
     @State private var transcriptBottom: ViewportBottom?
@@ -1081,6 +1083,7 @@ struct LaneThreads: View {
         let authoritative: Bool
         let canPlace: Bool
         let foreground: Bool
+        let foregroundGeneration: UInt64
         let layoutCycle: UInt64
 
         var bottomMarker: ViewportBottomMarker {
@@ -1104,7 +1107,7 @@ struct LaneThreads: View {
         let marker: ViewportBottomMarker
         let visible: Bool?
         var legacyMotion: ConversationViewportPolicy.ScrollMotion? = nil
-        var legacyCrossing = false
+        var legacyCrossingID: UInt64? = nil
     }
 
     private struct ViewportPlacement: Equatable {
@@ -1117,7 +1120,9 @@ struct LaneThreads: View {
         }
 
         var targetVisible: Bool { hasLayout && bottom?.visible == true }
-        var hasManualCrossing: Bool { bottom?.marker == snapshot.bottomMarker && bottom?.legacyCrossing == true }
+        var manualCrossingID: UInt64? {
+            bottom?.marker == snapshot.bottomMarker ? bottom?.legacyCrossingID : nil
+        }
     }
 
     private var viewportPlacement: ViewportPlacement {
@@ -1148,7 +1153,8 @@ struct LaneThreads: View {
         return .init(visit: readingVisit, tail: latest, incomingSequence: viewportIncomingSequence,
                      incomingVisit: showsThread ? viewportIncomingVisit : nil,
                      authoritative: authoritative, canPlace: foreground && !composerFocused,
-                     foreground: foreground, layoutCycle: viewportLayoutCycle)
+                     foreground: foreground, foregroundGeneration: viewportForegroundGeneration,
+                     layoutCycle: viewportLayoutCycle)
     }
     #endif
 
@@ -1784,8 +1790,9 @@ struct LaneThreads: View {
                                 if #unavailable(iOS 18.0) {
                                     LegacyViewportMotionObservation { motion, visible, crossed in
                                         guard marker == viewportSnapshot.bottomMarker else { return }
-                                        let sample = ViewportBottom(marker: marker, visible: visible,
-                                                                    legacyMotion: motion, legacyCrossing: crossed)
+                                        if crossed { viewportManualCrossingID &+= 1 }
+                                        let sample = ViewportBottom(marker: marker, visible: visible, legacyMotion: motion,
+                                                                    legacyCrossingID: crossed ? viewportManualCrossingID : nil)
                                         if transcriptBottom != sample { transcriptBottom = sample }
                                     }
                                     .allowsHitTesting(false)
@@ -1804,18 +1811,20 @@ struct LaneThreads: View {
                 .coordinateSpace(name: "lane-transcript")
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     viewportObservedScene = phase
+                    viewportForegroundGeneration &+= 1
                     viewportLayoutCycle &+= 1
                 }
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
                     let snapshot = placement.snapshot
-                    let bottom = placement.hasLayout || placement.hasManualCrossing
+                    let bottom = placement.hasLayout || placement.manualCrossingID != nil
                         ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
                                                                    visible: placement.targetVisible,
-                                                                   observedManualCrossing: placement.hasManualCrossing) : nil
+                                                                   manualCrossingID: placement.manualCrossingID) : nil
                     let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
                         incomingSequence: snapshot.incomingSequence, incomingVisit: snapshot.incomingVisit, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,
-                        foreground: snapshot.foreground, motion: placement.motion, layoutReady: placement.hasLayout)
+                        foreground: snapshot.foreground, foregroundGeneration: snapshot.foregroundGeneration,
+                        motion: placement.motion, layoutReady: placement.hasLayout)
                     guard let ticket else { return }
                     if placement.targetVisible {
                         transcriptViewport.confirmInitialPlacement(ticket, visit: snapshot.visit, targetVisible: true)

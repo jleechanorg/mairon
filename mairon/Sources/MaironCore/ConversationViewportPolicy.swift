@@ -17,12 +17,12 @@ public struct ConversationViewportPolicy: Sendable {
     public struct BottomSample: Sendable {
         public let incomingSequence: UInt64
         public let visible: Bool
-        public let observedManualCrossing: Bool
+        public let manualCrossingID: UInt64?
 
-        public init(incomingSequence: UInt64, visible: Bool, observedManualCrossing: Bool = false) {
+        public init(incomingSequence: UInt64, visible: Bool, manualCrossingID: UInt64? = nil) {
             self.incomingSequence = incomingSequence
             self.visible = visible
-            self.observedManualCrossing = observedManualCrossing
+            self.manualCrossingID = manualCrossingID
         }
     }
 
@@ -52,6 +52,8 @@ public struct ConversationViewportPolicy: Sendable {
     private var lastIncomingSequence: UInt64 = 0
     private var pendingIncoming = false
     private var confirmedAway = false
+    private var foregroundLayoutGeneration: UInt64?
+    private var lastManualCrossingID: UInt64 = 0
     private var placedInitial = false
     private var initialPending = false
     private var authoritativeReached = false
@@ -68,7 +70,7 @@ public struct ConversationViewportPolicy: Sendable {
         visit: String, tail next: Tail?, incomingSequence: UInt64 = 0, incomingVisit: String? = nil,
         bottom: BottomSample? = nil,
         authoritative: Bool = true, active: Bool = true, foreground: Bool = true,
-        motion: ScrollMotion = .idle, layoutReady: Bool = true
+        foregroundGeneration: UInt64 = 0, motion: ScrollMotion = .idle, layoutReady: Bool = true
     ) -> UInt64? {
         if self.visit != visit {
             self.visit = visit
@@ -87,6 +89,7 @@ public struct ConversationViewportPolicy: Sendable {
         guard let next else {
             hasNewContent = false
             pendingIncoming = false
+            confirmedAway = false
             return nil
         }
         let old = tail
@@ -94,7 +97,10 @@ public struct ConversationViewportPolicy: Sendable {
         // Only a new incoming event from an applied forward page can advance this value.
         let advancedIncoming = incomingSequence > lastIncomingSequence && incomingVisit == visit
         if advancedIncoming { lastIncomingSequence = incomingSequence }
-        if advancedIncoming { confirmedAway = false }
+        if advancedIncoming || old != next || !foreground || foregroundLayoutGeneration != foregroundGeneration {
+            confirmedAway = false
+        }
+        foregroundLayoutGeneration = foregroundGeneration
         if advancedIncoming {
             // A real delivery takes precedence over any deferred first alignment.
             placedInitial = true
@@ -113,8 +119,15 @@ public struct ConversationViewportPolicy: Sendable {
             initialPending = false
         }
         if let bottom, bottom.incomingSequence == incomingSequence {
+            let unseenCrossing: Bool
+            if let crossing = bottom.manualCrossingID, crossing > lastManualCrossingID {
+                // Retire the event on first observation even if this mount cannot
+                // acknowledge it. SwiftUI may replay the same retained sample later.
+                lastManualCrossingID = crossing
+                unseenCrossing = true
+            } else { unseenCrossing = false }
             let reachedBottom = (bottom.visible && motion == .idle)
-                || (confirmedAway && (bottom.observedManualCrossing || (bottom.visible && motion == .reading)))
+                || (confirmedAway && (unseenCrossing || (bottom.visible && motion == .reading)))
             if foreground && reachedBottom {
                 // A resting viewport can acknowledge a new delivery. During
                 // manual scrolling, acknowledge only a notice already seen away

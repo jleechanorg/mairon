@@ -160,9 +160,48 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertTrue(policy.hasNewContent)
         XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
                                    bottom: .init(incomingSequence: 1, visible: false,
-                                                 observedManualCrossing: witness.drain()), motion: .reading))
+                                                 manualCrossingID: witness.drain() ? 1 : nil), motion: .reading))
         XCTAssertFalse(policy.hasNewContent, "the already-observed visit survives a reverse before UI publication")
         XCTAssertFalse(witness.drain(), "the observation can only be delivered once")
+    }
+
+    func testForegroundReplacementCannotReuseOldAwayConfirmation() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail, foregroundGeneration: 1))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, foregroundGeneration: 1))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   foreground: false, foregroundGeneration: 2))
+        let crossing = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false, manualCrossingID: 1)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: crossing, foregroundGeneration: 3, motion: .reading))
+        XCTAssertTrue(policy.hasNewContent, "the replacement observer must establish away before it can acknowledge")
+        let newCrossing = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false, manualCrossingID: 2)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: newCrossing, foregroundGeneration: 3, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent)
+    }
+
+    func testStickyCrossingCannotBeReplayedAfterAwayBecomesConfirmed() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let sticky = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false, manualCrossingID: 1)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: sticky, motion: .reading))
+        XCTAssertTrue(policy.hasNewContent, "first sample can establish away, not acknowledge retroactively")
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: sticky, motion: .reading))
+        XCTAssertTrue(policy.hasNewContent, "reconciling a retained sample must not replay a one-shot crossing")
+        let next = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false, manualCrossingID: 2)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: next, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent)
     }
 
     func testConfirmedNoticeSurvivesProgrammaticHideButNotQuickManualVisit() throws {

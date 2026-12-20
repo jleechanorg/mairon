@@ -60,6 +60,39 @@ final class ConversationStartupCacheTests: XCTestCase {
         }
     }
 
+    func testOversizedReplacementInvalidatesSnapshotWithRetractedMessage() throws {
+        let key = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+        defer { defaults.removePersistentDomain(forName: key) }
+        let origin = "https://fixture.invalid"
+        let pairing = UUID().uuidString
+        let scope = try XCTUnwrap(ConversationStartupCache.Scope(origin: origin, pairing: pairing,
+                                                                  revision: String(repeating: "a", count: 64)))
+        let removed = ThreadItem(guid: "removed", ts: 1, text: "Unsent fixture body")
+        let reply = ThreadItem(guid: "reply", ts: 2, text: "Reply that should remain in memory",
+                               replyTo: .init(guid: removed.guid, excerpt: removed.text))
+        let epoch = "cache-fixture"
+        var thread = ThreadStore()
+        thread.apply(.init(items: [removed, reply], epoch: epoch), kind: .newest)
+        ConversationStartupCache.write(thread, scope: scope, to: defaults)
+        let before = try XCTUnwrap(ConversationStartupCache.read(origin: origin, pairing: pairing, from: defaults))
+        XCTAssertEqual(before.thread.items.first?.text, removed.text)
+        XCTAssertEqual(before.thread.items.last?.replyTo?.excerpt, removed.text)
+
+        // Even the one-row candidate exceeds the disk budget. The old same-scope
+        // snapshot would still expose both the message body and its quoted excerpt.
+        let oversized = ThreadItem(guid: "oversized", ts: 3, text: String(repeating: "x", count: 4 * 1024 * 1024 + 1))
+        let tombstone = ThreadItem(guid: removed.guid, ts: 1, retracted: true)
+        thread.apply(.init(items: [tombstone, oversized], epoch: epoch), kind: .after)
+        XCTAssertTrue(thread.isRetracted(guid: removed.guid))
+        XCTAssertNil(thread.items.first(where: { $0.guid == reply.guid })?.replyTo?.excerpt)
+        XCTAssertEqual(thread.persisted(limit: 1).items.first?.guid, oversized.guid)
+
+        ConversationStartupCache.write(thread, scope: scope, to: defaults)
+        XCTAssertNil(ConversationStartupCache.read(origin: origin, pairing: pairing, from: defaults),
+                     "No safe bounded replacement was available; never reopen the pre-retraction snapshot")
+    }
+
     func testOversizedSnapshotTrimsOldRowsAndDoesNotBlankCache() throws {
         let key = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: key))

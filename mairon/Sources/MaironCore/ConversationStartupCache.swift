@@ -60,10 +60,9 @@ public struct ConversationStartupCache: Codable, Equatable, Sendable {
             }
             limit /= 2
         }
-        // Preserve a last known good snapshot on a storage/size failure, but not an old revision.
-        if read(origin: scope.origin, pairing: scope.pairing.uuidString, from: defaults)?.scope != scope {
-            clear(from: defaults)
-        }
+        // Even a same-scope older snapshot can hold content since retracted. If no
+        // replacement fits, discard it rather than showing withdrawn text on reopen.
+        clear(from: defaults)
     }
 
     public static func clear(from defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key) }

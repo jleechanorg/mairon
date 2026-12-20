@@ -108,7 +108,32 @@ const NudgeMode = (() => {
   function composerText(el) {
     return String(el && (el.tagName === 'TEXTAREA' ? el.value : (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
   }
-  function sendMessage(options, text) {
+  function pressEnter(el) {
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      const evt = {
+        type, key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+        preventDefault() {}, stopPropagation() {},
+      };
+      const dispatched = typeof KeyboardEvent === 'function' ? new KeyboardEvent(type, evt) : evt;
+      el.dispatchEvent(dispatched);
+    }
+  }
+  // Send button may stay disabled for a moment after the composer is filled (ChatGPT enables
+  // it on a later render tick). Poll briefly before falling back to an Enter keypress.
+  function whenSendEnabled(options, timeoutMs) {
+    return new Promise((resolve) => {
+      const deadline = Date.now() + (timeoutMs || 1500);
+      const probe = () => {
+        const btn = firstVisible(options.sendButtonSelectors || DEFAULT_SEND_SELECTORS);
+        if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') return resolve(btn);
+        if (Date.now() >= deadline) return resolve(null);
+        setTimeout(probe, 100);
+      };
+      probe();
+    });
+  }
+  // Writes the composer and sends. Returns a Promise<{ ok, method?, reason? }>.
+  async function sendMessage(options, text) {
     const opts = options || {};
     if (typeof document === 'undefined') return { ok: false, reason: 'no document' };
     const composer = firstVisible(opts.composerSelectors || DEFAULT_COMPOSER_SELECTORS);
@@ -116,19 +141,12 @@ const NudgeMode = (() => {
     // Never overwrite an unsent draft the user is typing.
     if (composerText(composer)) return { ok: false, reason: 'composer draft' };
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
-    const button = firstVisible(opts.sendButtonSelectors || DEFAULT_SEND_SELECTORS);
-    if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
+    const button = await whenSendEnabled(opts, 1500);
+    if (button) {
       try { button.click(); return { ok: true, method: 'button' }; } catch (e) { /* fall through to Enter */ }
     }
     try {
-      for (const type of ['keydown', 'keypress', 'keyup']) {
-        const evt = {
-          type, key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
-          preventDefault() {}, stopPropagation() {},
-        };
-        const dispatched = typeof KeyboardEvent === 'function' ? new KeyboardEvent(type, evt) : evt;
-        composer.dispatchEvent(dispatched);
-      }
+      pressEnter(composer);
       return { ok: true, method: 'enter' };
     } catch (e) {
       return { ok: false, reason: 'send failed' };
@@ -187,8 +205,7 @@ const NudgeMode = (() => {
       if (due(settings, lastAt, Date.now())) {
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
-        const result = sendMessage(opts, message(settings));
-        showToast(result);
+        Promise.resolve(sendMessage(opts, message(settings))).then(showToast).catch(() => showToast({ ok: false, reason: 'send failed' }));
       }
     }
 

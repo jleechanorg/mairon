@@ -84,11 +84,13 @@ test('headless-style mock: content mount shows the toast only after the interval
     const node = { children: [], style: {}, attributes: {}, listeners: {}, textContent: '', id: '', querySelectorAll: () => [], setAttribute(k, v) { this.attributes[k] = v; }, appendChild(c) { this.children.push(c); }, addEventListener(t, f) { this.listeners[t] = f; }, remove() { const i = appended.indexOf(this); if (i >= 0) appended.splice(i, 1); } };
     return node;
   };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sendBtn.clicked = true; } };
+  const composerEl = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
   const document = {
     documentElement: { appendChild: (n) => appended.push(n), querySelectorAll: () => [] },
     getElementById: (id) => appended.find((n) => n.id === id) || null,
     createElement: () => el(),
-    querySelectorAll: () => [],
+    querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [composerEl] : String(sel).includes('Send') ? [sendBtn] : []),
   };
   const chrome = {
     storage: {
@@ -99,7 +101,9 @@ test('headless-style mock: content mount shows the toast only after the interval
   };
   // Attach in a sandbox where setInterval is captured so we can tick manually.
   let tick = null;
-  const sandbox = { chrome, document, setInterval: (f) => { tick = f; return 1; }, clearInterval: () => {}, window: {}, Date, Number, Math, Promise, Object, Array };
+  let fakeNow = 1_000_000;
+  const FakeDate = { now: () => fakeNow };
+  const sandbox = { chrome, document, setInterval: (f) => { tick = f; return 1; }, clearInterval: () => {}, window: {}, Date: FakeDate, Number, Math, Promise, Object, Array, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }), Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; } };
   vm.runInNewContext(SRC, sandbox);
   const N2 = sandbox.NudgeMode || (() => { throw new Error('NudgeMode global missing'); })();
   const handle = N2.attachContentScript({ marker: 'test-approve' });
@@ -110,7 +114,7 @@ test('headless-style mock: content mount shows the toast only after the interval
   assert.equal(typeof localStore.nudgeLastAt, 'number');
   const first = localStore.nudgeLastAt;
   // Advance time and enable -> toast appears once when due.
-  sandbox.Date.now = () => first + 20 * 60 * 1000;
+  fakeNow = first + 20 * 60 * 1000;
   localStore.nudgeLastAt = first;
   syncStore.nudgeEnabled = true;
   listeners.forEach((l) => l({ nudgeEnabled: { newValue: true } }, 'sync'));
@@ -118,14 +122,17 @@ test('headless-style mock: content mount shows the toast only after the interval
   listeners.forEach((l) => l({ nudgeLastAt: { newValue: first } }, 'local'));
   // Now nothing should fire immediately after reset... set lastAt old and tick.
   listeners.forEach((l) => l({ nudgeLastAt: { newValue: first } }, 'local'));
-  sandbox.Date.now = () => first + 21 * 60 * 1000;
+  fakeNow = first + 21 * 60 * 1000;
   localStore.nudgeLastAt = first;
   tick();
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal(appended.length, 1, 'toast shown once due');
   assert.equal(appended[0].id, 'test-approve-nudge');
   assert.match(appended[0].children[0].textContent, /last 4 hours of asks/);
-  // No composer in this mock: the toast records that nothing was sent.
-  assert.equal(appended[0].attributes['data-test-approve-nudge-sent'], 'no');
+  // The mock has a composer and a send button, so the nudge was sent by clicking it.
+  assert.equal(appended[0].attributes['data-test-approve-nudge-sent'], 'button');
+  assert.equal(sendBtn.clicked, true, 'send button clicked');
+  assert.match(composerEl.textContent, /last 4 hours of asks/);
   // Dismiss removes it.
   appended[0].children[1].listeners.click();
   assert.equal(appended.length, 0);
@@ -163,7 +170,7 @@ test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync
 });
 
 
-test('sendMessage: writes the composer, clicks the send button, and never overwrites a draft', () => {
+test('sendMessage: writes the composer, clicks the send button, and never overwrites a draft', async () => {
   const M = require(path.join(SHARED_DIR, 'nudge-mode.js'));
   const mkDoc = (composerVal, hasButton) => {
     const comp = { tagName: 'DIV', isConnected: true, textContent: composerVal || '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent(e) { (this.events = this.events || []).push(e.type); }, querySelectorAll: () => [] };
@@ -176,16 +183,23 @@ test('sendMessage: writes the composer, clicks the send button, and never overwr
   };
   global.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
   let d = mkDoc('', true); global.document = d;
-  let r = M.sendMessage({}, 'hello');
+  let r = await M.sendMessage({}, 'hello');
   assert.equal(r.ok, true); assert.equal(r.method, 'button');
   assert.equal(d._comp.textContent, 'hello'); assert.equal(d._btn.clicked, true);
   d = mkDoc('draft in progress', true); global.document = d;
-  r = M.sendMessage({}, 'hello');
+  r = await M.sendMessage({}, 'hello');
   assert.equal(r.ok, false); assert.equal(r.reason, 'composer draft');
   assert.equal(d._comp.textContent, 'draft in progress');
   d = mkDoc('', false); global.document = d;
-  r = M.sendMessage({}, 'hello');
+  r = await M.sendMessage({ sendButtonSelectors: ['button.never'] }, 'hello');
   assert.equal(r.ok, true); assert.equal(r.method, 'enter');
   assert.ok(d._comp.events.includes('keydown'));
+  // A send button that is disabled at first and enables a bit later is clicked once enabled.
+  const comp2 = { tagName: 'DIV', isConnected: true, textContent: '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  const btn2 = { tagName: 'BUTTON', isConnected: true, disabled: true, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { btn2.clicked = true; } };
+  global.document = { documentElement: { querySelectorAll: () => [] }, querySelectorAll: (sel) => (sel.includes('contenteditable') ? [comp2] : sel.includes('Send') ? [btn2] : []), getElementById: () => null, createElement: () => ({}) };
+  setTimeout(() => { btn2.disabled = false; }, 150);
+  r = await M.sendMessage({}, 'delayed');
+  assert.equal(r.ok, true); assert.equal(r.method, 'button'); assert.equal(btn2.clicked, true);
   delete global.document; delete global.getComputedStyle;
 });

@@ -1,274 +1,489 @@
-// Muse Auto-Approve (MV3 content script).
-// Auto-clicks Allow / Always allow on Muse approval cards, unless the card matches the
-// configurable denylist (purchases/billing and destructive actions). Clicks are deduplicated
-// per card. Runs in the page; the pure decision logic is also exported for Node unit tests.
+'use strict';
+
+// Muse Auto-Approve 2.0.0 content script (isolated world).
+// Finds Muse approval cards with the same DOM markers the installed 1.6.0 extension uses,
+// decides with MAA.decide (mode / includeActions / trust lists / purchase + denylist holds),
+// and clicks Always allow (preferAlways) or Allow once, with per-card dedup and settle windows.
 (() => {
-  "use strict";
+  const M = typeof MAA !== 'undefined' ? MAA : null;
+  if (!M) return;
+  const VERSION = M.VERSION;
+  const MARKER = 'muse-auto-approve';
 
-  const VERSION = "1.0.0";
-  const MARKER = "muse-auto-approve";
+  const MAX_DEPTH = 6;
+  const MAX_CONTEXT_TEXT = 1500;
+  const RETRY_AFTER_MS = 5000;
+  const SETTLE_MS = 1000;
+  const MENU_WAIT_MS = 1000;
+  const REVIEW_RETRY_MS = 10000;
+  const REVIEW_BLOCK_MS = 10 * 60 * 1000;
+  const BUTTON_SELECTOR = 'button, [role="button"]';
+  const PRIMARY_SELECTOR = '[data-hatch-approval-primary-action="true"]';
+  const SUB_APPROVAL_SELECTOR = '[role="button"][aria-expanded]';
+  const MENU_SELECTOR = '[aria-haspopup="menu"]';
+  const PREVIEW_SELECTOR = 'button[aria-expanded="false"]';
+  const BACKGROUND_SURFACE_SELECTOR = '[data-testid="hatch-inline-approval-card"][data-hatch-background-approval-surface="true"]';
+  const CARD_SELECTOR = '[data-testid="hatch-inline-approval-card"]:not([data-hatch-background-approval-surface="true"])';
+  const AVATAR_SELECTOR = '[data-hatch-avatar-interaction="true"]';
+  const ID_ATTR = 'data-maa-approval-id';
+  const PURCHASE_ATTR = 'data-maa-purchase';
+  const MARK_EVENT = 'maa-mark';
+  const MARK_REQUEST_ATTR = 'data-maa-mark-request';
+  const MARKED_ATTR = 'data-maa-marked';
+  const POLICY_ATTR = 'data-maa-policy';
+  const PENDING_ATTR = 'data-maa-pending';
+  const SITE_ATTR = 'data-maa-site';
+  const OPTION_KIND_ATTR = 'data-maa-option-kind';
+  const LABEL_KIND_ATTR = 'data-maa-label-kind';
+  const SCOPE_ATTR = 'data-maa-scope';
+  const STATE_ATTR = 'data-maa-state';
 
-  const DEFAULTS = {
-    enabled: true,
-    // Cards whose text matches any of these are left for a human.
-    denyPatterns: [
-      // Purchases / payments / billing
-      "\\bpurchase", "\\bcheck\\s?out\\b", "\\bpayment", "\\bpay\\s+(now|with)\\b", "\\bcredit\\s*card",
-      "\\bdebit\\s*card", "\\bbilling\\b", "\\bsubscribe\\b", "\\bsubscription\\b", "\\bupgrade\\s+(plan|to)\\b",
-      "\\bbuy\\b", "\\bplace\\s+(an\\s+)?order\\b", "\\badd\\s+(a\\s+)?payment", "\\bstripe\\b", "\\bpaypal\\b",
-      // Destructive actions
-      "\\brm\\s+(-[a-z]*\\s+)*-[a-z]*r", "\\brm\\s+-rf\\b", "\\bgit\\s+checkout\\s+(-f|--force)\\b",
-      "\\bgit\\s+reset\\s+--hard\\b", "\\bgit\\s+clean\\s+-[a-z]*f", "\\bgit\\s+branch\\s+-D\\b",
-      "\\bgit\\s+push\\b[^\\n]*\\s(--force(?!-with-lease)\\b|-f\\b)", "\\bforce[\\s-]?push",
-      "\\b(delete|drop|destroy|wipe|erase|truncate|purge)\\b", "\\bformat\\s+(disk|drive)\\b",
-      "\\bmkfs\\b", "\\bdd\\s+if=", "\\bshut\\s?down\\b", "\\breboot\\b", "\\bdeactivat(e|ion)\\b",
-      "\\b(log\\s?out|sign\\s?out)\\b", "\\brevoke\\b"
-    ],
-    // Buttons considered an approval, in priority order (Always allow first).
-    approveLabels: ["always allow", "allow", "approve", "allow once", "allow for this task", "confirm", "continue"]
-  };
-
-  const norm = (s) => String(s == null ? "" : s).replace(/\s+/g, " ").trim();
-
-  function compilePatterns(list) {
-    const out = [];
-    for (const p of list || []) {
-      try { out.push(p instanceof RegExp ? p : new RegExp(p, "i")); } catch (_) {}
-    }
-    return out;
+  // ---------- pure-ish helpers usable from tests ----------
+  function labelOf(el) {
+    return M.cleanText(el.innerText || el.textContent || el.getAttribute('aria-label') || '');
   }
 
-  // Pure: returns a deny reason string, or null when the card may be auto-approved.
-  function denyReason(cardText, attrs, patterns) {
-    const a = attrs || {};
-    if (a["data-maa-purchase"] != null && a["data-maa-purchase"] !== "false") return "purchase (data-maa-purchase)";
-    if (a["data-maa-deny"] != null && a["data-maa-deny"] !== "false") return "denylist (data-maa-deny)";
-    const text = norm(cardText);
-    for (const re of patterns || compilePatterns(DEFAULTS.denyPatterns)) {
-      const m = text.match(re);
-      if (m) return "denylist match: " + m[0];
+  // Parent that also crosses open shadow-root boundaries.
+  function parentOf(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const root = node.getRootNode && node.getRootNode();
+    return root && root.host ? root.host : null;
+  }
+
+  function closestAcrossShadow(node, selector) {
+    for (let n = node; n; n = parentOf(n)) if (n.matches && n.matches(selector)) return n;
+    return null;
+  }
+
+  // All open roots: document plus nested open shadow roots (hardening for web-component UIs).
+  function allRoots(root = document) {
+    const roots = [root];
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) roots.push(...allRoots(el.shadowRoot));
+    }
+    return roots;
+  }
+  const qsa = (sel) => allRoots().flatMap(r => [...r.querySelectorAll(sel)]);
+
+  const api = { VERSION, labelOf, parentOf, closestAcrossShadow, allRoots, qsa,
+    selectors: { BUTTON_SELECTOR, PRIMARY_SELECTOR, SUB_APPROVAL_SELECTOR, MENU_SELECTOR, PREVIEW_SELECTOR, BACKGROUND_SURFACE_SELECTOR, CARD_SELECTOR, AVATAR_SELECTOR } };
+  if (typeof module !== 'undefined' && module.exports && typeof window === 'undefined') { module.exports = api; return; }
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+
+  // One live instance per page, even if the extension is reloaded or injected twice.
+  const GEN = (Number(window.__museAutoApproveGen) || 0) + 1;
+  window.__museAutoApproveGen = GEN;
+  if (typeof window.__museAutoApproveCleanup === 'function') { try { window.__museAutoApproveCleanup(); } catch (_) {} }
+
+  let settings = { ...M.SETTINGS_DEFAULTS };
+  let denyPatterns = M.compilePatterns(M.DEFAULT_DENY_PATTERNS);
+  let allowOnce = [];
+  const usedOnce = new Set();
+  const handledAt = new WeakMap();
+  const handledKeys = new Map();
+  const handledIds = new Map();
+  const settleUntil = new WeakMap();
+  const inflight = new WeakSet();
+  const seenIds = new Set();
+  const holds = new Map(); // key -> reason (for badge)
+  let approvedCount = 0;
+  let lastAction = 'idle';
+  let lastReviewAt = 0;
+  let lastClickedBanner = '';
+  let blockedBanner = { text: '', at: 0 };
+  let observedRoots = new WeakSet();
+
+  const alive = () => (Number(window.__museAutoApproveGen) || GEN) === GEN && !!chrome.runtime?.id;
+  const hasChrome = typeof chrome !== 'undefined' && chrome.storage;
+
+  function isClickable(el) {
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    if (el.getClientRects().length === 0) return false;
+    const s = getComputedStyle(el);
+    return s.visibility !== 'hidden' && s.display !== 'none';
+  }
+
+  function cardState(scope) {
+    const card = closestAcrossShadow(scope, CARD_SELECTOR);
+    const state = (card && scope.getAttribute(ID_ATTR) && scope.getAttribute(STATE_ATTR)) || '';
+    return state;
+  }
+
+  function findAllowButtons(scope) {
+    const candidates = [...scope.querySelectorAll(BUTTON_SELECTOR)].filter(isClickable).map(b => ({
+      el: b,
+      text: labelOf(b),
+      primary: b.matches(PRIMARY_SELECTOR),
+      menu: b.matches(MENU_SELECTOR),
+      kind: b.getAttribute(OPTION_KIND_ATTR) || '',
+      labelKind: b.getAttribute(LABEL_KIND_ATTR) || '',
+      scope: b.getAttribute(SCOPE_ATTR) || '',
+    }));
+    // A menu trigger that is itself labelled "Always allow" is not a menu; keep menu flag only for real triggers.
+    for (const c of candidates) if (c.menu && (M.ALWAYS_RE.test(c.text) || M.ONCE_RE.test(c.text))) c.menu = false;
+    return M.pickAllowButtons(candidates, cardState(scope));
+  }
+
+  function approvalBody(node) {
+    for (let i = 0, n = node; n && i < MAX_DEPTH; i++, n = parentOf(n)) {
+      let text = labelOf(n);
+      for (const b of n.querySelectorAll(BUTTON_SELECTOR)) text = text.replace(labelOf(b), '');
+      text = text.trim();
+      if (!text) continue;
+      return text.length <= MAX_CONTEXT_TEXT && M.CONTEXT_RE.test(text) ? n : null;
     }
     return null;
   }
 
-  // Pure: choose the approval button from [{label, disabled}] — prefers "Always allow".
-  function chooseApproveIndex(buttons, approveLabels) {
-    const order = (approveLabels || DEFAULTS.approveLabels).map((s) => s.toLowerCase());
-    let best = -1, bestRank = Infinity;
-    (buttons || []).forEach((b, i) => {
-      if (b.disabled) return;
-      const l = norm(b.label).toLowerCase();
-      const rank = order.indexOf(l);
-      if (rank >= 0 && rank < bestRank) { best = i; bestRank = rank; }
-    });
-    return best;
+  function hasDeny(scope) {
+    return [...scope.querySelectorAll(BUTTON_SELECTOR)].some(b => M.DENY_RE.test(labelOf(b)) && isClickable(b));
   }
 
-  // Pure decision for one card. state is a Set of already-clicked card keys (dedup).
-  function decide(card, opts, state) {
-    const o = Object.assign({}, DEFAULTS, opts || {});
-    if (!o.enabled) return { action: "skip", reason: "disabled" };
-    if (state && card.key != null && state.has(card.key)) return { action: "skip", reason: "already clicked" };
-    const why = denyReason(card.text, card.attrs, compilePatterns(o.denyPatterns));
-    if (why) return { action: "hold", reason: why };
-    const idx = chooseApproveIndex(card.buttons, o.approveLabels);
-    if (idx < 0) return { action: "skip", reason: "no approval button" };
-    return { action: "approve", buttonIndex: idx };
+  function subHeading(item) {
+    const head = item.querySelector('span[title]');
+    return head ? [...head.childNodes].map(n => n.textContent).join(' ') : '';
   }
 
-  const api = { VERSION, DEFAULTS, denyReason, chooseApproveIndex, decide, compilePatterns };
-  if (typeof module !== "undefined" && module.exports && typeof window === "undefined") {
-    module.exports = api;
-    return;
-  }
-  if (typeof document === "undefined" || typeof window === "undefined") return;
-
-  // ---------- Browser runtime ----------
-  const GEN = (Number(window.__museAutoApproveGen) || 0) + 1;
-  window.__museAutoApproveGen = GEN;
-  if (typeof window.__museAutoApproveCleanup === "function") {
-    try { window.__museAutoApproveCleanup(); } catch (_) {}
-  }
-  window.__museAutoApproveVersion = VERSION;
-
-  const SCAN_MS = 1500;
-  const RETRY_MS = 4000;
-  const MAX_ATTEMPTS = 3;
-  const CARD_SELECTOR = '[data-testid="hatch-inline-approval-card"], [data-maa-card]';
-
-  let settings = { enabled: DEFAULTS.enabled, denyPatterns: DEFAULTS.denyPatterns.slice(), approveLabels: DEFAULTS.approveLabels.slice() };
-  let approvedCount = 0;
-  let heldCount = 0;
-  let lastAction = "idle";
-  const clicked = new WeakSet();
-  const attempts = new WeakMap();
-  const store = (typeof chrome !== "undefined" && chrome.storage && chrome.storage.local) ? chrome.storage.local : null;
-
-  const label = (b) => norm(b.innerText || b.textContent || b.getAttribute("aria-label") || b.value);
-  const visible = (el) => {
-    if (!el || !el.isConnected) return false;
-    const r = el.getBoundingClientRect();
-    if (!r.width || !r.height) return false;
-    const s = getComputedStyle(el);
-    return s.display !== "none" && s.visibility !== "hidden" && s.opacity !== "0";
-  };
-  const disabled = (b) => Boolean(b.disabled || b.getAttribute("aria-disabled") === "true");
-
-  function attrsOf(card) {
-    const out = {};
-    for (const el of [card, ...card.querySelectorAll("[data-maa-purchase], [data-maa-deny]")]) {
-      for (const at of ["data-maa-purchase", "data-maa-deny"]) {
-        if (el.hasAttribute && el.hasAttribute(at)) out[at] = el.getAttribute(at);
+  function approvalCards() {
+    const cards = new Map();
+    for (const card of qsa(CARD_SELECTOR)) {
+      const items = [...card.querySelectorAll(SUB_APPROVAL_SELECTOR)].filter(item => item.querySelector(PRIMARY_SELECTOR));
+      const scopes = items.length ? items.map(item => [item, subHeading(item)]) : [[card, '']];
+      for (const [node, heading] of scopes) {
+        const found = (node.hasAttribute(ID_ATTR) || hasDeny(node) || node.querySelector(PRIMARY_SELECTOR)) && findAllowButtons(node);
+        if (!found) continue;
+        cards.set(node, { ...found, menu: node.querySelector(MENU_SELECTOR), body: card, heading, surface: card.getAttribute('data-hatch-approval-surface') || '', approvalId: node.getAttribute(ID_ATTR) || '', muse: true });
       }
     }
-    return out;
-  }
-
-  function findCards() {
-    const cards = new Set([...document.querySelectorAll(CARD_SELECTOR)]);
-    // Fallback: connector action cards whose primary allow button is marked.
-    for (const b of document.querySelectorAll('[data-hatch-approval-primary-action="true"]')) {
-      let c = b;
-      for (let i = 0; i < 8 && c.parentElement; i++) {
-        c = c.parentElement;
-        if (c.matches && c.matches(CARD_SELECTOR)) break;
-        const btns = [...c.querySelectorAll('button, [role="button"]')].map((x) => label(x).toLowerCase());
-        if (btns.some((l) => /^(deny|decline|don't allow|don’t allow|cancel|reject)$/.test(l))) break;
+    // Unmarked cards: walk up from a deny button to the nearest container holding an allow button.
+    for (const deny of qsa(BUTTON_SELECTOR)) {
+      if (closestAcrossShadow(deny, CARD_SELECTOR) || closestAcrossShadow(deny, BACKGROUND_SURFACE_SELECTOR)) continue;
+      if (!M.DENY_RE.test(labelOf(deny)) || !isClickable(deny)) continue;
+      let node = parentOf(deny);
+      for (let i = 0; node && i < MAX_DEPTH; i++, node = parentOf(node)) {
+        const buttons = findAllowButtons(node);
+        if (!buttons) continue;
+        const body = !cards.has(node) && approvalBody(node);
+        if (body) cards.set(node, { ...buttons, body, heading: '', surface: '', approvalId: '', muse: false });
+        break;
       }
-      cards.add(c);
     }
-    // Drop nested cards so an outer container isn't processed twice.
-    const list = [...cards];
-    return list.filter((c) => !list.some((o) => o !== c && o.contains(c)));
+    return cards;
   }
 
+  function freshPurchase(node) {
+    const token = Math.random().toString(36).slice(2);
+    node.setAttribute(MARK_REQUEST_ATTR, token);
+    node.dispatchEvent(new CustomEvent(MARK_EVENT));
+    if (node.getAttribute(MARKED_ATTR) === token) return node.hasAttribute(PURCHASE_ATTR);
+    return node.hasAttribute(PURCHASE_ATTR) ? true : null;
+  }
+
+  function cardOf(node, buttons) {
+    const attr = name => node.getAttribute(name) || buttons.body.getAttribute(name) || '';
+    const p1 = freshPurchase(node);
+    const p2 = buttons.body !== node ? freshPurchase(buttons.body) : false;
+    const purchase = p1 === true || p2 === true ? true : (p1 === null && p2 !== true ? null : false);
+    const parsed = M.parseCard(labelOf(buttons.body), buttons.heading, attr(POLICY_ATTR), attr(SITE_ATTR));
+    const attrs = {};
+    for (const el of [node, buttons.body, ...buttons.body.querySelectorAll('[data-maa-purchase], [data-maa-deny]')]) {
+      for (const a of [PURCHASE_ATTR, 'data-maa-deny']) if (el.hasAttribute && el.hasAttribute(a)) attrs[a] = el.getAttribute(a);
+    }
+    return { ...parsed, purchase, text: labelOf(buttons.body), attrs, approvalId: attr(ID_ATTR) };
+  }
+
+  function onceAllowed(key) { return allowOnce.includes(key) && !usedOnce.has(key); }
+
+  function handledElsewhere({ approvalId, surface }, key, now) {
+    if (approvalId) return now - (handledIds.get(approvalId) || 0) < RETRY_AFTER_MS;
+    const last = handledKeys.get(key);
+    return !!last && last.surface !== surface && now - last.at < RETRY_AFTER_MS;
+  }
+
+  async function openAlwaysItem(menu) {
+    if (menu.getAttribute('aria-expanded') !== 'true') {
+      menu.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+      menu.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+    }
+    for (let waited = 0; waited < MENU_WAIT_MS; waited += 100) {
+      await new Promise(r => setTimeout(r, 100));
+      const id = menu.getAttribute('aria-controls');
+      const list = (id && (menu.getRootNode().getElementById ? menu.getRootNode().getElementById(id) : document.getElementById(id))) || qsa('[role="menu"]').find(m => m.getClientRects().length);
+      if (!list) continue;
+      const item = [...list.querySelectorAll('[role="menuitem"], [role="menuitemradio"], button')].find(i => M.ALWAYS_RE.test(labelOf(i)));
+      if (item) return item;
+    }
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    return null;
+  }
+
+  async function clickAllow(node, buttons, preferAlways, allowed) {
+    const { always, once, menu, data } = buttons;
+    if (!allowed()) return null;
+    const item = preferAlways && !always && once && menu && !data && isClickable(menu) ? await openAlwaysItem(menu) : null;
+    const target = item || M.clickTarget(buttons, preferAlways);
+    if (!target) return null;
+    const inPlace = item ? true : target.isConnected && (node.contains(target) || closestAcrossShadow(target, '*') && node.contains(target));
+    if (!inPlace || !allowed(target)) {
+      if (item) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      return null;
+    }
+    target.click();
+    return (item || target === always) ? 'always' : 'once';
+  }
+
+  function stillAllowed(node, buttons, key, onceOnly, target) {
+    if (!node.isConnected) return false;
+    const card = cardOf(node, buttons);
+    if (M.cardKey(card) !== key) return false;
+    if (!M.decide(settings, card, onceOnly, denyPatterns).ok) return false;
+    if (!target || !buttons.data) return true;
+    const again = findAllowButtons(node);
+    return M.samePick(buttons, again, target) || target.getAttribute('role') === 'menuitem';
+  }
+
+  async function approve(node, buttons, card, key, onceOnly) {
+    if (inflight.has(node)) return;
+    inflight.add(node);
+    if (onceOnly) usedOnce.add(key);
+    const now = Date.now();
+    handledAt.set(node, now);
+    handledKeys.set(key, { at: now, surface: buttons.surface, node });
+    if (buttons.approvalId) handledIds.set(buttons.approvalId, now);
+    settleUntil.set(buttons.body, now + SETTLE_MS);
+    try {
+      const kind = await clickAllow(node, buttons, settings.preferAlways && !onceOnly, target => stillAllowed(node, buttons, key, onceOnly, target));
+      if (!kind) {
+        handledAt.delete(node);
+        if (onceOnly) usedOnce.delete(key);
+        return;
+      }
+      holds.delete(key);
+      approvedCount++;
+      lastAction = 'clicked ' + kind + ' ' + new Date().toLocaleTimeString();
+      if (onceOnly && hasChrome) {
+        chrome.storage.local.get({ allowOnce: [] }, d => chrome.storage.local.set({ allowOnce: (d.allowOnce || []).filter(k => k !== key) }));
+      }
+      if (hasChrome) chrome.storage.local.set({ maaApprovals: approvedCount });
+      console.info('[MuseAutoApprove] approved', kind, card.host || card.action);
+    } finally {
+      inflight.delete(node);
+    }
+  }
+
+  // ---------- background approvals (other chats / scheduled tasks) ----------
+  function panelPreviews() {
+    const panel = qsa(CARD_SELECTOR + '[data-hatch-approval-surface="panel"]')[0];
+    const section = panel && closestAcrossShadow(panel, 'section');
+    if (!section) return [];
+    return [...section.querySelectorAll(PREVIEW_SELECTOR)].filter(b => !closestAcrossShadow(b, CARD_SELECTOR) && isClickable(b));
+  }
+
+  function reviewPreviews(previews, now, canExpand) {
+    let trusted = 0;
+    for (const preview of previews) {
+      const purchase = freshPurchase(preview);
+      const policy = preview.getAttribute(POLICY_ATTR) || '';
+      const card = { ...M.parseCard(labelOf(preview), '', policy, preview.getAttribute(SITE_ATTR) || ''), purchase, text: labelOf(preview), attrs: {} };
+      const key = M.cardKey(card);
+      if (!M.decide(settings, card, onceAllowed(key), denyPatterns).ok) continue;
+      if (canExpand && !trusted && settings.openBackground && now - (handledAt.get(preview) || 0) >= RETRY_AFTER_MS) {
+        handledAt.set(preview, now);
+        preview.click();
+      }
+      trusted++;
+    }
+    return trusted;
+  }
+
+  function hiddenPending() {
+    const all = document.documentElement.getAttribute(PENDING_ATTR);
+    return all === null ? null : all.split(' ').filter(id => id && !seenIds.has(id));
+  }
+
+  function backgroundEntry(hidden) {
+    const review = qsa(BACKGROUND_SURFACE_SELECTOR + ' button')[0];
+    if (review && isClickable(review)) return review;
+    if (!hidden?.length) return null;
+    const tab = qsa('button[aria-pressed]').find(b => M.APPROVALS_TAB_RE.test(b.getAttribute('aria-label') || ''));
+    if (tab) return tab.getAttribute('aria-pressed') === 'true' ? null : tab;
+    const avatar = qsa(AVATAR_SELECTOR)[0];
+    return avatar && isClickable(avatar) ? avatar : null;
+  }
+
+  function bannerText() {
+    const el = qsa(BACKGROUND_SURFACE_SELECTOR)[0];
+    return el ? labelOf(el) : '';
+  }
+
+  function openBackgroundApproval(now, signature, hidden) {
+    if (!signature || (signature === blockedBanner.text && now - blockedBanner.at < REVIEW_BLOCK_MS)) return;
+    const target = backgroundEntry(hidden);
+    if (!target) return;
+    const followUp = target.matches('button[aria-pressed]') && signature === lastClickedBanner;
+    if (now - lastReviewAt < REVIEW_RETRY_MS && !followUp) return;
+    lastReviewAt = now;
+    lastClickedBanner = signature;
+    target.click();
+  }
+
+  // ---------- scan ----------
   function scan() {
-    if (superseded()) return;
-    let pending = 0;
-    for (const card of findCards()) {
-      if (!visible(card)) continue;
-      if (clicked.has(card) || card.getAttribute("data-" + MARKER) === "approved") continue;
-      const btns = [...card.querySelectorAll('button, [role="button"]')].filter((b) => visible(b));
-      if (!btns.length) continue;
-      pending++;
-      const d = decide(
-        { text: card.innerText || card.textContent || "", attrs: attrsOf(card), buttons: btns.map((b) => ({ label: label(b), disabled: disabled(b) })) },
-        settings,
-        null
-      );
-      if (d.action === "hold") {
-        if (card.getAttribute("data-" + MARKER) !== "held") {
-          card.setAttribute("data-" + MARKER, "held");
-          card.setAttribute("data-" + MARKER + "-reason", d.reason);
-          heldCount++;
-          lastAction = "held: " + d.reason;
+    if (!alive()) { cleanup(); return; }
+    observeShadowRoots();
+    const now = Date.now();
+    let trusted = 0, pending = 0;
+    const cards = settings.enabled ? [...approvalCards()] : [];
+    const busy = new Set();
+    for (const [node, buttons] of cards) {
+      const card = cardOf(node, buttons);
+      const key = M.cardKey(card);
+      if (card.approvalId) seenIds.add(card.approvalId);
+      if (handledElsewhere(buttons, key, now)) { trusted++; busy.add(buttons.body); continue; }
+      const onceOnly = onceAllowed(key);
+      const d = M.decide(settings, card, onceOnly, denyPatterns);
+      const target = M.clickTarget(buttons, settings.preferAlways && !onceOnly);
+      if (!d.ok || !target) {
+        pending++;
+        if (!d.ok && d.reason !== 'disabled' && d.reason !== 'not trusted') {
+          holds.set(key, d.reason);
+          if (node.getAttribute('data-' + MARKER) !== 'held') {
+            node.setAttribute('data-' + MARKER, 'held');
+            node.setAttribute('data-' + MARKER + '-reason', d.reason);
+          }
+        } else if (!d.ok) {
+          holds.set(key, d.reason);
         }
         continue;
       }
-      if (d.action !== "approve") continue;
-      const st = attempts.get(card) || { n: 0, at: 0 };
-      if (st.n >= MAX_ATTEMPTS || Date.now() - st.at < RETRY_MS) continue;
-      const target = btns[d.buttonIndex];
-      clicked.add(card);
-      st.n++; st.at = Date.now(); attempts.set(card, st);
-      card.setAttribute("data-" + MARKER, "approved");
-      try { target.click(); } catch (_) {}
-      approvedCount++;
-      lastAction = "clicked " + label(target) + " " + new Date().toLocaleTimeString();
-      if (store) store.set({ maaApprovedCount: approvedCount });
+      holds.delete(key);
+      trusted++;
+      // One click per combined card per round; wait for Muse to redraw before the next item.
+      if (busy.has(buttons.body) || now < (settleUntil.get(buttons.body) || 0)) { busy.add(buttons.body); continue; }
+      busy.add(buttons.body);
+      const last = handledAt.get(node) || 0;
+      const prev = handledKeys.get(key);
+      // Same key clicked on this very node recently: wait. Node replaced by a re-render with same key: also wait retry window.
+      if (now - last < RETRY_AFTER_MS) continue;
+      if (prev && prev.node !== node && prev.surface === buttons.surface && now - prev.at < RETRY_AFTER_MS) continue;
+      approve(node, buttons, card, key, onceOnly);
     }
+    const previews = settings.enabled ? panelPreviews() : [];
+    for (const p of previews) { const id = p.getAttribute(ID_ATTR); if (id) seenIds.add(id); }
+    trusted += reviewPreviews(previews, now, !trusted);
     renderBadge(pending);
+    if (!settings.enabled || !settings.openBackground || trusted) return;
+    const hidden = hiddenPending();
+    const banner = bannerText();
+    const signature = hidden?.length ? hidden.join(' ') : banner;
+    const panelOpen = previews.length || cards.some(([, b]) => b.surface === 'panel');
+    if (!panelOpen) openBackgroundApproval(now, signature, hidden);
+    else blockedBanner = { text: lastClickedBanner || signature, at: now };
   }
 
-  let badge = document.getElementById(MARKER + "-badge");
-  let clickBound = false;
+  // ---------- badge (no flashing: DOM is only touched when something changed) ----------
+  let badge = null, clickBound = false;
   function onBadgeClick() {
-    if (superseded()) return;
+    if (!alive()) return;
     settings.enabled = !settings.enabled;
-    if (store) store.set({ maaEnabled: settings.enabled });
-    lastAction = settings.enabled ? "enabled" : "disabled";
-    scan();
+    if (hasChrome) chrome.storage.sync.set({ enabled: settings.enabled });
+    lastAction = settings.enabled ? 'enabled' : 'disabled';
+    scheduleScan();
   }
   function renderBadge(pending) {
     if (!document.documentElement) return;
     if (!badge || !badge.isConnected) {
-      badge = document.createElement("div");
-      badge.id = MARKER + "-badge";
-      badge.setAttribute("data-" + MARKER, "badge");
-      badge.style.cssText = "position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85";
-      badge.title = "Muse Auto-Approve v" + VERSION + ": click to toggle";
-      document.documentElement.appendChild(badge);
+      badge = document.getElementById(MARKER + '-badge');
+      if (!badge) {
+        badge = document.createElement('div');
+        badge.id = MARKER + '-badge';
+        badge.style.cssText = 'position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85;color:#fff';
+        badge.title = 'Muse Auto-Approve v' + VERSION + ': click to toggle';
+        document.documentElement.appendChild(badge);
+      }
+      clickBound = false;
     }
-    if (!clickBound) { badge.addEventListener("click", onBadgeClick); clickBound = true; }
-    // Only write when values differ, so unchanged scans cause no DOM churn or flashing.
-    const text = "Muse auto-approve: " + (settings.enabled ? "ON" : "OFF") + " \u00b7 " + approvedCount + (heldCount ? " \u00b7 held " + heldCount : "");
+    if (!clickBound) { badge.addEventListener('click', onBadgeClick); clickBound = true; }
+    const held = holds.size;
+    const text = 'Muse auto-approve: ' + (settings.enabled ? 'ON' : 'OFF') + ' \u00b7 ' + approvedCount + (held ? ' \u00b7 held ' + held : '');
     if (badge.textContent !== text) badge.textContent = text;
-    const bg = settings.enabled ? "rgb(99, 61, 214)" : "rgb(95, 99, 104)";
+    const bg = settings.enabled ? 'rgb(99, 61, 214)' : 'rgb(95, 99, 104)';
     if (badge.style.backgroundColor !== bg) badge.style.background = bg;
-    if (badge.style.color !== "rgb(255, 255, 255)") badge.style.color = "#fff";
     if (badge.dataset.pending !== String(pending)) badge.dataset.pending = String(pending);
+    if (badge.dataset.held !== [...holds.values()].join(' | ')) badge.dataset.held = [...holds.values()].join(' | ');
     if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
     if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
+    if (badge.dataset.mode !== settings.mode) badge.dataset.mode = settings.mode;
   }
 
-  let observer = null, intervalId = null, timer = null;
-  function superseded() {
-    if ((Number(window.__museAutoApproveGen) || GEN) === GEN) return false;
-    cleanup();
-    return true;
+  // ---------- scheduling ----------
+  let pendingScan = null, observer = null, intervalId = null;
+  function scheduleScan() {
+    if (pendingScan) return;
+    pendingScan = setTimeout(() => { pendingScan = null; scan(); }, 250);
   }
-  function schedule() { if (timer) return; timer = setTimeout(() => { timer = null; scan(); }, 250); }
   function isBadgeNode(n) {
-    if (!n) return false;
-    const el = n.nodeType === 1 ? n : n.parentElement;
-    if (!el) return false;
-    const b = badge && badge.isConnected ? badge : document.getElementById(MARKER + "-badge");
-    return Boolean(b && (el === b || b.contains(el)));
+    const el = n && (n.nodeType === 1 ? n : n.parentElement);
+    return !!(el && badge && (el === badge || badge.contains(el)));
+  }
+  function onMutations(records) {
+    for (const rec of records) {
+      if (isBadgeNode(rec.target)) continue;
+      if (rec.type === 'attributes' && rec.target === badge) continue;
+      scheduleScan();
+      return;
+    }
+  }
+  function observeShadowRoots() {
+    for (const r of allRoots()) {
+      if (observedRoots.has(r) || r === document) continue;
+      observedRoots.add(r);
+      observer.observe(r, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-disabled', 'disabled', 'data-maa-state'] });
+    }
   }
   function cleanup() {
-    try { if (observer) observer.disconnect(); } catch (_) {}
-    if (intervalId) { clearInterval(intervalId); intervalId = null; }
-    if (timer) { clearTimeout(timer); timer = null; }
-    const b = document.getElementById(MARKER + "-badge");
-    if (b) { try { b.removeEventListener("click", onBadgeClick); } catch (_) {} }
+    try { observer && observer.disconnect(); } catch (_) {}
+    if (intervalId) clearInterval(intervalId);
+    if (pendingScan) clearTimeout(pendingScan);
+    intervalId = null; pendingScan = null;
   }
   window.__museAutoApproveCleanup = cleanup;
 
-  function applyStored(r) {
-    settings.enabled = r.maaEnabled !== false;
-    if (Array.isArray(r.maaDenyPatterns)) settings.denyPatterns = r.maaDenyPatterns;
-    if (Array.isArray(r.maaApproveLabels) && r.maaApproveLabels.length) settings.approveLabels = r.maaApproveLabels;
-    approvedCount = Math.max(approvedCount, Number(r.maaApprovedCount) || 0);
+  function applySync(s) {
+    settings = M.sanitizeSettings({ ...M.SETTINGS_DEFAULTS, ...s });
   }
 
   function start() {
-    observer = new MutationObserver((records) => {
-      for (const rec of records) {
-        if (isBadgeNode(rec.target)) continue;
-        if (rec.type === "childList") {
-          const changed = [...rec.addedNodes, ...rec.removedNodes];
-          if (changed.length && changed.every((n) => n.nodeType === 1 && n.id === MARKER + "-badge")) continue;
-        }
-        schedule();
-        return;
+    observer = new MutationObserver(onMutations);
+    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-expanded', 'aria-disabled', 'disabled', 'data-maa-state', 'data-hatch-approval-surface'] });
+    intervalId = setInterval(scan, 1500);
+    if (!hasChrome) { scan(); return; }
+    Promise.all([
+      chrome.storage.sync.get(null),
+      chrome.storage.local.get({ allowOnce: [], maaDenyPatterns: null, maaApprovals: 0, maaEnabled: null }),
+    ]).then(([sync, local]) => {
+      // 1.0.0 of this extension stored its switch as local maaEnabled; carry it over once.
+      if (sync.enabled === undefined && typeof local.maaEnabled === 'boolean') sync.enabled = local.maaEnabled;
+      applySync(sync);
+      allowOnce = Array.isArray(local.allowOnce) ? local.allowOnce : [];
+      if (Array.isArray(local.maaDenyPatterns)) denyPatterns = M.compilePatterns(local.maaDenyPatterns);
+      approvedCount = Number(local.maaApprovals) || 0;
+      scan();
+    }).catch(() => scan());
+    chrome.storage.onChanged.addListener((ch, area) => {
+      if (area === 'sync') {
+        for (const k of Object.keys(M.SETTINGS_DEFAULTS)) if (ch[k]) settings[k] = ch[k].newValue ?? M.SETTINGS_DEFAULTS[k];
+        settings = M.sanitizeSettings(settings);
       }
+      if (area === 'local') {
+        if (ch.allowOnce) { allowOnce = ch.allowOnce.newValue || []; for (const k of [...usedOnce]) if (!allowOnce.includes(k)) usedOnce.delete(k); }
+        if (ch.maaDenyPatterns) denyPatterns = M.compilePatterns(Array.isArray(ch.maaDenyPatterns.newValue) ? ch.maaDenyPatterns.newValue : M.DEFAULT_DENY_PATTERNS);
+      }
+      blockedBanner = { text: '', at: 0 };
+      lastReviewAt = 0;
+      scheduleScan();
     });
-    if (store) {
-      store.get({ maaEnabled: true, maaDenyPatterns: null, maaApproveLabels: null, maaApprovedCount: 0 }, (r) => {
-        applyStored(r || {});
-        scan();
-      });
-      chrome.storage.onChanged.addListener((ch, area) => {
-        if (area !== "local") return;
-        if (ch.maaEnabled) settings.enabled = ch.maaEnabled.newValue !== false;
-        if (ch.maaDenyPatterns) settings.denyPatterns = Array.isArray(ch.maaDenyPatterns.newValue) ? ch.maaDenyPatterns.newValue : DEFAULTS.denyPatterns.slice();
-        if (ch.maaApproveLabels) settings.approveLabels = Array.isArray(ch.maaApproveLabels.newValue) && ch.maaApproveLabels.newValue.length ? ch.maaApproveLabels.newValue : DEFAULTS.approveLabels.slice();
-        scan();
-      });
-    }
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-    intervalId = setInterval(scan, SCAN_MS);
-    scan();
   }
   start();
 })();

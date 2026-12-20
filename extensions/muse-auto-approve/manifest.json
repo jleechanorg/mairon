@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Muse Auto-Approve",
-  "version": "1.0.0",
-  "description": "Auto-clicks Allow / Always allow on Muse approval cards, with a denylist for purchases and destructive actions, click dedup, and an on/off badge.",
+  "version": "2.0.0",
+  "description": "Auto-clicks Always allow / Allow on Muse approval cards using Muse's own card markers, with 1.6.0-compatible settings (enabled, mode, includeActions, preferAlways, trust lists), purchase and destructive-action holds, click dedup, and a non-flashing badge.",
   "permissions": [
     "storage"
   ],
@@ -13,6 +13,7 @@
   },
   "action": {
     "default_title": "Muse Auto-Approve",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -26,9 +27,21 @@
         "https://*.muse.ai/*"
       ],
       "js": [
+        "shared.js",
         "content.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://muse.ai/*",
+        "https://*.muse.ai/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle",
+      "world": "MAIN"
     }
   ]
 }

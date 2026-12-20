@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Muse Auto-Approve</title>
+<style>
+  body{font:13px/1.4 -apple-system,system-ui,sans-serif;width:300px;margin:0;padding:12px;color:#1f1f1f}
+  h1{font-size:15px;margin:0 0 8px}
+  label{display:flex;align-items:center;gap:8px;margin:6px 0}
+  fieldset{border:1px solid #ddd;border-radius:6px;margin:8px 0;padding:6px 10px}
+  .muted{color:#666;font-size:12px}
+  #status{margin-top:8px}
+</style></head>
+<body>
+  <h1>Muse Auto-Approve <span class="muted" id="ver"></span></h1>
+  <label><input type="checkbox" id="enabled"> Enabled</label>
+  <fieldset><legend>Mode</legend>
+    <label><input type="radio" name="mode" value="all"> Allow everything (except holds)</label>
+    <label><input type="radio" name="mode" value="trusted"> Only trusted sites / chats / actions</label>
+  </fieldset>
+  <label><input type="checkbox" id="includeActions"> Include connector actions (posts, sends, commands)</label>
+  <label><input type="checkbox" id="preferAlways"> Prefer "Always allow"</label>
+  <label><input type="checkbox" id="openBackground"> Open approvals from other chats / scheduled tasks</label>
+  <div class="muted">Purchases, checkout, payments and billing are never auto-approved. Destructive commands (rm -rf, git reset --hard, force-push, …) are held for you.</div>
+  <div id="status" class="muted"></div>
+  <script src="shared.js"><\/script>
+  <script src="popup.js"><\/script>
+</body></html>

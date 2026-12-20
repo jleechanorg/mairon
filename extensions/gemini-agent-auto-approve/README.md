@@ -2,23 +2,17 @@
 
 See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
 
-Auto-clicks **Allow** on Gemini Agent `Run Command` approval cards on `https://gemini.google.com/*`, with a safety denylist and a clickable on/off status badge (`Gemini auto-approve: ON · N`).
+Auto-clicks **Allow** on Gemini Agent `Run Command` approval cards on `https://gemini.google.com/*`, with a payment-only hold and a clickable on/off status badge (`Gemini auto-approve: ON · N`).
 
 ## Activity panel "Needs approval" tasks (v1.3.0)
 
 Background tasks in the Gemini Agent **Activity** panel (right side of `https://gemini.google.com/agent`) can show a **Needs approval** pill while a different chat is open. When the open chat has no safe approval card left to click, auto-approve is ON, the user has not typed, clicked, or scrolled in the last 8 seconds, and the composer has no unsent draft, the extension opens one such task by clicking its pill (never its reply/cancel controls). The normal in-chat scan then approves the safe **Allow** button there, and later scans move on to the next **Needs approval** task.
 
-A task whose card is held by the denylist, whose approval does not clear, or that shows no approvable card within 12 seconds gets a 60-second per-task cooldown (5 minutes after 3 failed opens), so the extension moves on instead of thrashing. The badge exposes `data-sidebar-waiting` (count of **Needs approval** pills) and `data-last` (last action, e.g. `sidebar: opened ...`).
+A task whose card is held by a payment hold, whose approval does not clear, or that shows no approvable card within 12 seconds gets a 60-second per-task cooldown (5 minutes after 3 failed opens), so the extension moves on instead of thrashing. The badge exposes `data-sidebar-waiting` (count of **Needs approval** pills) and `data-last` (last action, e.g. `sidebar: opened ...`).
 
-## Safety denylist
+## Payment hold
 
-Commands matching any denylist pattern are left unclicked for human review (marked `data-gemini-agent-auto-approve="held"` with the reason in `data-gemini-agent-auto-approve-reason`; the badge's `data-last` records `held: <reason>`):
-- Destructive `rm -rf` / `rm -fr` outside `/tmp/...` or `/working_dir/...` (or containing `..`)
-- `sudo`, `mkfs`, `diskutil erase|partition`, `dd if=`
-- `git push --force` / `-f` (allows `--force-with-lease`), `git reset --hard`, `git clean -f`, `git branch -D`
-- `gh repo delete|rename|archive`, `gh api -X DELETE`, `gh auth token|logout`
-- `DROP`/`TRUNCATE` SQL, `gcloud delete|destroy`, `kubectl delete`
-- `shutdown`, `reboot`, `curl|wget ... | sh`, `chmod -R 777 /`, `security find|dump-`, `logout`/`sign out`
+Only payment/billing cards are held: a `Run Command` card whose text matches a payment/billing action from the shared `payment-hold.js` (generated from `extensions/shared/payment-hold.js`) is left unclicked for human review (marked `data-gemini-agent-auto-approve="held"` with the reason in `data-gemini-agent-auto-approve-reason`; the badge's `data-last` records `held: <reason>`). There is no command denylist: destructive commands (force-push, `git reset --hard`, `rm -rf`, `sudo`, `kubectl delete`, `gh api -X DELETE`, shutdown/reboot, and the rest) are auto-approved like any other command.
 
 ## Settings and storage
 
@@ -31,7 +25,8 @@ The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Ev
 ## Files
 
 - `manifest.json`: MV3 manifest (icons, toolbar action popup, storage permission, content script).
-- `content.js`: auto-approve logic, denylist, and status badge.
+- `content.js`: auto-approve logic, payment hold, and status badge.
+- `payment-hold.js`: generated copy of `extensions/shared/payment-hold.js` (shared payment-only hold rule).
 - `nudge.js`: generated copy of `extensions/shared/nudge-mode.js` (shared optional nudge mode).
 - `popup.html`, `popup.js`: toolbar popup (Enabled checkbox, approval count, reset counter).
 - `icons/`: `icon16.png`, `icon48.png`, `icon128.png` — the Gemini sparkle brand mark, so the extension is recognizable in the toolbar.
@@ -59,7 +54,7 @@ cd extensions/gemini-agent-auto-approve
 ```
 `<repo>` is two levels above the extension folder, so the default output is `<repo>/dist/gemini-agent-auto-approve-1.5.0.zip`, not `extensions/gemini-agent-auto-approve/dist/`. `package.sh` does not run the tests; it requires `python3` and builds the archive with the standard-library `zipfile` module.
 
-The zip contains only runtime files (`manifest.json`, `content.js`, `popup.html`, `popup.js`, `icons/`, `README.md`) under a single top-level `gemini-agent-auto-approve-<version>/` folder; tests and repo metadata are excluded. Builds are deterministic (sorted entries, fixed timestamps). To install from the zip, unzip it and load the inner folder as unpacked (steps above).
+The zip contains only runtime files (`manifest.json`, `payment-hold.js`, `nudge.js`, `content.js`, `popup.html`, `popup.js`, `icons/`, `README.md`) under a single top-level `gemini-agent-auto-approve-<version>/` folder; tests and repo metadata are excluded. Builds are deterministic (sorted entries, fixed timestamps). To install from the zip, unzip it and load the inner folder as unpacked (steps above).
 
 ## Test
 
@@ -68,4 +63,4 @@ cd extensions/gemini-agent-auto-approve
 node --test
 ```
 
-The tests check the manifest and PNG icon dimensions, that `content.js` parses, and run `content.js` in headless Chrome against mock approval cards to verify auto-approve clicks, denylist holds, and the badge toggle. The browser tests are skipped if no Chrome/Chromium binary is found (override with `CHROME_BIN=/path/to/chrome`).
+The tests check the manifest and PNG icon dimensions, that `content.js` parses, and run `content.js` in headless Chrome against mock approval cards to verify auto-approve clicks, payment holds, and the badge toggle. The browser tests are skipped if no Chrome/Chromium binary is found (override with `CHROME_BIN=/path/to/chrome`).

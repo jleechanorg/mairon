@@ -14,9 +14,9 @@ Run it in **"Only what I trust"** mode, where new sites, actions, and chats stil
 
 All auto-approver browser extensions live under [`extensions/`](extensions/); see [`extensions/README.md`](extensions/README.md) for the canonical index (versions, match patterns, settings, install, packaging and per-extension tests). Four unpacked Manifest V3 extensions: `dot-auto-approve` 1.1.0 (ChatGPT: `chatgpt.com`, `chat.openai.com`), `duet-auto-approve` 1.1.0 (Claude: `claude.ai`), `gemini-agent-auto-approve` 1.5.0 (`gemini.google.com`) and `muse-auto-approve` 2.1.0 (`muse.ai/*`). None is published to the Chrome Web Store.
 
-### Safety guardrails
+### Payment hold
 
-Each extension keeps a denylist it never auto-approves: purchases, billing, delete/reset, sign-out, revoke/disconnect, external sends, credentials and destructive commands are held for a person. Dot and Duet use a configurable cooldown (default 1500 ms) with per-card dedup; Muse relies on a settle window and dedup; Gemini has a retry cap only, with no global cooldown. Per-extension denylists and held-card markers are documented in [`extensions/README.md`](extensions/README.md).
+All four extensions hold only payment/billing cards: cards whose text or button labels mention a purchase, payment, billing, subscribe, stripe/paypal, invoice, credit card/debit card, pay now, place an order, wallet, top-up, add credits, upgrade to plus/pro/team/business, "proceed to checkout", "checkout page/screen/now/and pay", or the matching CJK/Japanese terms. The rule lives in the shared [`extensions/shared/payment-hold.js`](extensions/shared/payment-hold.js), generated into each extension as `payment-hold.js`. A bare "checkout" no longer matches, so a git "clean checkout of main" snippet is not treated as a purchase. There is no command denylist: delete/reset, sign out, revoke, external send, API keys/passwords and destructive shell/git commands are auto-approved. Dot and Duet use a configurable cooldown (default 1500 ms) with per-card dedup; Muse relies on a settle window and dedup; Gemini has a retry cap only, with no global cooldown. Held-card markers are documented in [`extensions/README.md`](extensions/README.md).
 
 ### Tests
 

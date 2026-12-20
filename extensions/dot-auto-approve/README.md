@@ -2,7 +2,7 @@
 
 See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
 
-Auto-clicks the approve button on ChatGPT Dot / ChatGPT tool, connector and action approval prompts on `https://chatgpt.com/*` and `https://chat.openai.com/*`, with a strict safety denylist, cooldown and per-card deduplication, and a clickable on/off status badge (`Dot auto-approve: ON · N`, with `· held M` appended while any cards are held).
+Auto-clicks the approve button on ChatGPT Dot / ChatGPT tool, connector and action approval prompts on `https://chatgpt.com/*` and `https://chat.openai.com/*`, with a payment-only hold, cooldown and per-card deduplication, and a clickable on/off status badge (`Dot auto-approve: ON · N`, with `· held M` appended while any cards are held).
 
 ## How a card is recognised
 
@@ -20,17 +20,9 @@ Approval prompts are matched semantically, because ChatGPT does not expose stabl
 
 Buttons and cards inside open shadow roots are included.
 
-## Safety denylist
+## Payment hold
 
-A card is **held** (never clicked, marked `data-dot-auto-approve="held"` with the reason in `data-dot-auto-approve-reason`) when its text or button labels mention:
-
-- Purchases, checkout, payments, billing, subscriptions, upgrades, orders, credits / wallet top-ups
-- Delete, remove, erase, destroy, reset, wipe, trash, permanently
-- Sign out / log out
-- Revoke, disconnect, unlink
-- Sending, publishing, posting, emailing, DMs, replies, forwards to others
-- Passwords, two-factor, API keys
-- Destructive commands (`rm -r`, `git reset --hard`, `git clean -f`, force-push, `sudo`, `mkfs`, `dd if=`, shutdown/reboot, `kubectl delete`)
+A card is **held** (never clicked, marked `data-dot-auto-approve="held"` with the reason in `data-dot-auto-approve-reason`) only when its text or button labels mention a payment/billing action: purchase, payment, billing, subscribe, stripe/paypal, invoice, credit card/debit card, pay now, place an order, wallet, top-up, add credits, upgrade to plus/pro/team/business, "proceed to checkout", "checkout page/screen/now/and pay", or the matching CJK/Japanese terms. The rule comes from the shared `payment-hold.js` (generated from `extensions/shared/payment-hold.js`). A bare "checkout" no longer matches, so a git "clean checkout of main" snippet is not treated as a purchase. There is no command denylist: delete/reset, sign out, revoke, external send, API keys/passwords and destructive shell/git commands are auto-approved.
 
 ## Reliability
 
@@ -60,7 +52,8 @@ The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Ev
 
 - `manifest.json`: MV3 manifest.
 - `approver.config.js`: this extension's config for the shared module (name, marker, storage key, badge color, window prefix).
-- `shared.js`: **generated** by `node ../shared/sync.js` from `extensions/shared/semantic-approver.js` + `approver.config.js`; contains settings, label classification, denylist, decision rules, the content-script runtime and popup wiring. Do not edit by hand.
+- `shared.js`: **generated** by `node ../shared/sync.js` from `extensions/shared/semantic-approver.js` + `approver.config.js`; contains settings, label classification, decision rules, the content-script runtime and popup wiring. Do not edit by hand.
+- `payment-hold.js`: generated copy of `extensions/shared/payment-hold.js` (shared payment-only hold rule).
 - `content.js`: thin wiring that mounts the shared content-script runtime.
 - `popup.html`, `popup.js`: settings popup (thin wiring to the shared popup code).
 - `nudge.js`: generated copy of `extensions/shared/nudge-mode.js` (shared optional nudge mode).

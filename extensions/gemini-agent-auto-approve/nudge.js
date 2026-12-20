@@ -87,7 +87,27 @@ const NudgeMode = (() => {
   }
   function setComposerText(el, text) {
     el.focus();
-    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+    const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
+    // Prefer a real edit command: React-based chat composers only enable Send for trusted
+    // text insertion (execCommand), not for a plain value/textContent write.
+    try {
+      if (isField) {
+        const prev = el.value;
+        if (typeof document.execCommand === 'function') {
+          el.select && el.select();
+          if (document.execCommand('insertText', false, text)) {
+            if (el.value !== prev || el.value === text) {
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              return;
+            }
+          }
+        }
+      } else if (typeof document.execCommand === 'function') {
+        if (document.execCommand('insertText', false, text)) return;
+      }
+    } catch (_) { /* fall back to direct write below */ }
+    if (isField) {
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const desc = Object.getOwnPropertyDescriptor(proto, 'value');
       if (desc && desc.set) desc.set.call(el, text); else el.value = text;

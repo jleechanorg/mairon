@@ -3,6 +3,30 @@ import XCTest
 @testable import MaironCore
 
 final class ThreadStoreTests: XCTestCase {
+    func testIncomingDeliveryUsesAppliedForwardPageIdentityNotTranscriptOrder() {
+        let sent = ThreadItem(guid: "z-sent", ts: 10, fromMe: true, text: "sent")
+        let old = ThreadItem(guid: "old-incoming", ts: 5, text: "older history")
+        let smaller = ThreadItem(guid: "a-new", ts: 10, text: "live delivery with equal timestamp")
+        let epoch = "delivery-fixture"
+        var store = ThreadStore()
+        store.apply(ThreadPage(items: [sent], epoch: epoch), kind: .newest)
+        let backfill = ThreadPage(items: [old], epoch: epoch)
+        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .before))
+        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .anchor))
+        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .newest))
+        store.apply(backfill, kind: .before)
+        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .after), "an overlapping page is not a new delivery")
+        let live = ThreadPage(items: [smaller, sent], epoch: epoch)
+        XCTAssertTrue(store.includesNewIncomingDelivery(live, kind: .after))
+        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller], stale: true, epoch: epoch), kind: .after))
+        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller], reset: true, epoch: epoch), kind: .after))
+        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller], epoch: "different"), kind: .after))
+        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller, .init(guid: smaller.guid, ts: 10, retracted: true)], epoch: epoch), kind: .after))
+        store.apply(live, kind: .after)
+        XCTAssertEqual(store.items.last?.guid, sent.guid, "the new incoming event did not replace the visible tail")
+        XCTAssertFalse(store.includesNewIncomingDelivery(live, kind: .after))
+    }
+
     private func item(_ guid: String, _ ts: Int, text: String? = nil, fromMe: Bool = false,
                       origin: String = "external", turn: ThreadTurnRef? = nil) -> ThreadItem {
         ThreadItem(guid: guid, ts: ts, fromMe: fromMe, text: text ?? guid, origin: origin, turn: turn)

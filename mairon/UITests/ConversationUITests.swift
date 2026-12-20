@@ -1172,12 +1172,17 @@ final class ConversationUITests: XCTestCase {
         if pill.exists { XCTAssertEqual(pill.frame.midX, transcript.frame.midX, accuracy: 3) }
         XCTAssertEqual(anchor.frame.minY, before, accuracy: 3, "a passive arrival must not move the reader")
         snap("pill-02-centered-incoming-away-from-bottom")
-        let latest = app.staticTexts["New synthetic tail update 4. This was inserted while editing."]
+        let bottom = app.descendants(matching: .any)["editor-proof-transcript-bottom"].firstMatch
+        func showsActualBottom() -> Bool {
+            guard bottom.exists, bottom.frame.height > 0 else { return false }
+            return bottom.frame.maxY <= transcript.frame.maxY + 1 && bottom.frame.minY >= transcript.frame.minY - 1
+        }
         for _ in 0..<4 {
             transcript.swipeUp(velocity: .fast)
-            if latest.isHittable && !pill.exists { break }
+            if showsActualBottom() && !pill.exists { break }
         }
-        XCTAssertTrue(latest.isHittable)
+        XCTAssertTrue(showsActualBottom(), "the transcript bottom sentinel must be inside the viewport")
+        XCTAssertTrue(app.staticTexts["Synthetic outgoing message"].isHittable, "the outgoing row is still the tail")
         XCTAssertFalse(pill.exists, "manually reaching the bottom must dismiss the pill without tapping it")
         snap("pill-03-gone-at-bottom")
         transcript.swipeDown(velocity: .fast)

@@ -10,7 +10,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertTrue(policy.canRealignForKeyboard)
         policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "new", time: 2),
-                                   incoming: .init(id: "new", time: 2), bottomVisible: false))
+                                   incomingSequence: 1, bottom: .init(incomingSequence: 1, visible: false)))
         XCTAssertTrue(policy.hasNewContent)
         XCTAssertFalse(policy.canRealignForKeyboard)
         XCTAssertTrue(policy.shouldRecordDrag)
@@ -32,7 +32,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "fallback", time: 2)))
         XCTAssertFalse(policy.hasNewContent)
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "appended", time: 10),
-                                   incoming: .init(id: "appended", time: 10), bottomVisible: false))
+                                   incomingSequence: 1, bottom: .init(incomingSequence: 1, visible: false)))
         XCTAssertTrue(policy.hasNewContent)
         XCTAssertNotNil(policy.update(visit: "two", tail: .init(id: "fresh", time: 1)))
         XCTAssertFalse(policy.hasNewContent)
@@ -54,7 +54,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.permitsInitialPlacement(visible, visit: "one"))
         policy.confirmInitialPlacement(settled, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: .init(id: "new", time: 21),
-                                   incoming: .init(id: "new", time: 21), bottomVisible: false))
+                                   incomingSequence: 1, bottom: .init(incomingSequence: 1, visible: false)))
         XCTAssertTrue(policy.hasNewContent, "a later passive arrival must not reposition")
     }
 
@@ -64,7 +64,7 @@ final class ConversationViewportPolicyTests: XCTestCase {
         let scheduled = try XCTUnwrap(policy.update(visit: "one", tail: cache, authoritative: false))
         policy.readerDidNavigate()
         let live = ConversationViewportPolicy.Tail(id: "live", time: 20)
-        XCTAssertNil(policy.update(visit: "one", tail: live, incoming: live, bottomVisible: false))
+        XCTAssertNil(policy.update(visit: "one", tail: live, incomingSequence: 1, bottom: .init(incomingSequence: 1, visible: false)))
         XCTAssertFalse(policy.permitsInitialPlacement(scheduled, visit: "one"))
         XCTAssertFalse(policy.needsPlacementGeometry(visit: "one"))
         XCTAssertTrue(policy.needsPlacementGeometry(visit: "another"))
@@ -72,25 +72,28 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertTrue(policy.hasNewContent)
     }
 
-    func testOnlyNewIncomingRowsAnnounceEvenBehindAnOutgoingTail() throws {
+    func testOnlyNewIncomingEventsAnnounceEvenBehindAnOutgoingTail() throws {
         var policy = ConversationViewportPolicy()
-        let first = ConversationViewportPolicy.Tail(id: "first-incoming", time: 1)
+        let first = ConversationViewportPolicy.Tail(id: "initial", time: 1)
         let sent = ConversationViewportPolicy.Tail(id: "sent", time: 3)
         let echo = ConversationViewportPolicy.Tail(id: "sent-relay-echo", time: 3)
-        let received = ConversationViewportPolicy.Tail(id: "next-incoming", time: 2)
-        let ticket = try XCTUnwrap(policy.update(visit: "one", tail: first, incoming: first, bottomVisible: true))
+        let oldBottom = ConversationViewportPolicy.BottomSample(incomingSequence: 0, visible: true)
+        let ticket = try XCTUnwrap(policy.update(visit: "one", tail: first, bottom: oldBottom))
         policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
         policy.readerDidNavigate()
-        XCTAssertNil(policy.update(visit: "one", tail: sent, incoming: first, bottomVisible: false))
-        XCTAssertNil(policy.update(visit: "one", tail: echo, incoming: first, bottomVisible: false))
+        XCTAssertNil(policy.update(visit: "one", tail: sent, bottom: .init(incomingSequence: 0, visible: false)))
+        XCTAssertNil(policy.update(visit: "one", tail: echo, bottom: .init(incomingSequence: 0, visible: false)))
         XCTAssertFalse(policy.hasNewContent, "an outgoing send and relay echo are not new content notices")
-        XCTAssertNil(policy.update(visit: "one", tail: echo, incoming: received, bottomVisible: false))
-        XCTAssertTrue(policy.hasNewContent, "the new incoming row still counts when the visible tail is outgoing")
-        XCTAssertNil(policy.update(visit: "one", tail: echo, incoming: received, bottomVisible: true))
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 1, bottom: oldBottom))
+        XCTAssertFalse(policy.hasNewContent, "the old visible sample cannot decide the new event")
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false)))
+        XCTAssertTrue(policy.hasNewContent, "fresh geometry announces the incoming event even with the same outgoing tail")
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 2, bottom: oldBottom))
+        XCTAssertTrue(policy.hasNewContent, "a delayed bottom sample cannot clear an existing notice")
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 2,
+                                   bottom: .init(incomingSequence: 2, visible: true)))
         XCTAssertFalse(policy.hasNewContent)
-        XCTAssertNil(policy.update(visit: "one", tail: echo, incoming: first, bottomVisible: false))
-        XCTAssertNil(policy.update(visit: "one", tail: echo, incoming: received, bottomVisible: false))
-        XCTAssertFalse(policy.hasNewContent, "falling back to an older row cannot renew the already seen notice")
     }
 
     func testBottomVisibilityAcknowledgesAndDoesNotRenewAnExistingNotice() throws {
@@ -98,17 +101,22 @@ final class ConversationViewportPolicyTests: XCTestCase {
         let first = ConversationViewportPolicy.Tail(id: "first", time: 1)
         let second = ConversationViewportPolicy.Tail(id: "second", time: 2)
         let third = ConversationViewportPolicy.Tail(id: "third", time: 3)
-        let ticket = try XCTUnwrap(policy.update(visit: "one", tail: first, incoming: first, bottomVisible: true))
+        let ticket = try XCTUnwrap(policy.update(visit: "one", tail: first,
+                                                bottom: .init(incomingSequence: 0, visible: true)))
         policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
-        XCTAssertNil(policy.update(visit: "one", tail: second, incoming: second))
+        XCTAssertNil(policy.update(visit: "one", tail: second, incomingSequence: 1))
         XCTAssertFalse(policy.hasNewContent, "wait for current-tail geometry before rendering the pill")
-        XCTAssertNil(policy.update(visit: "one", tail: second, incoming: second, bottomVisible: false))
+        XCTAssertNil(policy.update(visit: "one", tail: second, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false)))
         XCTAssertTrue(policy.hasNewContent)
-        XCTAssertNil(policy.update(visit: "one", tail: second, incoming: second, bottomVisible: true))
+        XCTAssertNil(policy.update(visit: "one", tail: second, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: true)))
         XCTAssertFalse(policy.hasNewContent, "manually reaching the bottom clears the pill")
-        XCTAssertNil(policy.update(visit: "one", tail: third, incoming: third, bottomVisible: true))
+        XCTAssertNil(policy.update(visit: "one", tail: third, incomingSequence: 2,
+                                   bottom: .init(incomingSequence: 2, visible: true)))
         XCTAssertFalse(policy.hasNewContent, "a new row that is already visible needs no pill")
-        XCTAssertNil(policy.update(visit: "one", tail: third, incoming: third, bottomVisible: false))
+        XCTAssertNil(policy.update(visit: "one", tail: third, incomingSequence: 2,
+                                   bottom: .init(incomingSequence: 2, visible: false)))
         XCTAssertFalse(policy.hasNewContent, "scrolling away again does not resurrect a seen notice")
     }
 
@@ -132,9 +140,9 @@ final class ConversationViewportPolicyTests: XCTestCase {
         let ticket = try XCTUnwrap(policy.update(visit: "one", tail: cache, authoritative: false))
         policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
         XCTAssertNil(policy.update(visit: "one", tail: catchUp, active: false))
-        XCTAssertNil(policy.update(visit: "one", tail: passive, incoming: passive, bottomVisible: false, active: false))
+        XCTAssertNil(policy.update(visit: "one", tail: passive, incomingSequence: 1, bottom: .init(incomingSequence: 1, visible: false), active: false))
         XCTAssertTrue(policy.hasNewContent)
-        XCTAssertNil(policy.update(visit: "one", tail: passive))
+        XCTAssertNil(policy.update(visit: "one", tail: passive, incomingSequence: 1))
         XCTAssertTrue(policy.hasNewContent)
     }
 

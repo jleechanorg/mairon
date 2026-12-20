@@ -370,6 +370,16 @@ public struct ThreadStore: Codable, Sendable, Equatable {
     /// True when the store holds a message, without sorting the whole conversation.
     public func contains(guid: String) -> Bool { byGUID[guid] != nil }
 
+    /// A newly applied live delivery, not a row exposed by older history, reset or replay.
+    public func includesNewIncomingDelivery(_ page: ThreadPage, kind: ThreadPageKind) -> Bool {
+        guard kind == .after, !page.stale, !page.reset, epoch == page.epoch else { return false }
+        let retractions = Set(page.items.lazy.filter(\.retracted).map(\.guid))
+        return page.items.contains { row in
+            !row.fromMe && !row.isPlaceholder && !row.retracted && !retractions.contains(row.guid)
+                && !contains(guid: row.guid) && !isRetracted(guid: row.guid)
+        }
+    }
+
     /// True when the Messages row for a handed-off draft is in the store: an outgoing message that
     /// was not sent by Mairon and whose first line is that draft's `MAIRON <id>` correlation header.
     public func covers(handedOff id: UUID) -> Bool {

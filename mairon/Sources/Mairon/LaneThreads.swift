@@ -274,6 +274,7 @@ struct LaneThreads: View {
     @State private var foregroundSubmission: ForegroundSubmission?
     #if os(iOS)
     @State private var transcriptViewport = ConversationViewportPolicy()
+    @State private var viewportIncomingSequence: UInt64 = 0
     @State private var initialThreadAuthorityVisit: String?
     @State private var transcriptBottom: ViewportBottom?
     @State private var transcriptHeight: CGFloat = 0
@@ -403,7 +404,7 @@ struct LaneThreads: View {
     private func deliverOutgoingViewportFixture() {
         guard Self.editorFixture, Self.uiFixtureLanes != nil, client == nil,
               editorFixtureStage == 1, selectedLaneID == "instinct", !composerFocused else { return }
-        let sent = ThreadItem(guid: "editor-proof-outgoing", ts: 1_800_000_011_500,
+        let sent = ThreadItem(guid: "editor-proof-outgoing", ts: 1_800_000_016_000,
                               fromMe: true, text: "Synthetic outgoing message")
         applyThread(ThreadPage(items: [sent], epoch: "editor-refresh-proof"), kind: .after)
         editorFixtureStage = 4
@@ -919,7 +920,7 @@ struct LaneThreads: View {
     private struct ViewportSnapshot: Equatable {
         let visit: String
         let tail: ConversationViewportPolicy.Tail?
-        let incoming: ConversationViewportPolicy.Tail?
+        let incomingSequence: UInt64
         let authoritative: Bool
         let canPlace: Bool
     }
@@ -932,6 +933,7 @@ struct LaneThreads: View {
     private struct ViewportBottom: Equatable {
         let visit: String
         let tailID: String?
+        let incomingSequence: UInt64
         let frame: CGRect
 
         func isVisible(in height: CGFloat) -> Bool {
@@ -947,7 +949,8 @@ struct LaneThreads: View {
 
         var hasLayout: Bool {
             guard let bottom, height.isFinite, height > 0, bottom.frame.height > 0 else { return false }
-            return bottom.visit == snapshot.visit && bottom.tailID == snapshot.tail?.id && bottom.frame.maxY.isFinite
+            return bottom.visit == snapshot.visit && bottom.tailID == snapshot.tail?.id
+                && bottom.incomingSequence == snapshot.incomingSequence && bottom.frame.maxY.isFinite
         }
 
         var targetVisible: Bool {
@@ -974,11 +977,8 @@ struct LaneThreads: View {
             ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
         }
         let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
-        let incoming = relayRows.last(where: { !$0.fromMe && !$0.isPlaceholder && !$0.retracted }).map {
-            ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
-        }
         let authoritative = !showsThread || initialThreadAuthorityVisit == viewportVisit
-        return .init(visit: viewportVisit, tail: latest, incoming: incoming, authoritative: authoritative,
+        return .init(visit: viewportVisit, tail: latest, incomingSequence: viewportIncomingSequence, authoritative: authoritative,
                      canPlace: scenePhase == .active && !composerFocused)
     }
     #endif
@@ -1282,6 +1282,9 @@ struct LaneThreads: View {
         next.apply(page, kind: kind)
         threadLastSync = Date()
         guard next != threadStore else { return }
+        #if os(iOS)
+        if threadStore.includesNewIncomingDelivery(page, kind: kind) { viewportIncomingSequence &+= 1 }
+        #endif
         threadStore = next
         persistThread(next)
         if let original = messagesByLane["instinct"] {
@@ -1530,6 +1533,23 @@ struct LaneThreads: View {
     }
     #endif
 
+    #if os(iOS)
+    @ViewBuilder private var transcriptBottomSentinel: some View {
+        #if MAIRON_UI_TEST_FIXTURES
+        if Self.editorFixture {
+            Color.clear.frame(height: 1)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Transcript bottom marker")
+                .accessibilityIdentifier("editor-proof-transcript-bottom")
+        } else {
+            Color.clear.frame(height: 1)
+        }
+        #else
+        Color.clear.frame(height: 1)
+        #endif
+    }
+    #endif
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             Group {
@@ -1541,10 +1561,10 @@ struct LaneThreads: View {
                         // This target exists even while most conversation rows
                         // are not materialized by the lazy stack.
                         let snapshot = viewportSnapshot
-                        Color.clear.frame(height: 1).id("lane-bottom")
+                        transcriptBottomSentinel.id("lane-bottom")
                             .onGeometryChange(for: ViewportBottom.self) { geometry in
                                 .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
-                                      frame: geometry.frame(in: .named("lane-transcript")))
+                                      incomingSequence: snapshot.incomingSequence, frame: geometry.frame(in: .named("lane-transcript")))
                             } action: { measured in
                                 let previous = transcriptBottom
                                 let visibilityChanged = previous?.isVisible(in: transcriptHeight)
@@ -1552,7 +1572,7 @@ struct LaneThreads: View {
                                 guard previous != measured,
                                       transcriptViewport.needsPlacementGeometry(visit: measured.visit)
                                       || previous?.visit != measured.visit || previous?.tailID != measured.tailID
-                                      || visibilityChanged else { return }
+                                      || previous?.incomingSequence != measured.incomingSequence || visibilityChanged else { return }
                                 transcriptBottom = measured
                             }
                     }
@@ -1561,8 +1581,11 @@ struct LaneThreads: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
                     let snapshot = placement.snapshot
+                    let bottom = placement.hasLayout
+                        ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
+                                                                   visible: placement.targetVisible) : nil
                     guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
-                        incoming: snapshot.incoming, bottomVisible: placement.hasLayout ? placement.targetVisible : nil,
+                        incomingSequence: snapshot.incomingSequence, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,
                         layoutReady: placement.hasLayout) else { return }
                     if placement.targetVisible {

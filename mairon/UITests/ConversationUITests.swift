@@ -887,7 +887,7 @@ final class ConversationUITests: XCTestCase {
         try write("phase", "scope-fast")
         let started = ProcessInfo.processInfo.systemUptime
         app.launch()
-        openTab(app, "Chat")
+        XCTAssertTrue(app.buttons["lane-recipient-header"].waitForExistence(timeout: 8), "Chat is mounted by default on this iPad")
         XCTAssertTrue(wait("lanes-held-scope-fast"), "full discovery must actually be in flight")
         XCTAssertTrue(row.waitForExistence(timeout: 8), "fresh history must render before full discovery returns")
         XCTAssertTrue(row.isHittable)
@@ -907,7 +907,7 @@ final class ConversationUITests: XCTestCase {
         try write("phase", "scope-warm")
         let reopened = ProcessInfo.processInfo.systemUptime
         app.launch()
-        openTab(app, "Chat")
+        XCTAssertTrue(app.buttons["lane-recipient-header"].waitForExistence(timeout: 8), "Chat is mounted by default on this iPad")
         XCTAssertTrue(wait("lanes-held-scope-warm"))
         XCTAssertTrue(row.waitForExistence(timeout: 3), "warm relaunch must show the local row before any network reply")
         XCTAssertTrue(row.isHittable)

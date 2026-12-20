@@ -129,12 +129,13 @@ public struct ConversationViewportPolicy: Sendable {
                 lastManualCrossingID = crossing
                 unseenCrossing = true
             } else { unseenCrossing = false }
-            let reachedBottom = (bottom.visible == true && motion == .idle)
-                || (confirmedAway && (unseenCrossing || (bottom.visible == true && motion == .reading)))
+            // A current, measured bottom during real user motion is itself
+            // enough. Touch tracking and programmatic motion are not reading.
+            // A coalesced crossing without that current geometry still needs
+            // prior measured-away context from this foreground visit.
+            let reachedBottom = (bottom.visible == true && (motion == .idle || motion == .reading))
+                || (confirmedAway && unseenCrossing)
             if foreground && reachedBottom {
-                // A resting viewport can acknowledge a new delivery. During
-                // manual scrolling, acknowledge only a notice already seen away
-                // from bottom so a fresh in-flight sample cannot eat it.
                 pendingIncoming = false
                 confirmedAway = false
                 hasNewContent = false

@@ -292,6 +292,30 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent, "a real bottom visit consumes the notice even without an idle phase")
     }
 
+    func testTrackingAloneCannotConfirmAwayOrConsumeButMeasuredManualBottomDoes() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let initial = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(initial, visit: "one", targetVisible: true)
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        let bottom = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .inFlight))
+        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: .inFlight))
+        var unacknowledged = policy
+        XCTAssertNil(unacknowledged.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                            bottom: .init(incomingSequence: 1, visible: false, manualCrossingID: 1),
+                                            motion: .reading))
+        XCTAssertTrue(unacknowledged.hasNewContent, "tracking did not consume or establish away for a coalesced crossing")
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: .reading))
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "verified manual bottom consumes before reversal, even without prior away")
+    }
+
     func testFirstProgrammaticAwayThenManualBottomCannotResurrectNotice() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)

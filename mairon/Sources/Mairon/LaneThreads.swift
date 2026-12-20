@@ -400,9 +400,19 @@ struct LaneThreads: View {
         editorFixtureStage = 1
     }
 
-    private func deliverPassiveEditorFixture() {
+    private func deliverOutgoingViewportFixture() {
         guard Self.editorFixture, Self.uiFixtureLanes != nil, client == nil,
               editorFixtureStage == 1, selectedLaneID == "instinct", !composerFocused else { return }
+        let sent = ThreadItem(guid: "editor-proof-outgoing", ts: 1_800_000_011_500,
+                              fromMe: true, text: "Synthetic outgoing message")
+        applyThread(ThreadPage(items: [sent], epoch: "editor-refresh-proof"), kind: .after)
+        editorFixtureStage = 4
+    }
+
+    private func deliverPassiveEditorFixture() {
+        guard Self.editorFixture, Self.uiFixtureLanes != nil, client == nil,
+              (editorFixtureStage == 1 || editorFixtureStage == 4),
+              selectedLaneID == "instinct", !composerFocused else { return }
         let rows = (0..<4).map { index in
             ThreadItem(guid: "editor-proof-new-\(index)", ts: 1_800_000_012_000 + index * 1000,
                        text: "New synthetic tail update \(index + 1). This was inserted while editing.")
@@ -779,6 +789,13 @@ struct LaneThreads: View {
                         Button("Prepare synthetic conversation") { prepareEditorFixture() }
                             .accessibilityIdentifier("editor-proof-prepare")
                     } else if ProcessInfo.processInfo.environment["MAIRON_UI_PASSIVE_ARRIVAL_PROOF"] == "1" {
+                        if ProcessInfo.processInfo.environment["MAIRON_UI_OUTGOING_PILL_PROOF"] == "1" {
+                            Button(editorFixtureStage == 1 ? "Deliver outgoing fixture update" : "Outgoing fixture applied") {
+                                deliverOutgoingViewportFixture()
+                            }
+                            .disabled(editorFixtureStage != 1)
+                            .accessibilityIdentifier("editor-proof-outgoing-arrival")
+                        }
                         Button(editorFixtureStage == 3 ? "Refresh applied" : "Deliver passive fixture update") {
                             deliverPassiveEditorFixture()
                         }

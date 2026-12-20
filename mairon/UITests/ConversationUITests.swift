@@ -1140,6 +1140,50 @@ final class ConversationUITests: XCTestCase {
         snap("passive-03-reader-tapped-pill")
     }
 
+    func testNewContentPillCentersAndClearsAtBottomWithoutAnnouncingOutgoing() {
+        let app = fixtureApp("populated", lanes: true, extraEnv: [
+            "MAIRON_UI_EDITOR_REFRESH_PROOF": "1", "MAIRON_UI_PASSIVE_ARRIVAL_PROOF": "1",
+            "MAIRON_UI_OUTGOING_PILL_PROOF": "1", "MAIRON_UI_FIXTURE_SESSION": UUID().uuidString
+        ])
+        XCTAssertTrue(app.descendants(matching: .any)["lane-recipient-header"].firstMatch.waitForExistence(timeout: 12))
+        let prepare = app.buttons["editor-proof-prepare"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 12))
+        prepare.tap()
+        let transcript = app.scrollViews.firstMatch
+        XCTAssertTrue(transcript.exists)
+        transcript.swipeDown(velocity: .fast)
+        let oldRows = (1...10).map { app.staticTexts["Synthetic history \($0). A fixed scroll reference in the conversation."] }
+        guard let anchor = oldRows.first(where: { $0.isHittable && transcript.frame.contains($0.frame) }) else {
+            XCTFail("test setup could not find an older visible conversation row")
+            return
+        }
+        let before = anchor.frame.minY
+        let pill = app.buttons["lane-new-content"]
+        let outgoing = app.buttons["editor-proof-outgoing-arrival"]
+        outgoing.tap()
+        XCTAssertEqual(outgoing.label, "Outgoing fixture applied")
+        snap("pill-01-outgoing-away-from-bottom")
+        continueAfterFailure = true
+        XCTAssertFalse(pill.exists, "the user's outgoing message must not show the pill")
+        let incoming = app.buttons["editor-proof-passive-arrival"]
+        incoming.tap()
+        XCTAssertEqual(incoming.label, "Refresh applied")
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        if pill.exists { XCTAssertEqual(pill.frame.midX, transcript.frame.midX, accuracy: 3) }
+        XCTAssertEqual(anchor.frame.minY, before, accuracy: 3, "a passive arrival must not move the reader")
+        snap("pill-02-centered-incoming-away-from-bottom")
+        let latest = app.staticTexts["New synthetic tail update 4. This was inserted while editing."]
+        for _ in 0..<4 {
+            transcript.swipeUp(velocity: .fast)
+            if latest.isHittable && !pill.exists { break }
+        }
+        XCTAssertTrue(latest.isHittable)
+        XCTAssertFalse(pill.exists, "manually reaching the bottom must dismiss the pill without tapping it")
+        snap("pill-03-gone-at-bottom")
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertFalse(pill.exists, "scrolling back must not resurrect the same unread notice")
+    }
+
     func testFocusedEditorAndViewportSurviveRealRefreshHandlers() {
         let app = fixtureApp("populated", lanes: true, extraEnv: [
             "MAIRON_UI_EDITOR_REFRESH_PROOF": "1", "MAIRON_UI_FIXTURE_SESSION": UUID().uuidString

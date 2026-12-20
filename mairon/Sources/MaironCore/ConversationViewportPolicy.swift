@@ -16,10 +16,10 @@ public struct ConversationViewportPolicy: Sendable {
 
     public struct BottomSample: Sendable {
         public let incomingSequence: UInt64
-        public let visible: Bool
+        public let visible: Bool?
         public let manualCrossingID: UInt64?
 
-        public init(incomingSequence: UInt64, visible: Bool, manualCrossingID: UInt64? = nil) {
+        public init(incomingSequence: UInt64, visible: Bool?, manualCrossingID: UInt64? = nil) {
             self.incomingSequence = incomingSequence
             self.visible = visible
             self.manualCrossingID = manualCrossingID
@@ -126,18 +126,23 @@ public struct ConversationViewportPolicy: Sendable {
                 lastManualCrossingID = crossing
                 unseenCrossing = true
             } else { unseenCrossing = false }
-            let reachedBottom = (bottom.visible && motion == .idle)
-                || (confirmedAway && (unseenCrossing || (bottom.visible && motion == .reading)))
+            let reachedBottom = (bottom.visible == true && motion == .idle)
+                || (confirmedAway && (unseenCrossing || (bottom.visible == true && motion == .reading)))
             if foreground && reachedBottom {
                 // A resting viewport can acknowledge a new delivery. During
                 // manual scrolling, acknowledge only a notice already seen away
                 // from bottom so a fresh in-flight sample cannot eat it.
                 pendingIncoming = false
                 confirmedAway = false
-            } else if foreground && !bottom.visible && (motion == .idle || motion == .reading) && pendingIncoming {
-                confirmedAway = true
+                hasNewContent = false
+            } else if let visible = bottom.visible {
+                if foreground && !visible && (motion == .idle || motion == .reading) && pendingIncoming {
+                    confirmedAway = true
+                }
+                hasNewContent = !visible && pendingIncoming
             }
-            hasNewContent = !bottom.visible && pendingIncoming
+            // A retained crossing can have no current geometry; unknown is
+            // never converted to evidence that the reader is away from bottom.
         }
         guard initialPending, !readerChoseHistory else { return nil }
         // Every new observation invalidates scheduled placement for an older

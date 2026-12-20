@@ -1818,7 +1818,7 @@ struct LaneThreads: View {
                     let snapshot = placement.snapshot
                     let bottom = placement.hasLayout || placement.manualCrossingID != nil
                         ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
-                                                                   visible: placement.targetVisible,
+                                                                   visible: placement.hasLayout ? placement.targetVisible : nil,
                                                                    manualCrossingID: placement.manualCrossingID) : nil
                     let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
                         incomingSequence: snapshot.incomingSequence, incomingVisit: snapshot.incomingVisit, bottom: bottom,

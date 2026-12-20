@@ -186,6 +186,25 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent)
     }
 
+    func testUnknownLayoutWithCrossingCannotEstablishAway() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let unknown = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: nil, manualCrossingID: 1)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: unknown, motion: .reading, layoutReady: false))
+        XCTAssertFalse(policy.hasNewContent, "an unknown geometry sample does not show a badge or confirm away")
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false, manualCrossingID: 2)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .reading))
+        XCTAssertTrue(policy.hasNewContent, "the first measured away event must not be pre-acknowledged")
+        let actualCrossing = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: nil, manualCrossingID: 3)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: actualCrossing, motion: .reading, layoutReady: false))
+        XCTAssertFalse(policy.hasNewContent, "a distinct real crossing still clears an already confirmed-away notice")
+    }
+
     func testStickyCrossingCannotBeReplayedAfterAwayBecomesConfirmed() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)

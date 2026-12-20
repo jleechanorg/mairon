@@ -1,10 +1,12 @@
 # Gemini Agent Auto-Approve (MV3 Extension)
 
+See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
+
 Auto-clicks **Allow** on Gemini Agent `Run Command` approval cards on `https://gemini.google.com/*`, with a safety denylist and a clickable on/off status badge (`Gemini auto-approve: ON · N`).
 
 ## Safety denylist
 
-Commands matching any denylist pattern are left unclicked (`held: <reason>`) for human review:
+Commands matching any denylist pattern are left unclicked for human review (marked `data-gemini-agent-auto-approve="held"` with the reason in `data-gemini-agent-auto-approve-reason`; the badge's `data-last` records `held: <reason>`):
 - Destructive `rm -rf` / `rm -fr` outside `/tmp/...` or `/working_dir/...` (or containing `..`)
 - `sudo`, `mkfs`, `diskutil erase|partition`, `dd if=`
 - `git push --force` / `-f` (allows `--force-with-lease`), `git reset --hard`, `git clean -f`, `git branch -D`
@@ -12,12 +14,16 @@ Commands matching any denylist pattern are left unclicked (`held: <reason>`) for
 - `DROP`/`TRUNCATE` SQL, `gcloud delete|destroy`, `kubectl delete`
 - `shutdown`, `reboot`, `curl|wget ... | sh`, `chmod -R 777 /`, `security find|dump-`, `logout`/`sign out`
 
+## Settings and storage
+
+v1.2.0 has no toolbar popup (`action.default_popup` is absent); the extension is toggled only by clicking the floating badge. State is stored in `chrome.storage.local`: `gaaEnabled` (default `true`) and `gaaApprovedCount` (badge counter).
+
 ## Files
 
-- `manifest.json`: MV3 manifest (icons, toolbar action icon, storage permission, content script).
+- `manifest.json`: MV3 manifest (icons, toolbar action icon, no popup, storage permission, content script).
 - `content.js`: auto-approve logic, denylist, and status badge.
 - `icons/`: `icon16.png`, `icon48.png`, `icon128.png`.
-- `package.sh`: builds a clean zip for distribution.
+- `package.sh`: builds a clean, deterministic zip (does not run tests).
 - `test/extension.test.js`: `node --test` checks for the manifest, icons, and behavior.
 
 ## Install locally (unpacked, Google Chrome / Chromium)
@@ -27,8 +33,8 @@ Commands matching any denylist pattern are left unclicked (`held: <reason>`) for
 3. Turn on **Developer mode** (toggle in the top-right corner).
 4. Click **Load unpacked**.
 5. Select the `extensions/gemini-agent-auto-approve` folder (the one that contains `manifest.json`), or the unzipped package folder.
-6. The extension appears with its check-mark icon. Pin it from the puzzle-piece menu if you want it in the toolbar.
-7. Open or refresh `https://gemini.google.com/agent`. The `Gemini auto-approve: ON · 0` badge appears at the bottom right; click it to toggle auto-approve off or on.
+6. The extension appears with its check-mark icon. Pin it from the puzzle-piece menu if you want it in the toolbar; clicking the toolbar icon does nothing (there is no popup).
+7. Open or refresh `https://gemini.google.com/agent`. The `Gemini auto-approve: ON · 0` badge appears at the bottom right (the count starts at 0 on a fresh profile and is restored from `gaaApprovedCount`); click it to toggle auto-approve off or on.
 
 To update after pulling changes, click the **Reload** (circular arrow) icon on the extension card, then refresh the Gemini tab.
 
@@ -36,9 +42,10 @@ To update after pulling changes, click the **Reload** (circular arrow) icon on t
 
 ```bash
 cd extensions/gemini-agent-auto-approve
-./package.sh            # writes dist/gemini-agent-auto-approve-<version>.zip (or /tmp/gemini-agent-auto-approve-dist if dist/ is not writable)
+./package.sh            # writes <repo>/dist/gemini-agent-auto-approve-<version>.zip (or /tmp/gemini-agent-auto-approve-dist/ if <repo>/dist is not writable)
 ./package.sh /some/dir  # writes the zip to a custom directory
 ```
+`<repo>` is two levels above the extension folder, so the default output is `<repo>/dist/gemini-agent-auto-approve-1.2.0.zip`, not `extensions/gemini-agent-auto-approve/dist/`. `package.sh` does not run the tests; it requires `python3` and builds the archive with the standard-library `zipfile` module.
 
 The zip contains only runtime files (`manifest.json`, `content.js`, `icons/`, `README.md`) under a single top-level `gemini-agent-auto-approve-<version>/` folder; tests and repo metadata are excluded. Builds are deterministic (sorted entries, fixed timestamps). To install from the zip, unzip it and load the inner folder as unpacked (steps above).
 

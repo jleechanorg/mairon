@@ -1,12 +1,14 @@
 # Dot Auto-Approve (MV3 Extension)
 
-Auto-clicks the approve button on ChatGPT Dot / ChatGPT tool, connector and action approval prompts on `https://chatgpt.com/*` and `https://chat.openai.com/*`, with a strict safety denylist, cooldown and per-card deduplication, and a clickable on/off status badge (`Dot auto-approve: ON · N`).
+See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
+
+Auto-clicks the approve button on ChatGPT Dot / ChatGPT tool, connector and action approval prompts on `https://chatgpt.com/*` and `https://chat.openai.com/*`, with a strict safety denylist, cooldown and per-card deduplication, and a clickable on/off status badge (`Dot auto-approve: ON · N`, with `· held M` appended while any cards are held).
 
 ## How a card is recognised
 
 Approval prompts are matched semantically, because ChatGPT does not expose stable approval `data-testid` markers:
 
-1. Visible buttons (`button`, `[role="button"]`) are classified by label:
+1. Visible buttons (`button`, `[role="button"]`, `input[type="button"]`, `input[type="submit"]`) are classified by label:
    - **always**: `Always allow`, `Allow always`, `Always approve`
    - **once**: `Allow once`, `Approve once`, `Only this time`
    - **allow**: `Allow`, `Approve`, `Confirm`, `Authorize`, `Grant`, `Accept`
@@ -14,13 +16,13 @@ Approval prompts are matched semantically, because ChatGPT does not expose stabl
    - **deny**: `Deny`, `Decline`, `Cancel`, `Reject`, `Not now`, `Don't allow`
 2. From an allow-type button, the card is the nearest `[role="dialog"]`, `[role="alertdialog"]`, `<dialog>`, approval-card container, or compact ancestor that also holds a deny/cancel button or approval wording (`wants to`, `permission`, `approve`, `connector`, `allow … to`, …). If that container is only the button row, it is widened to the ancestor that holds the prompt text.
 3. A card counts as an approval prompt only when an allow-type button is paired with a deny/cancel button or with explicit approval wording.
-4. The click target is `Always allow` when present and **Prefer "Always allow"** is on; otherwise `Allow` / `Confirm` / `Approve`, then `Allow once`. With **Prefer "Always allow"** off, a persistent `Always allow` is never clicked.
+4. The click target, when **Prefer "Always allow"** is on: `Always allow`, then `Allow` / `Confirm` / `Approve`, then `Allow once`. With **Prefer "Always allow"** off, the target is `Allow once`, then `Allow` / `Confirm` / `Approve`; a persistent `Always allow` is never clicked. A weak label (`Continue`, `Proceed`, `Run`, `Yes`, `OK`) is clicked only when no stronger approve button is available and the card has a deny button and explicit approval wording.
 
 Buttons and cards inside open shadow roots are included.
 
 ## Safety denylist
 
-A card is **held** (never clicked, marked `data-dot-auto-approve="held"`) when its text or button labels mention:
+A card is **held** (never clicked, marked `data-dot-auto-approve="held"` with the reason in `data-dot-auto-approve-reason`) when its text or button labels mention:
 
 - Purchases, checkout, payments, billing, subscriptions, upgrades, orders, credits / wallet top-ups
 - Delete, remove, erase, destroy, reset, wipe, trash, permanently
@@ -35,7 +37,7 @@ A card is **held** (never clicked, marked `data-dot-auto-approve="held"`) when i
 - Global cooldown between automatic clicks (popup setting, default 1500 ms).
 - Per-card dedup: a clicked card is not clicked again for 6 s, including when it is re-rendered as a new element with the same text; after 3 attempts on a card that stays, it is left alone (`gave-up`).
 - The card is re-read right before clicking.
-- MutationObserver plus a 1.5 s interval fallback. The badge only updates the DOM when its text changes, so it does not flash.
+- MutationObserver plus a 1.5 s interval fallback. The badge writes to the DOM only when a value differs, so it does not flash.
 - One live instance per page: reloading the extension replaces the previous instance.
 
 ## Settings (toolbar popup)
@@ -45,8 +47,10 @@ A card is **held** (never clicked, marked `data-dot-auto-approve="held"`) when i
 | Enabled | on | Master switch (also toggled by clicking the badge) |
 | Mode | all | `all`: every safe approval card. `strict`: only cards with explicit approval wording |
 | Prefer "Always allow" | on | Click `Always allow` when offered |
-| Cooldown (ms) | 1500 | Minimum gap between automatic clicks |
-| Approvals so far | – | Counter stored in `chrome.storage.local.daaApprovals` |
+| Cooldown (ms) | 1500 | Minimum gap between automatic clicks; accepted range 250–60000 (rounded and clamped) |
+| Approvals so far | – | Read-only count shown in the popup; stored in `chrome.storage.local.daaApprovals` |
+
+Settings (`enabled`, `mode`, `preferAlways`, `cooldownMs`) are stored in `chrome.storage.sync`.
 
 ## Files
 

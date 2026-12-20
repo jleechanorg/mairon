@@ -11,7 +11,7 @@ public struct ConversationViewportPolicy: Sendable {
     }
 
     public enum ScrollMotion: Equatable, Sendable {
-        case idle, reading, inFlight
+        case idle, reading, programmatic, inFlight
     }
 
     public struct BottomSample: Sendable {
@@ -96,7 +96,7 @@ public struct ConversationViewportPolicy: Sendable {
                 // from bottom so a fresh in-flight sample cannot eat it.
                 pendingIncoming = false
                 confirmedAway = false
-            } else if foreground && !bottom.visible && motion != .inFlight && pendingIncoming {
+            } else if foreground && !bottom.visible && (motion == .idle || motion == .reading) && pendingIncoming {
                 confirmedAway = true
             }
             hasNewContent = !bottom.visible && pendingIncoming

@@ -142,6 +142,29 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent, "leaving immediately cannot resurrect that notice")
     }
 
+    func testConfirmedNoticeSurvivesProgrammaticHideButNotQuickManualVisit() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        let bottom = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one", bottom: away))
+        XCTAssertTrue(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: .programmatic))
+        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .programmatic))
+        XCTAssertTrue(policy.hasNewContent, "a programmatic pass over the bottom only hides")
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: bottom, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "a real bottom visit consumes the notice even without an idle phase")
+    }
+
     func testIncomingAtFirstAuthoritativeCatchUpCancelsDeferredPlacement() throws {
         var policy = ConversationViewportPolicy()
         let cache = ConversationViewportPolicy.Tail(id: "cache", time: 1)

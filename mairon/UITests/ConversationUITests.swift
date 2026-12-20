@@ -1178,15 +1178,24 @@ final class ConversationUITests: XCTestCase {
             return bottom.frame.maxY <= transcript.frame.maxY + 1 && bottom.frame.minY >= transcript.frame.minY - 1
         }
         XCTAssertFalse(showsActualBottom(), "the reading anchor is away from bottom before scrolling")
+        guard let midRow = oldRows.filter({ $0.isHittable && transcript.frame.contains($0.frame) })
+            .min(by: { abs($0.frame.midY - transcript.frame.midY) < abs($1.frame.midY - transcript.frame.midY) }) else {
+            XCTFail("no visible middle row to measure the partial swipe")
+            return
+        }
+        let partialStartY = midRow.frame.midY
         let partialStart = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
         let partialEnd = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.54))
         partialStart.press(forDuration: 0.15, thenDragTo: partialEnd)
+        XCTAssertTrue(midRow.exists && midRow.frame.height > 0)
+        XCTAssertGreaterThan(partialStartY - midRow.frame.midY, 3, "the intermediate swipe must move a real row")
         XCTAssertFalse(showsActualBottom(), "the intermediate swipe must stop before bottom")
         XCTAssertTrue(pill.exists, "the notice must remain while the bottom marker is offscreen")
         snap("pill-03-still-visible-before-bottom")
-        for _ in 0..<7 {
+        for step in 0..<7 {
             transcript.swipeUp(velocity: .fast)
-            if showsActualBottom() && !pill.exists { break }
+            if showsActualBottom() { break }
+            XCTAssertTrue(pill.exists, "notice disappeared before the bottom on pre-bottom swipe \(step + 1)")
         }
         XCTAssertTrue(showsActualBottom(), "the transcript bottom sentinel must be inside the viewport")
         XCTAssertTrue(app.staticTexts["Synthetic outgoing message"].isHittable, "the outgoing row is still the tail")

@@ -87,8 +87,8 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
                 stillFrames = min(stillFrames + 1, 2)
             }
             let motion: ConversationViewportPolicy.ScrollMotion
-            if scroll.isDragging || scroll.isDecelerating { motion = .reading; stillFrames = 0 }
-            else if scroll.isTracking || stillFrames < 2 { motion = .inFlight }
+            if scroll.isTracking || scroll.isDragging || scroll.isDecelerating { motion = .reading; stillFrames = 0 }
+            else if stillFrames < 2 { motion = .programmatic }
             else { motion = .idle }
             let marker = convert(bounds, to: scroll)
             let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
@@ -1712,8 +1712,9 @@ struct LaneThreads: View {
             content.onScrollPhaseChange { _, phase in
                 switch phase {
                 case .idle: recordViewportMotion(.idle)
-                case .interacting, .decelerating: recordViewportMotion(.reading)
-                default: recordViewportMotion(.inFlight)
+                case .tracking, .interacting, .decelerating: recordViewportMotion(.reading)
+                case .animating: recordViewportMotion(.programmatic)
+                @unknown default: recordViewportMotion(.inFlight)
                 }
             }
         } else {

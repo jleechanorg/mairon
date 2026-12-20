@@ -115,7 +115,6 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertNil(policy.update(visit: "one", tail: third, incomingSequence: 2,
                                    bottom: .init(incomingSequence: 2, visible: true)))
         XCTAssertFalse(policy.hasNewContent, "a new row that is already visible needs no pill")
-        policy.confirmVisibleBottom(2, visit: "one")
         XCTAssertNil(policy.update(visit: "one", tail: third, incomingSequence: 2,
                                    bottom: .init(incomingSequence: 2, visible: false)))
         XCTAssertFalse(policy.hasNewContent, "scrolling away again does not resurrect a seen notice")
@@ -126,19 +125,32 @@ final class ConversationViewportPolicyTests: XCTestCase {
         let outgoing = ConversationViewportPolicy.Tail(id: "outgoing-tail", time: 12)
         let ticket = try XCTUnwrap(policy.update(visit: "one", tail: outgoing))
         policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
+        let visible = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: true)
+        let offscreen = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
         XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
-                                   bottom: .init(incomingSequence: 1, visible: true)))
-        XCTAssertFalse(policy.hasNewContent, "the preliminary visible measurement hides the notice")
+                                   bottom: visible, motion: .inFlight))
+        XCTAssertFalse(policy.hasNewContent, "the preliminary visible frame hides without consuming")
         XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
-                                   bottom: .init(incomingSequence: 1, visible: false)))
-        policy.confirmVisibleBottom(1, visit: "one")
-        XCTAssertTrue(policy.hasNewContent, "later offscreen geometry still announces; late confirmation is rejected")
+                                   bottom: visible, foreground: false))
+        XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1, bottom: offscreen))
+        XCTAssertTrue(policy.hasNewContent, "in-flight and inactive frames cannot consume the event")
         XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
-                                   bottom: .init(incomingSequence: 1, visible: true)))
-        policy.confirmVisibleBottom(1, visit: "one")
+                                   bottom: visible, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "manual arrival at the proven bottom consumes an already pending notice")
         XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
-                                   bottom: .init(incomingSequence: 1, visible: false)))
-        XCTAssertFalse(policy.hasNewContent, "only a settled acknowledgement consumes the event")
+                                   bottom: offscreen, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "leaving immediately cannot resurrect that notice")
+    }
+
+    func testIncomingAtFirstAuthoritativeCatchUpCancelsDeferredPlacement() throws {
+        var policy = ConversationViewportPolicy()
+        let cache = ConversationViewportPolicy.Tail(id: "cache", time: 1)
+        let live = ConversationViewportPolicy.Tail(id: "live", time: 2)
+        let deferred = try XCTUnwrap(policy.update(visit: "one", tail: cache, authoritative: false))
+        XCTAssertNil(policy.update(visit: "one", tail: live, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false), authoritative: true))
+        XCTAssertFalse(policy.permitsInitialPlacement(deferred, visit: "one"))
+        XCTAssertTrue(policy.hasNewContent)
     }
 
     func testReplacingTranscriptEpochClearsPendingNoticeEvenWithSameRowIdentity() throws {

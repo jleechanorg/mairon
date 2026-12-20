@@ -290,6 +290,7 @@ public enum ThreadApplyResult: Sendable, Equatable {
 public struct ThreadIncomingNoticeLedger: Sendable {
     private var visit: String?
     private var epoch: String?
+    private var highWater: UInt64?
     private var observed: Set<String> = []
 
     public init() {}
@@ -301,17 +302,22 @@ public struct ThreadIncomingNoticeLedger: Sendable {
             self.visit = visit
             epoch = page.epoch
             observed.removeAll()
+            highWater = prior.epoch == epoch ? Self.cursorPosition(prior.after) : nil
             if prior.epoch == epoch {
                 for row in prior.byGUID.values where !row.fromMe && !row.isPlaceholder { observed.insert(row.guid) }
             }
         }
         // A clean newest after cursor loss is hydration, not a verified forward
         // delivery. Ordinary reconnect resumes from the saved after cursor.
+        let advancedTo = Self.cursorPosition(page.nextAfter)
         let progressed: Bool
-        if let was = Self.cursorPosition(prior.after), let now = Self.cursorPosition(page.nextAfter) {
-            progressed = now > was
+        if let was = Self.cursorPosition(prior.after), let now = advancedTo {
+            progressed = now > max(was, highWater ?? was)
         } else { progressed = false }
         let isForward = kind == .after && !page.reset && prior.epoch == page.epoch && progressed
+        if (kind == .after || kind == .newest), applied.after == page.nextAfter, let now = advancedTo {
+            highWater = max(highWater ?? 0, now)
+        }
         var delivered = false
         for row in page.items where !row.fromMe && !row.isPlaceholder && applied.contains(guid: row.guid) {
             guard !observed.contains(row.guid) else { continue }

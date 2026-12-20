@@ -276,6 +276,7 @@ struct LaneThreads: View {
     @State private var transcriptViewport = ConversationViewportPolicy()
     @State private var viewportIncomingSequence: UInt64 = 0
     @State private var viewportNoticeLedger = ThreadIncomingNoticeLedger()
+    @State private var viewportScrollMotion: ConversationViewportPolicy.ScrollMotion = .idle
     @State private var initialThreadAuthorityVisit: String?
     @State private var transcriptBottom: ViewportBottom?
     #endif
@@ -926,6 +927,7 @@ struct LaneThreads: View {
         let incomingSequence: UInt64
         let authoritative: Bool
         let canPlace: Bool
+        let foreground: Bool
 
         var bottomMarker: ViewportBottomMarker {
             .init(visit: visit, tailID: tail?.id, incomingSequence: incomingSequence)
@@ -951,6 +953,7 @@ struct LaneThreads: View {
     private struct ViewportPlacement: Equatable {
         let snapshot: ViewportSnapshot
         let bottom: ViewportBottom?
+        let motion: ConversationViewportPolicy.ScrollMotion
 
         var hasLayout: Bool {
             bottom?.marker == snapshot.bottomMarker && bottom?.visible != nil
@@ -960,7 +963,7 @@ struct LaneThreads: View {
     }
 
     private var viewportPlacement: ViewportPlacement {
-        .init(snapshot: viewportSnapshot, bottom: transcriptBottom)
+        .init(snapshot: viewportSnapshot, bottom: transcriptBottom, motion: viewportScrollMotion)
     }
 
     private var viewportVisit: String {
@@ -981,7 +984,7 @@ struct LaneThreads: View {
         let readingVisit = showsThread ? viewportVisit + "|" + (threadStore.epoch ?? "") : viewportVisit
         return .init(visit: readingVisit, tail: latest, incomingSequence: showsThread ? viewportIncomingSequence : 0,
                      authoritative: authoritative,
-                     canPlace: scenePhase == .active && !composerFocused)
+                     canPlace: scenePhase == .active && !composerFocused, foreground: scenePhase == .active)
     }
     #endif
 
@@ -1546,6 +1549,20 @@ struct LaneThreads: View {
     #endif
 
     #if os(iOS)
+    @ViewBuilder private func observeViewportScroll<Content: View>(_ content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                switch phase {
+                case .idle: viewportScrollMotion = .idle
+                case .interacting, .decelerating: viewportScrollMotion = .reading
+                default: viewportScrollMotion = .inFlight
+                }
+            }
+        } else {
+            content
+        }
+    }
+
     @ViewBuilder private var transcriptBottomSentinel: some View {
         #if MAIRON_UI_TEST_FIXTURES
         if Self.editorFixture {
@@ -1566,7 +1583,7 @@ struct LaneThreads: View {
         ScrollViewReader { proxy in
             Group {
                 #if os(iOS)
-                initialTranscriptAnchor(ScrollView {
+                initialTranscriptAnchor(observeViewportScroll(ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
                             .padding(.horizontal, 16).padding(.vertical, 18)
@@ -1596,7 +1613,7 @@ struct LaneThreads: View {
                             .transaction { $0.animation = nil }
                             .id("lane-bottom")
                     }
-                })
+                }))
                 .coordinateSpace(name: "lane-transcript")
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
                     let snapshot = placement.snapshot
@@ -1606,10 +1623,7 @@ struct LaneThreads: View {
                     let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
                         incomingSequence: snapshot.incomingSequence, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,
-                        layoutReady: placement.hasLayout)
-                    if placement.targetVisible {
-                        transcriptViewport.confirmVisibleBottom(snapshot.incomingSequence, visit: snapshot.visit)
-                    }
+                        foreground: snapshot.foreground, motion: placement.motion, layoutReady: placement.hasLayout)
                     guard let ticket else { return }
                     if placement.targetVisible {
                         transcriptViewport.confirmInitialPlacement(ticket, visit: snapshot.visit, targetVisible: true)
@@ -1664,6 +1678,7 @@ struct LaneThreads: View {
             .simultaneousGesture(DragGesture(minimumDistance: 12)
                 .onChanged { _ in
                     #if os(iOS)
+                    if #unavailable(iOS 18.0) { viewportScrollMotion = .reading }
                     if transcriptViewport.shouldRecordDrag { transcriptViewport.readerDidNavigate() }
                     #endif
                 }

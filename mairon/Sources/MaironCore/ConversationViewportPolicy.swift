@@ -10,6 +10,10 @@ public struct ConversationViewportPolicy: Sendable {
         }
     }
 
+    public enum ScrollMotion: Equatable, Sendable {
+        case idle, reading, inFlight
+    }
+
     public struct BottomSample: Sendable {
         public let incomingSequence: UInt64
         public let visible: Bool
@@ -24,7 +28,7 @@ public struct ConversationViewportPolicy: Sendable {
     private var tail: Tail?
     private var lastIncomingSequence: UInt64 = 0
     private var pendingIncoming = false
-    private var latestBottomVisible = false
+    private var confirmedAway = false
     private var placedInitial = false
     private var initialPending = false
     private var authoritativeReached = false
@@ -39,14 +43,15 @@ public struct ConversationViewportPolicy: Sendable {
     /// A missed/inactive placement stays pending, not falsely completed.
     public mutating func update(
         visit: String, tail next: Tail?, incomingSequence: UInt64 = 0, bottom: BottomSample? = nil,
-        authoritative: Bool = true, active: Bool = true, layoutReady: Bool = true
+        authoritative: Bool = true, active: Bool = true, foreground: Bool = true,
+        motion: ScrollMotion = .idle, layoutReady: Bool = true
     ) -> UInt64? {
         if self.visit != visit {
             self.visit = visit
             tail = nil
             lastIncomingSequence = incomingSequence
             pendingIncoming = false
-            latestBottomVisible = false
+            confirmedAway = false
             placedInitial = false
             initialPending = false
             authoritativeReached = false
@@ -66,24 +71,33 @@ public struct ConversationViewportPolicy: Sendable {
         // Only a new incoming event from an applied forward page can advance this value.
         let advancedIncoming = incomingSequence != lastIncomingSequence
         lastIncomingSequence = incomingSequence
-        if advancedIncoming || old != next { latestBottomVisible = false }
+        if advancedIncoming { confirmedAway = false }
         if !placedInitial {
             placedInitial = true
             initialPending = true
-        } else if reachedNow && !readerChoseHistory {
+        } else if (authoritativeReached || readerChoseHistory) && advancedIncoming {
+            // A real delivery takes precedence over any deferred first alignment.
+            pendingIncoming = true
+            initialPending = false
+        } else if reachedNow && !readerChoseHistory && !pendingIncoming {
             initialPending = true
             hasNewContent = false
-            pendingIncoming = false
         } else if (authoritativeReached || readerChoseHistory), let old,
-                  advancedIncoming || (old.id != next.id && next.time >= old.time) {
-            pendingIncoming = pendingIncoming || advancedIncoming
+                  old.id != next.id && next.time >= old.time {
             // This is a later delivery, not part of the requested initial alignment.
             // A deferred scroll would take the reader to the new sentinel anyway.
             initialPending = false
         }
         if let bottom, bottom.incomingSequence == incomingSequence {
-            // Hide immediately, but a transient frame cannot consume an event.
-            latestBottomVisible = bottom.visible
+            if foreground && bottom.visible && (motion == .idle || (motion == .reading && confirmedAway)) {
+                // A resting viewport can acknowledge a new delivery. During
+                // manual scrolling, acknowledge only a notice already seen away
+                // from bottom so a fresh in-flight sample cannot eat it.
+                pendingIncoming = false
+                confirmedAway = false
+            } else if foreground && !bottom.visible && motion != .inFlight && pendingIncoming {
+                confirmedAway = true
+            }
             hasNewContent = !bottom.visible && pendingIncoming
         }
         guard initialPending, !readerChoseHistory else { return nil }
@@ -94,7 +108,7 @@ public struct ConversationViewportPolicy: Sendable {
     }
 
     public func mayAnchorNewScrollView(visit: String) -> Bool {
-        self.visit != visit || (!readerChoseHistory && !hasNewContent)
+        self.visit != visit || (!readerChoseHistory && !pendingIncoming)
     }
 
     /// Once a reader owns the viewport, ignore per-frame bottom changes.
@@ -104,7 +118,7 @@ public struct ConversationViewportPolicy: Sendable {
 
     /// A gesture beats a scheduled initial placement, and never clears a new-content notice.
     public var shouldRecordDrag: Bool { !readerChoseHistory || initialPending }
-    public var canRealignForKeyboard: Bool { placedInitial && !readerChoseHistory && !hasNewContent }
+    public var canRealignForKeyboard: Bool { placedInitial && !readerChoseHistory && !pendingIncoming }
 
     public mutating func readerDidNavigate() {
         initialPending = false
@@ -123,16 +137,10 @@ public struct ConversationViewportPolicy: Sendable {
         initialPending = false
     }
 
-    /// The view revalidated a settled, visible bottom for this event.
-    public mutating func confirmVisibleBottom(_ sequence: UInt64, visit: String) {
-        guard self.visit == visit, lastIncomingSequence == sequence, latestBottomVisible else { return }
-        pendingIncoming = false
-        hasNewContent = false
-    }
-
     public mutating func acknowledgeLatest() {
         hasNewContent = false
         pendingIncoming = false
+        confirmedAway = false
         readerDidNavigate()
         readerChoseHistory = false
     }

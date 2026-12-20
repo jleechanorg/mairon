@@ -29,6 +29,8 @@ final class ThreadStoreTests: XCTestCase {
         XCTAssertFalse(apply([smaller, sent], kind: .after, cursor: cursor(12)))
         XCTAssertFalse(apply([sent], kind: .after, cursor: cursor(2), reset: true), "replacement is not a new delivery")
         XCTAssertFalse(store.contains(guid: smaller.guid), "test must actually evict the prior incoming row")
+        let historic = ThreadItem(guid: "not-in-old-window", ts: 8, text: "historical row not previously loaded")
+        XCTAssertFalse(apply([historic], kind: .after, cursor: cursor(8)), "partial cursor recovery below the visit high-water cannot announce")
         XCTAssertFalse(apply([smaller], kind: .after, cursor: cursor(13)), "a replay cannot reannounce after eviction")
         XCTAssertFalse(apply([later], kind: .newest, cursor: cursor(14)), "cursor-loss replacement only hydrates")
         XCTAssertFalse(apply([later], kind: .after, cursor: cursor(15)), "hydrated identity is already known")

@@ -22,9 +22,9 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.2.0 and keeps the Gemini content script", () => {
+test("manifest is MV3 v1.3.0 and keeps the Gemini content script", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.2.0");
+  assert.equal(manifest.version, "1.3.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://gemini.google.com/*"]);
@@ -40,9 +40,9 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
   }
 });
 
-test("content.js parses cleanly and reports version 1.2.0", () => {
+test("content.js parses cleanly and reports version 1.3.0", () => {
   assert.doesNotThrow(() => new vm.Script(contentSrc, { filename: "content.js" }));
-  assert.match(contentSrc, /const VERSION = "1\.2\.0";/);
+  assert.match(contentSrc, /const VERSION = "1\.3\.0";/);
 });
 
 test("content.js keeps its denylist patterns and dangerous-rm guard", () => {
@@ -102,7 +102,7 @@ async function withPage(html, fn) {
     };
     const frameTree = await send("Page.getFrameTree");
     await send("Page.setDocumentContent", { frameId: frameTree.result.frameTree.frame.id, html });
-    await fn({ evaluate });
+    await fn({ evaluate, send });
     ws.close();
   } finally {
     const exited = new Promise((res) => { if (proc.exitCode !== null || proc.signalCode !== null) res(); else proc.once("exit", res); });
@@ -154,7 +154,7 @@ test("auto-approves safe commands, holds denylisted ones, badge counts approvals
     assert.match(s.cards.rmroot.reason, /rm -rf outside/);
     assert.ok(s.badge, "badge should exist");
     assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
-    assert.equal(s.badge.version, "1.2.0");
+    assert.equal(s.badge.version, "1.3.0");
   });
 });
 
@@ -182,5 +182,135 @@ test("badge click toggles auto-approve off, holds new cards, and back on approve
     assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
     assert.deepEqual(s.clicks, ["first", "whileoff"]);
     assert.equal(s.cards.whileoff, undefined, "card approved after re-enable should be dismissed");
+  });
+});
+
+// ---- v1.3.0: Activity panel (right sidebar) "Needs approval" background tasks ----
+// Mirrors the live Gemini Agent DOM: the Activity panel is on the right, a background task waiting
+// for approval shows a "Needs approval" pill button with reply/cancel controls. Clicking the pill
+// opens that task in the chat area, where its Run Command card appears.
+function sidebarHtml(tasks, opts = {}) {
+  const taskCards = tasks.map((t) =>
+    '<div class="task" data-task="' + t.id + '"><div><span>spark_outline</span><span>' + t.title + '</span></div>' +
+    '<div>Working on it</div>' +
+    '<div><button class="pill" data-task="' + t.id + '"><span>Needs approval</span></button>' +
+    '<button aria-label="reply">reply</button><button aria-label="cancel">cancel</button></div></div>').join("\n");
+  const composer = '<div data-testid="vega-composer"><div role="textbox" contenteditable="true" id="composer">' + (opts.draft || "") + "</div></div>";
+  const script = [
+    'window.__clicks = []; window.__opened = []; window.__ctrl = [];',
+    'const TASKS = ' + JSON.stringify(Object.fromEntries(tasks.map((t) => [t.id, t.command || null]))) + ';',
+    'function cardHtml(id, command) {',
+    '  const e = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");',
+    '  return \'<div class="card" id="\' + id + \'"><div>Run Command</div><div>This action was flagged as potentially unsafe.</div>\' +',
+    '    \'<div>Command</div><pre>\' + e(command) + \'</pre><div>Review actions and info</div>\' +',
+    '    \'<button data-card="\' + id + \'">Allow</button><button data-card="\' + id + \'">Don\\\'t allow</button></div>\';',
+    '}',
+    'document.addEventListener("click", (e) => {',
+    '  const pill = e.target.closest(".pill");',
+    '  if (pill) {',
+    '    const id = pill.dataset.task; window.__opened.push(id);',
+    '    const cmd = TASKS[id];',
+    '    setTimeout(() => { document.getElementById("chat").innerHTML = cmd ? cardHtml(id, cmd) : "<p>No approval here</p>"; }, 100);',
+    '    return;',
+    '  }',
+    '  const b = e.target.closest("button");',
+    '  if (!b) return;',
+    '  if (b.dataset.card) {',
+    '    window.__clicks.push(b.dataset.card);',
+    '    if (b.textContent.trim() === "Allow") {',
+    '      const c = b.closest(".card");',
+    '      setTimeout(() => { c.remove(); const t = document.querySelector(\'.task[data-task="\' + b.dataset.card + \'"]\'); if (t) t.remove(); }, 50);',
+    '    }',
+    '    return;',
+    '  }',
+    '  if (b.getAttribute("aria-label")) window.__ctrl.push(b.getAttribute("aria-label"));',
+    '}, true);'].join("\n");
+  return '<!doctype html><html><head><meta charset="utf-8"><style>' +
+    'button{min-width:40px;min-height:24px}pre{white-space:pre-wrap}' +
+    '#chat{margin-right:420px}#side{position:fixed;right:0;top:0;width:400px;bottom:0}' +
+    '</style></head><body><div data-testid="vega-turn-list"><div id="chat">' + (opts.chat || "") + "</div></div>" + composer +
+    '<div id="side"><div data-testid="vega-activity-spark-header"><p>Gemini</p></div>' +
+    '<div data-testid="vega-activity-panel">' + taskCards +
+    '<div data-testid="vega-activity-section-earlier"><ul><li><button data-testid="vega-activity-row-button"><span>check</span><span>Old task</span></button></li></ul></div></div></div>' +
+    "<script>" + script + "<\/script>" +
+    "<script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "<\/script></body></html>";
+}
+
+const SIDE_JS = [
+  "(() => {",
+  '  const b = document.getElementById("gemini-agent-auto-approve-badge");',
+  "  return { opened: window.__opened.slice(), clicks: window.__clicks.slice(), ctrl: window.__ctrl.slice(),",
+  '    pills: [...document.querySelectorAll(".pill")].map((p) => p.dataset.task),',
+  "    badge: b ? { text: b.textContent, last: b.dataset.last, waiting: b.dataset.sidebarWaiting, version: b.dataset.version } : null };",
+  "})()"].join("\n");
+
+test("opens Activity panel 'Needs approval' tasks and approves safe ones, skipping denylisted and unapprovable ones", { skip: noBrowser && "no Chrome/Chromium found", timeout: 90000 }, async () => {
+  await withPage(sidebarHtml([
+    { id: "bad", title: "Dangerous Cleanup", command: "sudo rm -rf /etc" },
+    { id: "empty", title: "Question Only Task", command: null },
+    { id: "good", title: "Safe Build Task", command: "ls -la /working_dir" },
+  ]), async ({ evaluate }) => {
+    await sleep(9000);
+    let s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.opened.slice(0, 1), ["bad"], "opens the first Needs approval task");
+    assert.ok(!s.clicks.includes("bad"), "denylisted command must not be approved");
+    assert.ok(!s.ctrl.includes("cancel") && !s.ctrl.includes("reply"), "never clicks reply/cancel");
+
+    await sleep(9000);
+    s = await evaluate(SIDE_JS);
+    assert.ok(s.opened.includes("empty"), "backs off from the denylisted task and opens the next one: " + JSON.stringify(s));
+    assert.equal(s.opened.filter((x) => x === "bad").length, 1, "does not thrash the denylisted task");
+
+    await sleep(16000);
+    s = await evaluate(SIDE_JS);
+    assert.ok(s.opened.includes("good"), "moves on from the unapprovable task: " + JSON.stringify(s));
+    assert.equal(s.opened.filter((x) => x === "empty").length, 1, "does not thrash the unapprovable task");
+    assert.deepEqual(s.clicks, ["good"]);
+    assert.deepEqual(s.pills.sort(), ["bad", "empty"], "safe task approved and its pill cleared");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 1");
+    assert.equal(s.badge.version, "1.3.0");
+    assert.equal(s.badge.waiting, "2");
+  });
+});
+
+test("does not switch to sidebar tasks while the user is typing or has a composer draft", { skip: noBrowser && "no Chrome/Chromium found", timeout: 90000 }, async () => {
+  await withPage(sidebarHtml([{ id: "good", title: "Safe Build Task", command: "echo hi" }]), async ({ evaluate, send }) => {
+    await evaluate('document.getElementById("composer").focus()');
+    const typingUntil = Date.now() + 7000;
+    while (Date.now() < typingUntil) {
+      await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft" });
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft" });
+      await sleep(1000);
+    }
+    let s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.opened, [], "no sidebar navigation while the user is typing: " + JSON.stringify(s));
+    await sleep(10000);
+    s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.opened, ["good"], "opens the sidebar task after the idle grace window");
+    assert.deepEqual(s.clicks, ["good"]);
+  });
+});
+
+test("does not switch to sidebar tasks while the composer holds an unsent draft", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+  await withPage(sidebarHtml([{ id: "good", title: "Safe Build Task", command: "echo hi" }], { draft: "please also check" }), async ({ evaluate }) => {
+    await sleep(12000);
+    const s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.opened, [], "draft in composer blocks sidebar navigation even after the idle window");
+    assert.match(s.badge.last, /composer draft/);
+  });
+});
+
+test("approves the open chat's own card before opening sidebar tasks", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+  await withPage(sidebarHtml([{ id: "good", title: "Safe Build Task", command: "echo hi" }], { chat: card("current", "echo current") }), async ({ evaluate }) => {
+    await sleep(1500);
+    let s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.clicks, ["current"]);
+    await sleep(5000);
+    s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.opened, [], "sidebar waits out the idle window after load");
+    await sleep(7000);
+    s = await evaluate(SIDE_JS);
+    assert.deepEqual(s.opened, ["good"]);
+    assert.deepEqual(s.clicks, ["current", "good"]);
   });
 });

@@ -8,12 +8,18 @@
     // Allow hot-upgrade over v1 injected script
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  const VERSION = "1.2.0";
+  const VERSION = "1.3.0";
   window.__geminiAgentAutoApproveVersion = VERSION;
   const MARKER = "gemini-agent-auto-approve";
   const SCAN_MS = 1500;
   const RETRY_MS = 4000;
   const MAX_ATTEMPTS = 3;
+  // v1.3.0: background tasks in the Activity panel (right sidebar) that show a "Needs approval" pill.
+  const SIDEBAR_COOLDOWN_MS = 60000;   // back off from a task we opened but could not approve
+  const SIDEBAR_SETTLE_MS = 12000;     // how long to wait for an opened task to show its approval card
+  const SIDEBAR_GAP_MS = 3000;         // pause between opening sidebar tasks
+  const USER_IDLE_MS = 8000;           // grace window after the user typed/clicked before switching tasks
+  const MAX_SIDEBAR_OPENS = 3;         // give up (long cooldown) on a task that keeps needing approval
 
   // Commands we never auto-approve. Anything matching is left for a human.
   const DENY_PATTERNS = [
@@ -128,18 +134,24 @@
     return cards;
   }
 
-  function scan() {
-    if (superseded()) return;
+  // Returns { pending, actionable, held }:
+  //  pending    = visible approval cards (Allow + Don't allow)
+  //  actionable = pending cards that are safe and still have click attempts left
+  //  held       = pending cards blocked by the denylist
+  function scanChat() {
     const cards = findCards();
-    let pending = 0;
+    let pending = 0, actionable = 0, held = 0;
     for (const [card, { allow, deny }] of cards) {
       const target = allow.find((b) => visible(b) && !disabled(b));
       if (!target || !deny.some(visible)) continue;
       pending++;
+      const reason = denyReason(card);
+      if (reason) held++;
+      const st0 = attempts.get(card) || { n: 0 };
+      if (!reason && st0.n < MAX_ATTEMPTS) actionable++;
       if (!enabled) continue;
       const st = attempts.get(card) || { n: 0, at: 0 };
       if (st.n >= MAX_ATTEMPTS || Date.now() - st.at < RETRY_MS) continue;
-      const reason = denyReason(card);
       if (reason) {
         card.setAttribute("data-" + MARKER, "held");
         card.setAttribute("data-" + MARKER + "-reason", reason);
@@ -154,7 +166,180 @@
       lastAction = "clicked Allow " + new Date().toLocaleTimeString();
       if (store) store.set({ gaaApprovedCount: approvedCount });
     }
-    renderBadge(pending);
+    return { pending, actionable, held };
+  }
+
+  function scan() {
+    if (superseded()) return;
+    const chat = scanChat();
+    try { scanSidebar(chat); } catch (_) {}
+    renderBadge(chat.pending);
+  }
+
+  // ---- Activity panel "Needs approval" tasks (v1.3.0) ----
+  // Live DOM (gemini.google.com/agent, Dec 2026): the Activity panel on the right lists background
+  // tasks; a task waiting for approval renders a "Needs approval" pill with reply/cancel controls.
+  // Completed/running rows are button[data-testid="vega-activity-row-button"].
+  let lastUserActivity = Date.now(); // treat page load as activity: wait one idle window before switching tasks
+  const sidebarCooldown = new Map();  // task key -> timestamp until which we skip it
+  const sidebarOpens = new Map();     // task key -> times we opened it without it clearing
+  let sidebarOpen = null;             // { key, at, approvedAtOpen }
+  let lastSidebarClick = 0;
+  let sidebarWaiting = 0;
+
+  function onUserActivity(e) {
+    if (e && e.isTrusted === false) return;
+    if (e && isBadgeNode(e.target)) return;
+    lastUserActivity = Date.now();
+  }
+
+  function composerHasDraft() {
+    const boxes = document.querySelectorAll('[contenteditable="true"], textarea');
+    for (const b of boxes) {
+      if (!visible(b)) continue;
+      const t = norm(b.tagName === "TEXTAREA" ? b.value : (b.innerText || b.textContent));
+      if (t) return true;
+    }
+    return false;
+  }
+
+  function userBusy() {
+    if (Date.now() - lastUserActivity < USER_IDLE_MS) return "recent user input";
+    if (composerHasDraft()) return "composer draft";
+    return null;
+  }
+
+  function inActivityPanel(el) {
+    if (el.closest('[data-testid="vega-activity-panel"], [data-testid="vega-activity-spark-header"]')) return true;
+    let p = el;
+    for (let i = 0; i < 12 && p; i++) {
+      if (p.querySelector && p.querySelector('[data-testid="vega-activity-panel"]')) return true;
+      p = p.parentElement;
+    }
+    // Fallback for UI changes: the Activity panel sits on the right side of the viewport.
+    const r = el.getBoundingClientRect();
+    return r.left > window.innerWidth * 0.6;
+  }
+
+  // Task status/control words that are not part of the task title. Gemini renders these adjacent
+  // without whitespace in textContent ("Needs approvalreplycancel"), so no \b anchors here.
+  const stripTask = (t) => norm(norm(t)
+    .replace(/needs approval/ig, " ")
+    .replace(/spark_outline|more_horiz|reply|cancel/ig, " ")
+    .replace(/\b\d+\s+(sec|secs|min|mins|hr|hrs|hour|hours|day|days)\s+ago\b/ig, " ")
+    .replace(/\bjust now\b/ig, " "));
+
+  const pillCount = (el) => [...el.querySelectorAll('button, [role="button"], a, span, div')]
+    .filter((n) => /^needs approval$/i.test(norm(n.textContent)) && ![...n.children].some((c) => /^needs approval$/i.test(norm(c.textContent)))).length;
+
+  // Walk up from the pill to the task card: the largest ancestor that holds this pill only and is
+  // not the panel itself. That card includes the task title.
+  function taskContainer(pill) {
+    let c = pill.closest("li") || pill;
+    for (let i = 0; i < 8 && c.parentElement; i++) {
+      const p = c.parentElement;
+      if (p === document.body || p === document.documentElement) break;
+      if (p.matches('[data-testid="vega-activity-panel"]') || p.querySelector('[data-testid="vega-activity-panel"]')) break;
+      if (pillCount(p) > 1) break;
+      if (norm(p.textContent).length > 800) break;
+      c = p;
+    }
+    // Prefer the smallest ancestor that carries a title, if the walk stopped on a controls wrapper.
+    if (!stripTask(c.textContent) && c.parentElement && pillCount(c.parentElement) <= 1) c = c.parentElement;
+    return c;
+  }
+
+  function taskKey(container, pill) {
+    const title = stripTask(container.textContent).slice(0, 120);
+    if (title) return title;
+    const uid = container.getAttribute("data-ve-uid") || pill.getAttribute("data-ve-uid");
+    if (uid) return "uid:" + uid;
+    const items = [...document.querySelectorAll(".task, li")];
+    return "pos:" + items.indexOf(container);
+  }
+
+  function clickTargetFor(pill, container) {
+    const bad = (b) => /^(reply|cancel|close|more_horiz)$/i.test(label(b)) || /^(reply|cancel|close)$/i.test(norm(b.innerText));
+    const own = pill.closest('button, [role="button"], a');
+    if (own && !bad(own) && (own === container || container.contains(own))) return own;
+    const inner = [...container.querySelectorAll('button, [role="button"], a')].find((b) => !bad(b) && visible(b));
+    if (inner) return inner;
+    return bad(pill) ? null : pill;
+  }
+
+  function findSidebarApprovals() {
+    const out = [];
+    const seen = new Set();
+    const nodes = document.querySelectorAll('button, [role="button"], a, span, div');
+    for (const n of nodes) {
+      if (!/^needs approval$/i.test(norm(n.textContent))) continue;
+      if ([...n.children].some((c) => /^needs approval$/i.test(norm(c.textContent)))) continue;
+      if (!visible(n)) continue;
+      if (n.closest('[data-testid="vega-turn-list"]')) continue;
+      if (!inActivityPanel(n)) continue;
+      const container = taskContainer(n);
+      if (seen.has(container)) continue;
+      const target = clickTargetFor(n, container);
+      if (!target || disabled(target)) continue;
+      seen.add(container);
+      out.push({ pill: n, container, target, key: taskKey(container, n) });
+    }
+    return out;
+  }
+
+  function scanSidebar(chat) {
+    sidebarWaiting = 0;
+    if (!enabled) { sidebarOpen = null; return; }
+    const now = Date.now();
+    const items = findSidebarApprovals();
+    sidebarWaiting = items.length;
+    const present = new Set(items.map((i) => i.key));
+
+    if (sidebarOpen) {
+      const o = sidebarOpen;
+      if (!present.has(o.key)) {
+        sidebarOpens.delete(o.key);
+        sidebarOpen = null;
+      } else if (chat.held > 0) {
+        sidebarCooldown.set(o.key, now + SIDEBAR_COOLDOWN_MS);
+        lastAction = "sidebar: held by denylist, backing off " + o.key;
+        sidebarOpen = null;
+      } else if (chat.actionable > 0) {
+        return; // in-chat scan is handling it
+      } else if (chat.pending > 0) {
+        // Card is visible but no longer clickable (attempts exhausted): back off.
+        if (now - o.at > SIDEBAR_SETTLE_MS) {
+          sidebarCooldown.set(o.key, now + SIDEBAR_COOLDOWN_MS);
+          lastAction = "sidebar: approval did not clear, backing off " + o.key;
+          sidebarOpen = null;
+        } else return;
+      } else if (approvedCount > o.approvedAtOpen) {
+        // Approved in the opened task; give the pill time to clear before re-checking.
+        if (now - o.at > SIDEBAR_SETTLE_MS) { sidebarCooldown.set(o.key, now + SIDEBAR_COOLDOWN_MS); sidebarOpen = null; }
+        else return;
+      } else if (now - o.at > SIDEBAR_SETTLE_MS) {
+        const n = (sidebarOpens.get(o.key) || 0) + 1;
+        sidebarOpens.set(o.key, n);
+        sidebarCooldown.set(o.key, now + (n >= MAX_SIDEBAR_OPENS ? SIDEBAR_COOLDOWN_MS * 5 : SIDEBAR_COOLDOWN_MS));
+        lastAction = "sidebar: no approvable card, backing off " + o.key;
+        sidebarOpen = null;
+      } else {
+        return; // still loading the opened task
+      }
+    }
+
+    if (!items.length) return;
+    if (chat.actionable > 0) return;         // current chat still has a safe approval the in-chat scan can click
+    if (now - lastSidebarClick < SIDEBAR_GAP_MS) return;
+    const busy = userBusy();
+    if (busy) { lastAction = "sidebar: waiting (" + busy + ")"; return; }
+    const next = items.find((i) => !((sidebarCooldown.get(i.key) || 0) > now));
+    if (!next) { lastAction = "sidebar: all Needs approval tasks cooling down"; return; }
+    lastSidebarClick = now;
+    sidebarOpen = { key: next.key, at: now, approvedAtOpen: approvedCount };
+    next.container.setAttribute("data-" + MARKER + "-sidebar", "opened");
+    lastAction = "sidebar: opened " + next.key + " " + new Date().toLocaleTimeString();
+    try { next.target.click(); } catch (_) {}
   }
 
   let badge = document.getElementById(MARKER + "-badge");
@@ -190,6 +375,7 @@
     if (badge.dataset.pending !== String(pending)) badge.dataset.pending = String(pending);
     if (badge.dataset.last !== lastAction) badge.dataset.last = lastAction;
     if (badge.dataset.version !== VERSION) badge.dataset.version = VERSION;
+    if (badge.dataset.sidebarWaiting !== String(sidebarWaiting)) badge.dataset.sidebarWaiting = String(sidebarWaiting);
   }
 
   function superseded() {
@@ -197,6 +383,7 @@
     try { observer.disconnect(); } catch (_) {}
     if (intervalId) { clearInterval(intervalId); intervalId = null; }
     if (timer) { clearTimeout(timer); timer = null; }
+    removeUserActivityListeners();
     return true;
   }
 
@@ -225,7 +412,13 @@
   });
   let intervalId = null;
 
+  const USER_EVENTS = ["keydown", "pointerdown", "input", "wheel", "touchstart"];
+  function removeUserActivityListeners() {
+    for (const t of USER_EVENTS) { try { document.removeEventListener(t, onUserActivity, true); } catch (_) {} }
+  }
+
   window.__geminiAgentAutoApproveCleanup = () => {
+    removeUserActivityListeners();
     try { observer.disconnect(); } catch (_) {}
     if (intervalId) clearInterval(intervalId);
     if (timer) clearTimeout(timer);
@@ -249,6 +442,7 @@
         if (area === "local" && ch.gaaEnabled) { enabled = ch.gaaEnabled.newValue !== false; scan(); }
       });
     }
+    for (const t of USER_EVENTS) document.addEventListener(t, onUserActivity, { capture: true, passive: true });
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     intervalId = setInterval(scan, SCAN_MS);
     scan();

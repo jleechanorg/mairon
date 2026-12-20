@@ -322,7 +322,7 @@ test("browser: nudge sends the message into the chat composer with no toast", { 
     assert.equal(toast, null, "no toast element rendered");
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
-    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to 6 internal workers\. Do not stop\./);
 
   });
 });

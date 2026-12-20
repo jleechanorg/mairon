@@ -12,4 +12,6 @@ module.exports = {
   windowPrefix: '__dotAutoApprove',
   // Dot uses the base labels/context and base order: Always allow -> Allow -> Allow once.
   rules: {},
+  // Nudge message tells Dot to delegate to 6 internal workers instead of working itself.
+  workers: 6,
 };

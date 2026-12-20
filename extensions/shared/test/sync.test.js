@@ -38,9 +38,10 @@ test('per-extension config files declare the expected wiring and leave the share
   const dotCfg = require(path.join(EXTENSIONS_DIR, 'dot-auto-approve', 'approver.config.js'));
   const duetCfg = require(path.join(EXTENSIONS_DIR, 'duet-auto-approve', 'approver.config.js'));
   assert.deepEqual(dotCfg, {
-    version: '1.1.0', name: 'Dot', marker: 'dot-auto-approve', storageKey: 'daaApprovals', badgeColor: 'rgb(16, 163, 127)', windowPrefix: '__dotAutoApprove', rules: {},
+    version: '1.1.0', name: 'Dot', marker: 'dot-auto-approve', storageKey: 'daaApprovals', badgeColor: 'rgb(16, 163, 127)', windowPrefix: '__dotAutoApprove', rules: {}, workers: 6,
   });
   assert.equal(duetCfg.version, '1.1.0');
+  assert.equal(duetCfg.workers, undefined, 'Duet keeps the default nudge message');
   assert.equal(duetCfg.name, 'Duet');
   assert.equal(duetCfg.marker, 'duet-auto-approve');
   assert.equal(duetCfg.storageKey, 'duaApprovals');

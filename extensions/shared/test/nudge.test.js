@@ -24,6 +24,12 @@ test('message names the configured window and the keep-working instruction', () 
   assert.equal(N.message({ windowHours: 1 }), 'Look at your last 1 hour of asks and keep working until goals are truly complete. Use all internal workers; do not stop.');
 });
 
+test('message with a workers count tells the main worker to delegate', () => {
+  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Do not stop.');
+  assert.equal(N.message({ windowHours: 4 }, { workers: 'abc' }), N.message({ windowHours: 4 }));
+  assert.equal(N.message({ windowHours: 4 }, { workers: 0 }), N.message({ windowHours: 4 }));
+});
+
 test('sanitize clamps everyMin and windowHours and rejects bad values', () => {
   assert.equal(N.sanitize({ everyMin: 0 }).everyMin, 1);
   assert.equal(N.sanitize({ everyMin: 9999 }).everyMin, 1440);

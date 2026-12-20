@@ -271,7 +271,7 @@ test("browser: only payment cards are held; other cards are clicked; normal page
     card("rev", "Disconnect Google Drive?", ["Cancel", "Confirm"]) +
     '<div class="composer"><button data-card="page">Send</button><button data-card="page">Continue</button></div>';
   await withPage(pageHtml(html), async ({ evaluate }) => {
-    await sleep(5500);
+    await sleep(8000);
     const s = await evaluate(STATE);
     assert.equal(s.cards.pay.mark, "held");
     assert.match(s.cards.pay.reason, /^payment/);

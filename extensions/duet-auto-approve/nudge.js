@@ -33,9 +33,15 @@ const NudgeMode = (() => {
     return out;
   }
 
-  function message(settings) {
+  function message(settings, options) {
     const s = sanitize(settings);
     const span = s.windowHours === 1 ? '1 hour' : s.windowHours + ' hours';
+    const opts = options || {};
+    const rawWorkers = Number(opts.workers);
+    const workers = Number.isFinite(rawWorkers) && rawWorkers > 0 ? clampInt(rawWorkers, 1, 64, 0) : 0;
+    if (workers > 0) {
+      return 'Look at your last ' + span + ' of asks and keep working until goals are truly complete. The main worker should not do work; delegate to ' + workers + ' internal workers. Do not stop.';
+    }
     return 'Look at your last ' + span + ' of asks and keep working until goals are truly complete. Use all internal workers; do not stop.';
   }
 
@@ -196,7 +202,7 @@ const NudgeMode = (() => {
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
         // No visible toast: the sent message itself (in the chat) is the feedback.
-        Promise.resolve(sendMessage(opts, message(settings))).catch(() => {});
+        Promise.resolve(sendMessage(opts, message(settings, opts))).catch(() => {});
       }
     }
 
@@ -235,7 +241,7 @@ const NudgeMode = (() => {
         if (!msg || msg.type !== SEND_NOW_TYPE) return undefined;
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
-        Promise.resolve(sendMessage(opts, message(settings))).then((result) => {
+        Promise.resolve(sendMessage(opts, message(settings, opts))).then((result) => {
           sendResponse({ ok: !!result.ok, method: result.method || null, reason: result.reason || null });
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;

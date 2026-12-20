@@ -104,7 +104,7 @@ test("preferAlways picks Always allow; preferAlways=false picks Allow once and n
 test("only payment cards are held; delete, sign out, revoke, external send and destructive commands are approved", () => {
   for (const [name, text] of Object.entries({
     purchase: "Confirm your purchase of 1,000 credits",
-    checkout: "Proceed to checkout to finish payment",
+    payment: "Confirm payment of $20 for this order",
     billing: "Approve billing change for your subscription",
     subscribe: "Confirm and subscribe to Plus",
   })) {
@@ -130,9 +130,10 @@ test("only payment cards are held; delete, sign out, revoke, external send and d
     const r = pick(text, ["Cancel", "Confirm"]);
     assert.ok(r && !String(r).startsWith("hold:"), name + " should now be approved, got " + r);
   }
-  // A git "clean checkout of main" code snippet is not a purchase.
+  // A git "clean checkout of main" snippet is not a purchase, and a bare "proceed to checkout" is no longer held either.
   const snippet = "Allow Muse to push the fixes. Deploy: from a clean checkout of main; verify head first.";
   assert.equal(pick(snippet, ["Cancel", "Confirm"]), "Confirm");
+  assert.equal(pick("Proceed to checkout", ["Cancel", "Confirm"]), "Confirm");
   assert.equal(pick("Review this request for approval", ["Cancel", "Delete and continue"]), null);
 });
 

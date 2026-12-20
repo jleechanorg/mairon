@@ -25,7 +25,7 @@ Buttons and cards inside open shadow roots are included.
 
 ## Payment hold
 
-A card is **held** (never clicked, marked `data-duet-auto-approve="held"` with the reason in `data-duet-auto-approve-reason`) only when its text or button labels mention a payment/billing action: purchase, payment, billing, subscribe, stripe/paypal, invoice, credit card/debit card, pay now, place an order, wallet, top-up, add credits, upgrade to plus/pro/team/business, "proceed to checkout", "checkout page/screen/now/and pay", or the matching CJK/Japanese terms. The rule comes from the shared `payment-hold.js` (generated from `extensions/shared/payment-hold.js`). A bare "checkout" no longer matches, so a git "clean checkout of main" snippet is not treated as a purchase. There is no command denylist: delete/reset, sign out, revoke, external send, API keys/passwords and destructive shell/git commands are auto-approved.
+A card is **held** (never clicked, marked `data-duet-auto-approve="held"` with the reason in `data-duet-auto-approve-reason`) only when its text or button labels mention a payment/billing action: purchase, payment, billing, subscribe, stripe/paypal, invoice, credit card/debit card, pay now, place an order, wallet, top-up, add credits, upgrade to plus/pro/team/business, or the matching CJK/Japanese terms. The rule comes from the shared `payment-hold.js` (generated from `extensions/shared/payment-hold.js`). "checkout" is never matched, so a git checkout (or "proceed to checkout") is not treated as a purchase. There is no command denylist: delete/reset, sign out, revoke, external send, API keys/passwords and destructive shell/git commands are auto-approved.
 
 ## Reliability
 

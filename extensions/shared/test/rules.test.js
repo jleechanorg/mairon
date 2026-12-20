@@ -115,7 +115,7 @@ test('chooseTarget base matching, strict mode and disabled hold behaviour', () =
 
 test('only payment cards are held; delete, sign-out, revoke, external send, credentials and destructive commands are auto-approved', () => {
   for (const D of [Dot, Duet]) {
-    for (const text of ['Confirm your purchase of 1,000 credits', 'Proceed to checkout to finish payment', 'Approve billing change for your subscription', 'Confirm and subscribe to Plus']) {
+    for (const text of ['Confirm your purchase of 1,000 credits', 'Confirm payment of $20 for this order', 'Approve billing change for your subscription', 'Confirm and subscribe to Plus']) {
       const r = pick(D, text, ['Cancel', 'Confirm']);
       assert.ok(r && String(r).startsWith('hold:payment'), D.name + ' should hold payment card "' + text + '", got ' + r);
     }
@@ -145,6 +145,7 @@ test('only payment cards are held; delete, sign-out, revoke, external send, cred
     const checkoutText = 'Allow Muse to push the fixes. Deploy: from a clean checkout of main; verify head first.';
     const r = pick(D, checkoutText, ['Cancel', 'Confirm']);
     assert.ok(r && !String(r).startsWith('hold:'), 'git checkout text must not be held, got ' + r);
+    assert.ok(!String(pick(D, 'Proceed to checkout', ['Cancel', 'Confirm']) || '').startsWith('hold:'), 'checkout wording must not be held');
   }
   assert.ok(!('denylistReason' in Dot), 'denylistReason removed');
 });

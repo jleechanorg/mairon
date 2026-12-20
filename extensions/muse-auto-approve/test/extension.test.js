@@ -91,7 +91,7 @@ test("mode trusted only approves trusted sites/chats/actions (with subdomain + c
 });
 
 test("payment cards are held in every mode; destructive commands are approved; 'just this once' allows a payment", () => {
-  for (const title of ["Allow Muse to proceed to checkout?", "Confirm purchase of Pro plan", "Place an order on shop.example", "結帳 example.com"]) {
+  for (const title of ["Confirm payment of $20?", "Confirm purchase of Pro plan", "Place an order on shop.example", "結帳 example.com"]) {
     const r = M.decide(S(), action(title), false);
     assert.equal(r.ok, false, title);
     assert.match(r.reason, /^payment/, title);
@@ -99,7 +99,8 @@ test("payment cards are held in every mode; destructive commands are approved; '
   assert.equal(M.decide(S(), { ...action("Continue"), purchase: true }, false).reason, "payment");
   assert.equal(M.decide(S(), { ...action("Continue"), attrs: { "data-maa-purchase": "1" } }, false).reason, "payment");
   assert.equal(M.decide(S(), action("Confirm payment with your credit card"), false).ok, false);
-  assert.equal(M.decide(S(), action("Allow Muse to proceed to checkout?"), true).ok, true);
+  assert.equal(M.decide(S(), action("Confirm purchase of Pro plan"), true).ok, true);
+  assert.equal(M.decide(S(), action("Allow Muse to proceed to checkout?"), false).ok, true, "checkout wording alone is no longer a payment hold");
   // Destructive shell/git actions are no longer held.
   for (const t of ["Allow Muse to run: rm -rf ./build", "Allow Muse to run git reset --hard HEAD~3", "Allow Muse to force-push to origin main", "git push --force origin main"]) {
     assert.equal(M.decide(S(), action("Run command", t), false).ok, true, t);
@@ -241,7 +242,7 @@ test("browser: preferAlways=false clicks Allow once instead of Always allow", { 
 
 test("browser: payment cards and data-maa-purchase cards are held; destructive command cards are approved", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   await withPage(pageHtml(
-    card("buy", "Allow Muse to proceed to checkout and complete your purchase?", ["Deny", "Allow"]) +
+    card("buy", "Allow Muse to complete your purchase of Pro plan?", ["Deny", "Allow"]) +
     card("rm", "Run command? Allow Muse to run a shell command.", ["Deny", { label: "Run", primary: true }]).replace("</div></div>", "<pre>rm -rf ./build</pre></div></div>") +
     card("hard", "Run command?", ["Deny", { label: "Run", primary: true }]).replace("</div></div>", "<pre>git reset --hard HEAD~2</pre></div></div>") +
     card("datap", "Allow Muse to continue with this request?", ["Deny", "Allow"], 'data-maa-purchase="1"') +

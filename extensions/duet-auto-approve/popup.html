@@ -1,0 +1,25 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Duet Auto-Approve</title>
+<style>
+  body{font:13px/1.4 -apple-system,system-ui,sans-serif;width:300px;margin:0;padding:12px;color:#1f1f1f}
+  h1{font-size:15px;margin:0 0 8px}
+  label{display:flex;align-items:center;gap:8px;margin:6px 0}
+  fieldset{border:1px solid #ddd;border-radius:6px;margin:8px 0;padding:6px 10px}
+  input[type=number]{width:80px}
+  .muted{color:#666;font-size:12px}
+  #status{margin-top:8px}
+</style></head>
+<body>
+  <h1>Duet Auto-Approve <span class="muted" id="ver"></span></h1>
+  <label><input type="checkbox" id="enabled"> Enabled</label>
+  <fieldset><legend>Mode</legend>
+    <label><input type="radio" name="mode" value="all"> All safe approval cards</label>
+    <label><input type="radio" name="mode" value="strict"> Only cards with explicit approval wording</label>
+  </fieldset>
+  <label><input type="checkbox" id="preferAlways"> Prefer "Always allow"</label>
+  <label>Cooldown (ms) <input type="number" id="cooldownMs" min="250" max="60000" step="250"></label>
+  <div class="muted">Never auto-approved: purchases, checkout, payments, billing and subscriptions; delete/remove/erase/reset; sign out; revoke/disconnect; sending, posting or publishing to others; destructive commands, and passwords or API keys. Those cards are held for you.</div>
+  <div id="status" class="muted"></div>
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body></html>

@@ -19,13 +19,15 @@ All auto-approver browser extensions live under [`extensions/`](extensions/). Ea
 | [`extensions/muse-auto-approve`](extensions/muse-auto-approve/) | Muse Auto-Approve 2.0.0 | `https://muse.ai/*`, `https://*.muse.ai/*` | Muse approval cards, using Muse's own card markers plus a MAIN-world bridge that reads Muse's approval data. Clicks **Always allow** (when preferred) or **Allow / Allow once**. Settings: enabled, mode (`all` or `trusted`), `includeActions`, `preferAlways`, `openBackground`, trust lists. |
 | [`extensions/gemini-agent-auto-approve`](extensions/gemini-agent-auto-approve/) | Gemini Agent Auto-Approve 1.2.0 | `https://gemini.google.com/*` | Gemini Agent **Run Command** approval cards. Clicks **Allow**. |
 | [`extensions/dot-auto-approve`](extensions/dot-auto-approve/) | Dot Auto-Approve 1.0.0 | `https://chatgpt.com/*`, `https://chat.openai.com/*` | ChatGPT Dot tool, connector and action approval prompts, matched semantically (an allow-type button such as **Always allow**, **Allow once**, **Allow**, **Approve** or **Confirm**, paired with a deny/cancel button or approval wording, inside a dialog or compact card). Settings: enabled, mode (`all` or `strict`), `preferAlways`, cooldown. |
+| [`extensions/duet-auto-approve`](extensions/duet-auto-approve/) | Duet Auto-Approve 1.0.0 | `https://claude.ai/*` | Claude / Claude Duet tool, connector, MCP and computer-use approval prompts, matched semantically like Dot Auto-Approve (an allow-type button such as **Always allow**, **Allow for this chat**, **Allow once**, **Allow**, **Approve** or **Confirm**, paired with a deny/cancel button or approval wording, inside a dialog or compact card). Settings: enabled, mode (`all` or `strict`), `preferAlways`, cooldown. |
 
 ### Safety guardrails
 
 - **Muse Auto-Approve** always holds purchases, checkout, payments and billing, and holds destructive commands (`rm -r`, `git reset --hard`, `git checkout -f`, `git clean -f`, `git branch -D`, force-push, `mkfs`, `dd if=`, `DROP TABLE`). The command denylist can be overridden with `maaDenyPatterns` in `chrome.storage.local`.
 - **Gemini Agent Auto-Approve** holds destructive `rm -rf` outside `/tmp` or `/working_dir`, `sudo`, `mkfs`, `dd if=`, force-push, `git reset --hard`, `git clean -f`, `git branch -D`, `gh repo delete`, `gh api -X DELETE`, `DROP`/`TRUNCATE`, `gcloud`/`kubectl delete`, shutdown/reboot, `curl | sh`, and logout.
 - **Dot Auto-Approve** never clicks cards about purchases, checkout, payments, billing or subscriptions; delete/remove/erase/reset; sign out/log out; revoke/disconnect; sending, posting, publishing, emailing or DMs; passwords or API keys; or destructive commands. Held cards are marked `data-dot-auto-approve="held"` and left for a person.
-- All three use a cooldown and per-card deduplication so a card is not clicked twice or in a loop, and show a corner badge (`… auto-approve: ON · N`) that does not flash. Clicking the badge toggles the extension on or off.
+- **Duet Auto-Approve** uses the same denylist as Dot Auto-Approve: it never clicks cards about purchases, checkout, payments, billing or subscriptions; delete/remove/erase/reset; sign out/log out; revoke/disconnect; sending, posting, publishing, emailing or DMs; passwords or API keys; or destructive commands. Held cards are marked `data-duet-auto-approve="held"` and left for a person.
+- All four use a cooldown and per-card deduplication so a card is not clicked twice or in a loop, and show a corner badge (`… auto-approve: ON · N`) that does not flash. Clicking the badge toggles the extension on or off.
 
 ### Install (Load unpacked, in Aside or Chrome)
 
@@ -51,6 +53,7 @@ Each browser profile keeps its own extension list, so repeat **Load unpacked** o
 (cd extensions/muse-auto-approve && node --test test/*.test.js)
 (cd extensions/gemini-agent-auto-approve && node --test)
 (cd extensions/dot-auto-approve && node --test test/*.test.mjs)
+(cd extensions/duet-auto-approve && node --test test/*.test.mjs)
 ```
 
 ## Checks

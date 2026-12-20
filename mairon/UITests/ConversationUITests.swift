@@ -191,8 +191,6 @@ final class ConversationUITests: XCTestCase {
 
     func testChatIsFirstAndSelectedOnLaunch() {
         let app = fixtureApp("populated", lanes: true)
-        XCTAssertEqual(app.tabBars.firstMatch.buttons.allElementsBoundByIndex.map(\.label),
-                       ["Chat", "Queue", "Cards", "History"])
 
         func expectSelected(_ title: String, screenID: String, stage: String) {
             let started = Date()
@@ -200,7 +198,10 @@ final class ConversationUITests: XCTestCase {
             var tabSelected = false
             let predicate = NSPredicate { _, _ in
                 // Resolve from the current process each time, including after relaunch.
-                screenVisible = app.buttons[screenID].firstMatch.exists
+                // These screen markers are buttons. Being outside the viewport or
+                // covered is not enough to pass even if accessibility lists one.
+                let marker = app.buttons[screenID].firstMatch
+                screenVisible = marker.exists && marker.isHittable
                 let tab = app.tabBars.firstMatch.buttons[title].firstMatch
                 tabSelected = tab.exists && tab.isSelected
                 return screenVisible && tabSelected
@@ -212,6 +213,20 @@ final class ConversationUITests: XCTestCase {
             XCTAssertEqual(result, .completed, diagnostic)
         }
 
+        func assertChatIsInitiallySelected(_ stage: String) {
+            let firstBar = app.tabBars.firstMatch
+            XCTAssertTrue(firstBar.waitForExistence(timeout: 15), "no observable tab bar at \(stage)")
+            // Wait for the tab bar itself, never for the expected initial selection.
+            // A wrong first selection cannot be repaired by the later screen waiter.
+            let firstChat = app.tabBars.firstMatch.buttons["Chat"].firstMatch
+            let initiallySelected = firstChat.exists && firstChat.isSelected
+            print("TAB_SELECTION_INITIAL \(stage): selected \(initiallySelected)")
+            XCTAssertTrue(initiallySelected, "Chat was not selected at the first observable tab bar: \(stage)")
+        }
+
+        assertChatIsInitiallySelected("first launch")
+        XCTAssertEqual(app.tabBars.firstMatch.buttons.allElementsBoundByIndex.map(\.label),
+                       ["Chat", "Queue", "Cards", "History"])
         expectSelected("Chat", screenID: "lane-recipient-header", stage: "initial Chat")
         snap("chat-first-launch")
         openTab(app, "Queue")
@@ -219,6 +234,7 @@ final class ConversationUITests: XCTestCase {
         expectSelected("Queue", screenID: "new-work", stage: "Queue after one tap")
         app.terminate()
         app.launch()
+        assertChatIsInitiallySelected("relaunch")
         expectSelected("Chat", screenID: "lane-recipient-header", stage: "Chat after relaunch")
     }
 

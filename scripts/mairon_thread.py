@@ -649,6 +649,14 @@ class ThreadReader:
                 "epoch": epoch,
                 "server_time": int(time.time() * 1000),
             }
+            if after is not None:
+                # A visible row can be older than the forward cursor and present
+                # only because an edit, tapback or attachment touched it.
+                response["delivery_guids"] = [
+                    item["guid"] for item in items
+                    if cursor and not stale and item["guid"] in kept
+                    and not item["from_me"] and not item["retracted"]
+                ]
             if proof is not None:
                 def verified_directions(guids):
                     directions = {}

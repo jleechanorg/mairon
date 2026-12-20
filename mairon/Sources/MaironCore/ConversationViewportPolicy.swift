@@ -42,14 +42,14 @@ public struct ConversationViewportPolicy: Sendable {
     /// authoritative catch-up may align once more before ordinary arrivals.
     /// A missed/inactive placement stays pending, not falsely completed.
     public mutating func update(
-        visit: String, tail next: Tail?, incomingSequence: UInt64 = 0, bottom: BottomSample? = nil,
+        visit: String, tail next: Tail?, incomingSequence: UInt64 = 0, incomingVisit: String? = nil,
+        bottom: BottomSample? = nil,
         authoritative: Bool = true, active: Bool = true, foreground: Bool = true,
         motion: ScrollMotion = .idle, layoutReady: Bool = true
     ) -> UInt64? {
         if self.visit != visit {
             self.visit = visit
             tail = nil
-            lastIncomingSequence = incomingSequence
             pendingIncoming = false
             confirmedAway = false
             placedInitial = false
@@ -69,16 +69,17 @@ public struct ConversationViewportPolicy: Sendable {
         let old = tail
         tail = next
         // Only a new incoming event from an applied forward page can advance this value.
-        let advancedIncoming = incomingSequence != lastIncomingSequence
-        lastIncomingSequence = incomingSequence
+        let advancedIncoming = incomingSequence > lastIncomingSequence && incomingVisit == visit
+        if advancedIncoming { lastIncomingSequence = incomingSequence }
         if advancedIncoming { confirmedAway = false }
-        if !placedInitial {
-            placedInitial = true
-            initialPending = true
-        } else if advancedIncoming {
+        if advancedIncoming {
             // A real delivery takes precedence over any deferred first alignment.
+            placedInitial = true
             pendingIncoming = true
             initialPending = false
+        } else if !placedInitial {
+            placedInitial = true
+            initialPending = true
         } else if reachedNow && !readerChoseHistory && !pendingIncoming {
             initialPending = true
             hasNewContent = false

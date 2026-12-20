@@ -11,19 +11,21 @@ import AppKit
 /// iOS 17 does not have SwiftUI scroll phases. Read the enclosing scroll view
 /// without replacing its delegate or installing any new gesture recognizer.
 private struct LegacyViewportMotionObservation: UIViewRepresentable {
-    let onMotion: (ConversationViewportPolicy.ScrollMotion) -> Void
+    let onSample: (ConversationViewportPolicy.ScrollMotion, Bool?) -> Void
 
     func makeUIView(context: Context) -> Probe { Probe(frame: .zero) }
-    func updateUIView(_ view: Probe, context: Context) { view.report = onMotion }
+    func updateUIView(_ view: Probe, context: Context) { view.report = onSample }
     static func dismantleUIView(_ view: Probe, coordinator: ()) { view.disconnect() }
 
     final class Probe: UIView {
-        var report: ((ConversationViewportPolicy.ScrollMotion) -> Void)?
+        var report: ((ConversationViewportPolicy.ScrollMotion, Bool?) -> Void)?
         private weak var scroll: UIScrollView?
         private var offsetObserver: NSKeyValueObservation?
         private var ticker: CADisplayLink?
         private var lastOffset: CGPoint?
         private var previousMotion: ConversationViewportPolicy.ScrollMotion?
+        private var previousVisible: Bool?
+        private var publishQueued = false
         private var stillFrames = 0
 
         override func didMoveToWindow() {
@@ -53,7 +55,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
         @objc private func gestureChanged() { measure() }
         @objc private func tick(_ link: CADisplayLink) { measure(frame: true) }
 
-        private func measure(frame: Bool = false) {
+        private func measure(frame: Bool = false, publishing: Bool = false) {
             guard let scroll, window != nil else { return }
             if lastOffset != scroll.contentOffset {
                 lastOffset = scroll.contentOffset
@@ -65,11 +67,23 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             if scroll.isDragging || scroll.isDecelerating { motion = .reading; stillFrames = 0 }
             else if scroll.isTracking || stillFrames < 2 { motion = .inFlight }
             else { motion = .idle }
-            if motion != previousMotion {
-                previousMotion = motion
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.window != nil, self.previousMotion == motion else { return }
-                    self.report?(motion)
+            let marker = convert(bounds, to: scroll)
+            let viewport = scroll.bounds.inset(by: scroll.adjustedContentInset)
+            let visible: Bool? = marker.height > 0 && viewport.height > 0
+                ? marker.minY >= viewport.minY - 1 && marker.maxY <= viewport.maxY + 1 : nil
+            if motion != previousMotion || visible != previousVisible {
+                if publishing {
+                    previousMotion = motion
+                    previousVisible = visible
+                    report?(motion, visible)
+                } else if !publishQueued {
+                    publishQueued = true
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.publishQueued = false
+                        // Read both values together now, never publish a captured idle phase later.
+                        self.measure(publishing: true)
+                    }
                 }
             }
             if motion == .idle {
@@ -91,6 +105,7 @@ private struct LegacyViewportMotionObservation: UIViewRepresentable {
             scroll = nil
             lastOffset = nil
             previousMotion = nil
+            previousVisible = nil
             stillFrames = 0
         }
     }
@@ -365,6 +380,7 @@ struct LaneThreads: View {
     #if os(iOS)
     @State private var transcriptViewport = ConversationViewportPolicy()
     @State private var viewportIncomingSequence: UInt64 = 0
+    @State private var viewportIncomingVisit: String?
     @State private var viewportNoticeLedger = ThreadIncomingNoticeLedger()
     @State private var viewportScrollMotion: ConversationViewportPolicy.ScrollMotion = .idle
     @State private var viewportLayoutCycle: UInt64 = 0
@@ -513,7 +529,7 @@ struct LaneThreads: View {
                        text: "New synthetic tail update \(index + 1). This was inserted while editing.")
         }
         applyThread(ThreadPage(items: rows, nextAfter: "v3:16:0000000000000000",
-                               epoch: "editor-refresh-proof"), kind: .after)
+                                   epoch: "editor-refresh-proof", deliveryGUIDs: rows.map(\.guid)), kind: .after)
         editorFixtureStage = 3
     }
 
@@ -532,7 +548,7 @@ struct LaneThreads: View {
                            text: "New synthetic tail update \(index + 1). This was inserted while editing.")
             }
             applyThread(ThreadPage(items: rows, nextAfter: "v3:16:0000000000000000",
-                               epoch: "editor-refresh-proof"), kind: .after)
+                                   epoch: "editor-refresh-proof", deliveryGUIDs: rows.map(\.guid)), kind: .after)
             editorFixtureStage = 3
         }
     }
@@ -1017,6 +1033,7 @@ struct LaneThreads: View {
         let visit: String
         let tail: ConversationViewportPolicy.Tail?
         let incomingSequence: UInt64
+        let incomingVisit: String?
         let authoritative: Bool
         let canPlace: Bool
         let foreground: Bool
@@ -1042,6 +1059,7 @@ struct LaneThreads: View {
     private struct ViewportBottom: Equatable {
         let marker: ViewportBottomMarker
         let visible: Bool?
+        var legacyMotion: ConversationViewportPolicy.ScrollMotion? = nil
     }
 
     private struct ViewportPlacement: Equatable {
@@ -1057,11 +1075,15 @@ struct LaneThreads: View {
     }
 
     private var viewportPlacement: ViewportPlacement {
-        .init(snapshot: viewportSnapshot, bottom: transcriptBottom, motion: viewportScrollMotion)
+        .init(snapshot: viewportSnapshot, bottom: transcriptBottom, motion: transcriptBottom?.legacyMotion ?? viewportScrollMotion)
     }
 
     private var viewportVisit: String {
         "\(origin)|\(observedPairingNonce)|\(selectedLaneID)|\(selectedLane?.revision ?? "")"
+    }
+
+    private func readingViewportVisit(epoch: String?) -> String {
+        showsThread ? viewportVisit + "|" + (epoch ?? "") : viewportVisit
     }
 
     private var viewportSnapshot: ViewportSnapshot {
@@ -1074,10 +1096,11 @@ struct LaneThreads: View {
             ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
         }
         let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
-        let authoritative = !showsThread || initialThreadAuthorityVisit == viewportVisit
-        let readingVisit = showsThread ? viewportVisit + "|" + (threadStore.epoch ?? "") : viewportVisit
+        let readingVisit = readingViewportVisit(epoch: threadStore.epoch)
+        let authoritative = !showsThread || initialThreadAuthorityVisit == readingVisit
         let foreground = scenePhase == .active && viewportObservedScene == .active
-        return .init(visit: readingVisit, tail: latest, incomingSequence: showsThread ? viewportIncomingSequence : 0,
+        return .init(visit: readingVisit, tail: latest, incomingSequence: viewportIncomingSequence,
+                     incomingVisit: showsThread ? viewportIncomingVisit : nil,
                      authoritative: authoritative, canPlace: foreground && !composerFocused,
                      foreground: foreground, layoutCycle: viewportLayoutCycle)
     }
@@ -1390,7 +1413,10 @@ struct LaneThreads: View {
         var delivery = Transaction(animation: nil)
         delivery.disablesAnimations = true
         withTransaction(delivery) {
-            if announced { viewportIncomingSequence &+= 1 }
+            if announced {
+                viewportIncomingSequence &+= 1
+                viewportIncomingVisit = readingViewportVisit(epoch: next.epoch)
+            }
             threadStore = next
         }
         #else
@@ -1483,8 +1509,8 @@ struct LaneThreads: View {
                 // hydration. Wait until the exact live cursor catches up.
                 if (timelineKind == .newest || timelineKind == .after), !page.stale, !page.reset,
                    !page.hasMore, threadStore.epoch == page.epoch, viewportVisit == expectedViewportVisit,
-                   initialThreadAuthorityVisit != expectedViewportVisit {
-                    initialThreadAuthorityVisit = expectedViewportVisit
+                   initialThreadAuthorityVisit != readingViewportVisit(epoch: page.epoch) {
+                    initialThreadAuthorityVisit = readingViewportVisit(epoch: page.epoch)
                 }
                 #endif
                 if let proofTimelineRead { syncedReplySession.acceptTimeline(page, requested: proofTimelineRead) }
@@ -1704,8 +1730,19 @@ struct LaneThreads: View {
                                 }
                                 return .init(marker: marker, visible: visible)
                             } action: { measured in
-                                guard measured.marker == viewportSnapshot.bottomMarker else { return }
+                                guard #available(iOS 18.0, *), measured.marker == viewportSnapshot.bottomMarker else { return }
                                 if transcriptBottom != measured { transcriptBottom = measured }
+                            }
+                            .background {
+                                if #unavailable(iOS 18.0) {
+                                    LegacyViewportMotionObservation { motion, visible in
+                                        guard marker == viewportSnapshot.bottomMarker else { return }
+                                        let sample = ViewportBottom(marker: marker, visible: visible, legacyMotion: motion)
+                                        if transcriptBottom != sample { transcriptBottom = sample }
+                                    }
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                                }
                             }
                             // A new delivery mounts a new observer. A callback from
                             // the old layout stays tied to the old marker, even when
@@ -1714,14 +1751,6 @@ struct LaneThreads: View {
                             .transition(.identity)
                             .transaction { $0.animation = nil }
                             .id("lane-bottom")
-                    }
-                    .background(alignment: .topLeading) {
-                        if #unavailable(iOS 18.0) {
-                            LegacyViewportMotionObservation(onMotion: recordViewportMotion)
-                                .frame(width: 0, height: 0)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
                     }
                 }))
                 .coordinateSpace(name: "lane-transcript")
@@ -1735,7 +1764,7 @@ struct LaneThreads: View {
                         ? ConversationViewportPolicy.BottomSample(incomingSequence: snapshot.incomingSequence,
                                                                    visible: placement.targetVisible) : nil
                     let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
-                        incomingSequence: snapshot.incomingSequence, bottom: bottom,
+                        incomingSequence: snapshot.incomingSequence, incomingVisit: snapshot.incomingVisit, bottom: bottom,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,
                         foreground: snapshot.foreground, motion: placement.motion, layoutReady: placement.hasLayout)
                     guard let ticket else { return }

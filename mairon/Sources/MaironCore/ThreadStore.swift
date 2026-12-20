@@ -220,10 +220,12 @@ public struct ThreadPage: Codable, Sendable, Equatable {
     public let reset: Bool
     public let epoch: String
     public let appReplyLinks: AppReplyLinkSnapshot?
+    public let deliveryGUIDs: [String]?
 
     private enum CodingKeys: String, CodingKey {
         case items, stale, reset, epoch
         case appReplyLinks = "app_reply_links"
+        case deliveryGUIDs = "delivery_guids"
         case nextAfter = "next_after"
         case prevBefore = "prev_before"
         case hasEarlier = "has_earlier"
@@ -239,9 +241,11 @@ public struct ThreadPage: Codable, Sendable, Equatable {
         stale: Bool = false,
         reset: Bool = false,
         epoch: String,
-        appReplyLinks: AppReplyLinkSnapshot? = nil
+        appReplyLinks: AppReplyLinkSnapshot? = nil,
+        deliveryGUIDs: [String]? = nil
     ) {
         self.appReplyLinks = appReplyLinks
+        self.deliveryGUIDs = deliveryGUIDs
         self.items = items
         self.nextAfter = nextAfter
         self.prevBefore = prevBefore
@@ -255,6 +259,7 @@ public struct ThreadPage: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         appReplyLinks = try? values.decodeIfPresent(AppReplyLinkSnapshot.self, forKey: .appReplyLinks)
+        deliveryGUIDs = try? values.decodeIfPresent([String].self, forKey: .deliveryGUIDs)
         items = try values.decode([ThreadItem].self, forKey: .items)
         nextAfter = try values.decodeIfPresent(String.self, forKey: .nextAfter)
         prevBefore = try values.decodeIfPresent(String.self, forKey: .prevBefore)
@@ -318,11 +323,11 @@ public struct ThreadIncomingNoticeLedger: Sendable {
         if (kind == .after || kind == .newest), applied.after == page.nextAfter, let now = advancedTo {
             highWater = max(highWater ?? 0, now)
         }
+        let proved = Set(page.deliveryGUIDs ?? [])
         var delivered = false
         for row in page.items where !row.fromMe && !row.isPlaceholder && applied.contains(guid: row.guid) {
             guard !observed.contains(row.guid) else { continue }
-            // Edit refreshes can accompany forward pages; they are not fresh messages.
-            if isForward && !row.edited && !row.retracted && !applied.isRetracted(guid: row.guid)
+            if isForward && proved.contains(row.guid) && !row.retracted && !applied.isRetracted(guid: row.guid)
                 && !prior.contains(guid: row.guid) {
                 delivered = true
             }

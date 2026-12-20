@@ -12,56 +12,74 @@ install, update and safety notes also live in the
 
 | Folder | Extension / version | Targets (match patterns) | What it approves | Detection | Popup | Settings |
 |---|---|---|---|---|---|---|
-| [`dot-auto-approve/`](dot-auto-approve/README.md) | Dot Auto-Approve 1.0.0 | `https://chatgpt.com/*`, `https://chat.openai.com/*` | ChatGPT Dot tool, connector and action approval cards | Semantic button-label + context matching | Yes | `enabled`, `mode` (`all` / `strict`), `preferAlways`, `cooldownMs` (default 1500 ms) |
-| [`duet-auto-approve/`](duet-auto-approve/README.md) | Duet Auto-Approve 1.0.0 | `https://claude.ai/*` | Claude / Claude Duet tool, connector, MCP and computer-use prompts, including **Allow for this chat** | Semantic button-label + context matching | Yes | `enabled`, `mode` (`all` / `strict`), `preferAlways`, `cooldownMs` (default 1500 ms) |
-| [`gemini-agent-auto-approve/`](gemini-agent-auto-approve/README.md) | Gemini Agent Auto-Approve 1.2.0 | `https://gemini.google.com/*` | Gemini Agent **Run Command** cards (clicks **Allow**) | Card text (`flagged as potentially unsafe` + `Run Command`) | No | Badge toggle only; `gaaEnabled` and `gaaApprovedCount` in `chrome.storage.local` |
-| [`muse-auto-approve/`](muse-auto-approve/README.md) | Muse Auto-Approve 2.0.0 | `https://muse.ai/*`, `https://*.muse.ai/*` | Muse approval cards, including connector actions and background approvals | Muse DOM markers (`data-testid`, `data-hatch-*`, `data-maa-*`) plus a MAIN-world `bridge.js` reading React data | Yes | `enabled`, `mode` (`all` / `trusted`), `includeActions`, `preferAlways`, `openBackground`; trust lists `sites`, `chats`, `actions` |
+| [`dot-auto-approve/`](dot-auto-approve/README.md) | Dot Auto-Approve 1.0.0 | `https://chatgpt.com/*`, `https://chat.openai.com/*` | ChatGPT Dot tool, connector and action approval cards | Semantic button-label + context matching | Yes | `enabled`, `mode` (`all` / `strict`), `preferAlways`, `cooldownMs` (default 1500 ms; range 250–60000) in `chrome.storage.sync` |
+| [`duet-auto-approve/`](duet-auto-approve/README.md) | Duet Auto-Approve 1.0.0 | `https://claude.ai/*` | Claude / Claude Duet tool, connector, MCP and computer-use prompts, including **Allow for this chat** | Semantic button-label + context matching | Yes | `enabled`, `mode` (`all` / `strict`), `preferAlways`, `cooldownMs` (default 1500 ms; range 250–60000) in `chrome.storage.sync` |
+| [`gemini-agent-auto-approve/`](gemini-agent-auto-approve/README.md) | Gemini Agent Auto-Approve 1.2.0 | `https://gemini.google.com/*` | Gemini Agent **Run Command** cards (clicks **Allow**) | Card text (`flagged as potentially unsafe` + `Run Command`) | No | Badge toggle (`gaaEnabled`) and counter (`gaaApprovedCount`) in `chrome.storage.local` |
+| [`muse-auto-approve/`](muse-auto-approve/README.md) | Muse Auto-Approve 2.0.0 | `https://muse.ai/*`, `https://*.muse.ai/*` | Muse approval cards, including connector actions and background approvals | Muse's markers (`data-testid`, `data-hatch-*`) plus a MAIN-world `bridge.js` reading React data and stamping `data-maa-*` | Yes | `enabled`, `mode` (`all` / `trusted`), `includeActions`, `preferAlways`, `openBackground`, trust lists `sites`, `chats`, `actions` in `chrome.storage.sync`; `allowOnce`, `maaDenyPatterns`, `maaApprovals` in `chrome.storage.local` |
 
 ## Per-extension summary
 
 - **[Dot Auto-Approve](dot-auto-approve/README.md)** — Matches ChatGPT approval prompts
   semantically: an allow-type button (`Always allow`, `Allow once`, `Allow`, `Approve`,
   `Confirm`, …) paired with a deny/cancel button or explicit approval wording inside a
-  dialog or compact card. Prefers `Always allow` when enabled; otherwise clicks
-  `Allow` / `Approve` / `Confirm`, then `Allow once`. Denylisted cards are marked
-  `data-dot-auto-approve="held"`.
+  dialog or compact card. With `preferAlways` on, clicks `Always allow`, then
+  `Allow` / `Approve` / `Confirm`, then `Allow once`; with it off, clicks `Allow once`
+  then `Allow` / `Approve` / `Confirm`, and never a persistent grant. Held cards
+  (denylisted, strict-mode, disabled or no-safe-button) are marked
+  `data-dot-auto-approve="held"` with `data-dot-auto-approve-reason`.
 - **[Duet Auto-Approve](duet-auto-approve/README.md)** — Same architecture as Dot, adapted
   to `claude.ai`, adding Claude's session grant **Allow for this chat** between
-  `Always allow` and `Allow once`. Held cards carry `data-duet-auto-approve="held"` and a
-  `data-duet-auto-approve-reason`.
+  `Always allow` and `Allow once`; with `preferAlways` off it clicks `Allow once`, then
+  `Allow` / `Approve` / `Confirm`, and never a persistent grant. Held cards carry
+  `data-duet-auto-approve="held"` and a `data-duet-auto-approve-reason`.
 - **[Gemini Agent Auto-Approve](gemini-agent-auto-approve/README.md)** — Single script
-  (`content.js`) that finds Gemini Agent `Run Command` cards by their text and clicks
-  **Allow** after checking the command against its denylist. No popup; settings are
-  toggled from the badge and persisted in `chrome.storage.local`. Held cards carry
-  `data-gemini-agent-auto-approve="held"`.
+  (`content.js`) that finds Gemini Agent `Run Command` cards by card text
+  (`flagged as potentially unsafe` + `Run Command`) and clicks **Allow** after checking
+  the command against its denylist. No popup; the badge toggles `gaaEnabled` and the
+  counter `gaaApprovedCount` is persisted in `chrome.storage.local`. Held cards carry
+  `data-gemini-agent-auto-approve="held"` and `data-gemini-agent-auto-approve-reason`.
 - **[Muse Auto-Approve](muse-auto-approve/README.md)** — Behavioural clone of the installed
   *Auto Approve for Muse 1.6.0* extension: reuses Muse's own card markers and the 1.6.0
   storage layout (`chrome.storage.sync` settings, `allowOnce` / `maaDenyPatterns` /
   `maaApprovals` in `local`), adds a MAIN-world bridge, purchase holds and fresh-install
   defaults `mode: "all"` and `includeActions: true`. Disable the 1.6.0 store extension
-  in the same profile. Held cards carry `data-muse-auto-approve="held"`.
+  in the same profile. Purchase- and denylist-held cards carry
+  `data-muse-auto-approve="held"` and `data-muse-auto-approve-reason`.
 
 ## Shared design notes
 
-- **Detection.** Dot and Duet use semantic matching (no site test ids). Muse uses Muse's own
-  markers and React data with a text-rules fallback. Gemini matches card text directly.
-- **Denylist holds.** Every extension holds cards whose text or labels mention purchases,
-  billing, delete/reset, sign-out, revoke/disconnect, external sends, credentials or
-  destructive shell/git commands, and leaves them for a human. Muse adds configurable
-  `maaDenyPatterns`; Gemini matches command text against `DENY_PATTERNS` plus a
-  dangerous-`rm` guard outside `/tmp` and `/working_dir`.
+- **Detection.** Dot and Duet match semantically (allow-type labels plus approval-wording
+  context; no site-specific test ids). Muse uses its own markers and React data via a
+  MAIN-world bridge, with a text-rules fallback. Gemini matches card text directly
+  (`flagged as potentially unsafe` + `Run Command`).
+- **Denylist holds.** Dot and Duet hold cards mentioning purchases, billing,
+  delete/reset, sign-out, revoke/disconnect, external sends, passwords/2FA/API keys or
+  destructive shell/git commands. Muse holds purchases, `data-maa-deny` cards and
+  destructive commands from configurable `maaDenyPatterns` (defaults include `rm -r`,
+  `git reset --hard`, `git clean -f`, force-push, `mkfs`, `dd if=`, `DROP`/`TRUNCATE`).
+  Gemini matches command text against `DENY_PATTERNS` (sudo, force-push,
+  `git reset --hard`, destructive `gh`/`gcloud`/`kubectl`, SQL drop/truncate,
+  shutdown/reboot, `curl | sh`, logout) plus a dangerous-`rm` guard outside `/tmp` and
+  `/working_dir`. Cards held for review carry `data-dot-auto-approve="held"`,
+  `data-duet-auto-approve="held"`, `data-gemini-agent-auto-approve="held"` or
+  `data-muse-auto-approve="held"` plus a `-reason` attribute, and are left for a human.
 - **Cooldown, dedup and badge.** Dot and Duet enforce a configurable global cooldown
-  (default 1500 ms), a 6 s per-card dedup window, and a 3-attempt cap before a card is
-  marked `gave-up`. Muse uses a 5 s approval dedup window, a 1 s settle window, and one
-  click per combined card per round. Gemini retries a card at most 3 times with a 4 s
-  window and has no global cooldown. All four show a bottom-right, click-to-toggle badge
-  (`<Name> auto-approve: ON · N`) that only rewrites the DOM when its text changes, so it
-  does not flash; Dot, Duet and Muse append `· held M` when cards are held.
+  (default 1500 ms, 250–60000 allowed), a 6 s per-card dedup window, and a 3-attempt cap
+  before a card is marked `gave-up`. Muse uses a 5 s approval dedup window, a 1 s settle
+  window, and one click per combined card per round. Gemini clicks a card at most 3 times
+  with a 4 s retry window, has no global cooldown, and stops retrying once a denylisted
+  card is marked held. All four show a bottom-right, click-to-toggle badge
+  (`Dot auto-approve: ON · N`, `Duet auto-approve: ON · N`, `Gemini auto-approve: ON · N`,
+  `Muse auto-approve: ON · N`; `OFF` when disabled). Each extension writes badge
+  properties only when their values change and ignores badge-only mutations in its
+  observer, so the badge does not flash; Dot, Duet and Muse append `· held M` when cards
+  are held, while Gemini's badge has no held suffix.
 - **Shadow DOM.** Dot, Duet and Muse traverse open shadow roots. Gemini does not
   (no shadow-root traversal in its `content.js`).
 - **Independence.** Each folder is standalone; there is no shared module across folders.
   `dot-auto-approve/shared.js`, `duet-auto-approve/shared.js` and
-  `muse-auto-approve/shared.js` are separate per-extension copies, not symlinks.
+  `muse-auto-approve/shared.js` are separate per-extension files, not symlinks; Gemini
+  has no `shared.js`.
 
 ## Install (unpacked)
 
@@ -77,13 +95,14 @@ See the [root README](../README.md#auto-approver-chrome-extensions) for update s
 
 Each `package.sh` builds a zip under the extension's `dist/` (git-ignored), except
 Gemini, which writes to `<repo>/dist` by default (falling back to
-`/tmp/gemini-agent-auto-approve-dist`). Run from the repository root:
+`/tmp/gemini-agent-auto-approve-dist` if `dist/` is not writable). All four accept an
+optional output directory as the first argument. Run from the repository root:
 
 | Extension | Test | Package |
 |---|---|---|
 | dot | `(cd extensions/dot-auto-approve && node --test test/*.test.mjs)` | `(cd extensions/dot-auto-approve && ./package.sh)` — runs tests, writes `dist/dot-auto-approve-1.0.0.zip` |
 | duet | `(cd extensions/duet-auto-approve && node --test test/*.test.mjs)` | `(cd extensions/duet-auto-approve && ./package.sh)` — runs tests, writes `dist/duet-auto-approve-1.0.0.zip` |
-| gemini | `(cd extensions/gemini-agent-auto-approve && node --test)` | `(cd extensions/gemini-agent-auto-approve && ./package.sh)` — does not run tests, writes `gemini-agent-auto-approve-1.2.0.zip` |
+| gemini | `(cd extensions/gemini-agent-auto-approve && node --test)` | `(cd extensions/gemini-agent-auto-approve && ./package.sh)` — does not run tests, writes `<repo>/dist/gemini-agent-auto-approve-1.2.0.zip` (or the `/tmp/gemini-agent-auto-approve-dist` fallback) |
 | muse | `(cd extensions/muse-auto-approve && node --test test/*.test.js)` | `(cd extensions/muse-auto-approve && ./package.sh)` — runs tests, writes `dist/muse-auto-approve-2.0.0.zip` |
 
 Headless-Chrome fixture tests are skipped when no Chrome/Chromium binary is found

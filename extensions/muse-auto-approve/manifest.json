@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Muse Auto-Approve",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Auto-clicks Always allow / Allow on Muse approval cards using Muse's own card markers, with 1.6.0-compatible settings (enabled, mode, includeActions, preferAlways, trust lists), purchase and destructive-action holds, click dedup, and a non-flashing badge.",
   "permissions": [
     "storage"
@@ -28,6 +28,7 @@
       ],
       "js": [
         "shared.js",
+        "nudge.js",
         "content.js"
       ],
       "run_at": "document_idle"

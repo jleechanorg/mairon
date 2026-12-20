@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Agent Auto-Approve",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Auto-clicks Allow on Gemini Agent 'Run Command' approval cards, with a denylist guard, a toolbar popup and an on/off badge.",
   "icons": {
     "16": "icons/icon16.png",
@@ -26,6 +26,7 @@
         "https://gemini.google.com/*"
       ],
       "js": [
+        "nudge.js",
         "content.js"
       ],
       "run_at": "document_idle"

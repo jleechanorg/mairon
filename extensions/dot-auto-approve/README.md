@@ -1,4 +1,4 @@
-# Dot Auto-Approve (MV3 Extension)
+# Dot Auto-Approve 1.1.0 (MV3 Extension)
 
 See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
 
@@ -52,6 +52,12 @@ A card is **held** (never clicked, marked `data-dot-auto-approve="held"` with th
 
 Settings (`enabled`, `mode`, `preferAlways`, `cooldownMs`) are stored in `chrome.storage.sync`.
 
+## Nudging mode (optional, off by default)
+
+The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Every N minutes** (default 20, range 1 to 1440) and **Review last N hours of asks** (default 4, range 1 to 24). When enabled, a dismissible toast appears at the top of the site once per interval with: "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop."
+
+The toast is UI only; the extension does not start workers or send messages. Settings live in `chrome.storage.sync` (`nudgeEnabled`, `nudgeEveryMin`, `nudgeWindowHours`); the last reminder time is in `chrome.storage.local` (`nudgeLastAt`). Enabling starts the timer fresh, so the first reminder appears one full interval later.
+
 ## Files
 
 - `manifest.json`: MV3 manifest.
@@ -59,6 +65,7 @@ Settings (`enabled`, `mode`, `preferAlways`, `cooldownMs`) are stored in `chrome
 - `shared.js`: **generated** by `node ../shared/sync.js` from `extensions/shared/semantic-approver.js` + `approver.config.js`; contains settings, label classification, denylist, decision rules, the content-script runtime and popup wiring. Do not edit by hand.
 - `content.js`: thin wiring that mounts the shared content-script runtime.
 - `popup.html`, `popup.js`: settings popup (thin wiring to the shared popup code).
+- `nudge.js`: generated copy of `extensions/shared/nudge-mode.js` (shared optional nudge mode).
 - `icons/`: `icon16.png`, `icon48.png`, `icon128.png`.
 - `package.sh`: builds a local zip.
 - `test/dot-auto-approve.test.mjs`: `node --test` unit and headless-Chrome fixture tests.
@@ -82,5 +89,5 @@ node --test test/*.test.mjs
 ## Package
 
 ```bash
-./package.sh          # runs the tests, then writes dist/dot-auto-approve-1.0.0.zip
+./package.sh          # runs the tests, then writes dist/dot-auto-approve-1.1.0.zip
 ```

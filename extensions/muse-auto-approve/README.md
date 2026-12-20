@@ -1,4 +1,4 @@
-# Muse Auto-Approve 2.0.0 (MV3 Extension)
+# Muse Auto-Approve 2.1.0 (MV3 Extension)
 
 See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
 
@@ -16,7 +16,7 @@ Runs on `https://muse.ai/*` and `https://*.muse.ai/*` (the same match patterns a
 - **Background approvals**: when approvals wait in other chats or scheduled tasks, it opens the review banner / Approvals tab / avatar so they can be handled (`openBackground`).
 - **Popup**: changes `enabled`, `mode`, `includeActions`, `preferAlways` and `openBackground`, and shows the `maaApprovals` count ("Approvals so far"). Trust lists, `allowOnce` and `maaDenyPatterns` have no popup controls and are edited via `chrome.storage`.
 
-## What 2.0.0 changes / hardens
+## What 2.1.0 changes / hardens
 
 - Fresh installs default to `mode: "all"` and `includeActions: true`, so website and connector approvals are approved without first building a trust list. Setting `mode: "trusted"` restores 1.6.0's trust-list behaviour.
 - Purchases, checkout, payments and billing are always held (a key listed in `chrome.storage.local.allowOnce` grants one approval for that card, as in 1.6.0's "just this once"; once used, the key is removed. The bundled popup has no control for `allowOnce`, and the same bypass applies to denylist holds for that key). `git checkout` is not mistaken for a checkout.
@@ -25,6 +25,12 @@ Runs on `https://muse.ai/*` and `https://*.muse.ai/*` (the same match patterns a
 - Reliability: MutationObserver (including open shadow roots) plus a 1.5 s interval fallback; cards inside open shadow roots are found; one click per combined card per round with a 1 s settle window; a clicked card/approval id is not clicked again for 5 s, including when Muse re-renders the card as a new node; the card is re-read right before clicking.
 - Status badge (`Muse auto-approve: ON · N`, with `· held M` appended while cards are held) writes to the DOM only when a value changes, so it does not flash. Click it to toggle `enabled` (stored in `chrome.storage.sync`).
 - If `sync.enabled` is unset, a legacy `maaEnabled` boolean in `chrome.storage.local` (from 1.0.0 of this folder) is used as the enabled value. It is not written back to sync automatically.
+
+## Nudging mode (optional, off by default)
+
+The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Every N minutes** (default 20, range 1 to 1440) and **Review last N hours of asks** (default 4, range 1 to 24). When enabled, a dismissible toast appears at the top of the site once per interval with: "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop."
+
+The toast is UI only; the extension does not start workers or send messages. Settings live in `chrome.storage.sync` (`nudgeEnabled`, `nudgeEveryMin`, `nudgeWindowHours`); the last reminder time is in `chrome.storage.local` (`nudgeLastAt`). Enabling starts the timer fresh, so the first reminder appears one full interval later.
 
 ## Install (Chrome / Chromium / Aside), unpacked
 
@@ -40,7 +46,7 @@ This is a personal, local unpacked extension; it is not published to the Chrome 
 ## Package
 
 ```bash
-./package.sh          # runs node --test, then writes dist/muse-auto-approve-2.0.0.zip
+./package.sh          # runs node --test, then writes dist/muse-auto-approve-2.1.0.zip
 ```
 
 The zip contains the runtime files at the archive root (`manifest.json`, `shared.js`, `content.js`, `bridge.js`, `popup.html`, `popup.js`, `icons/`, `README.md`). Unzip it into its own folder and load that folder with **Load unpacked**.

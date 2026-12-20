@@ -8,9 +8,10 @@
     // Allow hot-upgrade over v1 injected script
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  const VERSION = "1.4.0";
+  const VERSION = "1.5.0";
   window.__geminiAgentAutoApproveVersion = VERSION;
   const MARKER = "gemini-agent-auto-approve";
+  const nudge = (typeof NudgeMode !== "undefined" && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER }) : null;
   const SCAN_MS = 1500;
   const RETRY_MS = 4000;
   const MAX_ATTEMPTS = 3;
@@ -395,7 +396,9 @@
     const el = n.nodeType === 1 ? n : n.parentElement;
     if (!el) return false;
     const b = badge && badge.isConnected ? badge : document.getElementById(MARKER + "-badge");
-    return Boolean(b && (el === b || b.contains(el)));
+    if (b && (el === b || b.contains(el))) return true;
+    const t = document.getElementById(MARKER + "-nudge");
+    return Boolean(t && (el === t || t.contains(el)));
   }
 
   // Ignore mutations that only touch our own badge, so badge writes never re-trigger schedule().
@@ -419,6 +422,7 @@
 
   window.__geminiAgentAutoApproveCleanup = () => {
     removeUserActivityListeners();
+    if (nudge) { try { nudge.stop(); } catch (_) {} }
     try { observer.disconnect(); } catch (_) {}
     if (intervalId) clearInterval(intervalId);
     if (timer) clearTimeout(timer);

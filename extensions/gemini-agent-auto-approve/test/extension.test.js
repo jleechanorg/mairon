@@ -12,6 +12,7 @@ const { spawn, spawnSync } = require("node:child_process");
 const ROOT = path.resolve(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "manifest.json"), "utf8"));
 const contentSrc = fs.readFileSync(path.join(ROOT, "content.js"), "utf8");
+const nudgeSrc = fs.readFileSync(path.join(ROOT, "nudge.js"), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function pngSize(file) {
@@ -22,15 +23,15 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.4.0 with a toolbar popup and keeps the Gemini content script", () => {
+test("manifest is MV3 v1.5.0 with a toolbar popup and keeps the Gemini content script", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.4.0");
+  assert.equal(manifest.version, "1.5.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://gemini.google.com/*"]);
   assert.equal(manifest.action.default_popup, "popup.html");
-  assert.deepEqual(manifest.content_scripts[0].js, ["content.js"]);
-  for (const f of ["content.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  assert.deepEqual(manifest.content_scripts[0].js, ["nudge.js", "content.js"]);
+  for (const f of ["nudge.js", "content.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -42,10 +43,11 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
   }
 });
 
-test("content.js and popup.js parse cleanly and report version 1.4.0", () => {
+test("content.js, nudge.js and popup.js parse cleanly and report version 1.5.0", () => {
   assert.doesNotThrow(() => new vm.Script(contentSrc, { filename: "content.js" }));
   assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(ROOT, "popup.js"), "utf8"), { filename: "popup.js" }));
-  assert.match(contentSrc, /const VERSION = "1\.4\.0";/);
+  assert.doesNotThrow(() => new vm.Script(fs.readFileSync(path.join(ROOT, "nudge.js"), "utf8"), { filename: "nudge.js" }));
+  assert.match(contentSrc, /const VERSION = "1\.5\.0";/);
 });
 
 test("content.js keeps its denylist patterns and dangerous-rm guard", () => {
@@ -70,10 +72,10 @@ test("popup.js: Enabled checkbox binds gaaEnabled, counter and Reset bind gaaApp
       if (cb) cb();
     },
   };
-  const chrome = { runtime: { getManifest: () => ({ version: "1.4.0" }) }, storage: { local: localApi, onChanged: { addListener: (f) => listeners.push(f) } } };
+  const chrome = { runtime: { getManifest: () => ({ version: "1.5.0" }) }, storage: { local: localApi, onChanged: { addListener: (f) => listeners.push(f) } } };
   const document = { getElementById: el };
   vm.runInNewContext(popupSrc, { chrome, document });
-  assert.equal(els.ver.textContent, "v1.4.0");
+  assert.equal(els.ver.textContent, "v1.5.0");
   assert.equal(els.enabled.checked, true);
   assert.equal(els.status.textContent, "Approvals so far: 7");
   // unchecking Enabled writes gaaEnabled=false
@@ -167,7 +169,7 @@ function pageHtml(cards) {
   return '<!doctype html><html><head><meta charset="utf-8"><style>button{min-width:60px;min-height:24px}pre{white-space:pre-wrap}</style></head><body>' +
     cards.map(([id, cmd]) => card(id, cmd)).join("\n") +
     '<script>window.__clicks=[];document.addEventListener("click",(e)=>{const b=e.target.closest("button");if(b){window.__clicks.push(b.dataset.card);if(b.textContent.trim()==="Allow"){const c=b.closest(".card");setTimeout(()=>c.remove(),50);}}},true);</script>' +
-    "<script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "<script>" + nudgeSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
     "</body></html>";
 }
 
@@ -193,7 +195,7 @@ test("auto-approves safe commands, holds denylisted ones, badge counts approvals
     assert.match(s.cards.rmroot.reason, /rm -rf outside/);
     assert.ok(s.badge, "badge should exist");
     assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
-    assert.equal(s.badge.version, "1.4.0");
+    assert.equal(s.badge.version, "1.5.0");
   });
 });
 
@@ -307,7 +309,7 @@ test("opens Activity panel 'Needs approval' tasks and approves safe ones, skippi
     assert.deepEqual(s.clicks, ["good"]);
     assert.deepEqual(s.pills.sort(), ["bad", "empty"], "safe task approved and its pill cleared");
     assert.equal(s.badge.text, "Gemini auto-approve: ON · 1");
-    assert.equal(s.badge.version, "1.4.0");
+    assert.equal(s.badge.version, "1.5.0");
     assert.equal(s.badge.waiting, "2");
   });
 });

@@ -136,7 +136,7 @@ const SemanticApprover = (() => {
     }
 
     const api = {
-      VERSION, SETTINGS_DEFAULTS, LIMITS, DENY_RULES,
+      VERSION: opts.version || VERSION, SETTINGS_DEFAULTS, LIMITS, DENY_RULES,
       ALWAYS_RE, ONCE_RE, ALLOW_RE, WEAK_RE, DENY_RE, APPROVAL_CONTEXT_RE,
       cleanText, cleanLabel, classifyLabel, denylistReason, hasApprovalContext, chooseTarget, sanitizeSettings, cardKey,
       name: opts.name, marker: opts.marker, storageKey: opts.storageKey, badgeColor: opts.badgeColor, windowPrefix: opts.windowPrefix,
@@ -177,6 +177,7 @@ const SemanticApprover = (() => {
     let heldCount = 0;
     let lastAction = 'idle';
     let lastClickAt = 0;
+    const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER }) : null;
     const nodeState = new WeakMap();            // card element -> { key, clicks, at }
     const keyState = new Map();                 // card key -> { clicks, at } (survives re-render as a new node)
     const holds = new Map();                    // card key -> reason
@@ -384,14 +385,16 @@ const SemanticApprover = (() => {
       if (!n) return false;
       const el = n.nodeType === 1 ? n : n.parentElement;
       const b = badge && badge.isConnected ? badge : document.getElementById(MARKER + '-badge');
-      return Boolean(b && el && (el === b || b.contains(el)));
+      if (b && el && (el === b || b.contains(el))) return true;
+      const t = document.getElementById(MARKER + '-nudge');
+      return Boolean(t && el && (el === t || t.contains(el)));
     }
     function onMutations(records) {
       for (const rec of records) {
         if (isBadgeNode(rec.target)) continue;
         if (rec.type === 'childList') {
           const changed = [...rec.addedNodes, ...rec.removedNodes];
-          if (changed.length && changed.every(n => n.nodeType === 1 && n.id === MARKER + '-badge')) continue;
+          if (changed.length && changed.every(n => n.nodeType === 1 && (n.id === MARKER + '-badge' || n.id === MARKER + '-nudge'))) continue;
         }
         schedule();
         return;
@@ -404,6 +407,7 @@ const SemanticApprover = (() => {
       const b = document.getElementById(MARKER + '-badge');
       if (b) { try { b.removeEventListener('click', onBadgeClick); } catch (_) {} }
       clickBound = false;
+      if (nudge) { try { nudge.stop(); } catch (_) {} }
     }
     window[CLEANUP_KEY] = cleanup;
     window[VERSION_KEY] = VERSION;
@@ -459,6 +463,7 @@ const SemanticApprover = (() => {
       if (area === 'sync') load();
       if (area === 'local' && ch[D.storageKey]) $('status').textContent = 'Approvals so far: ' + (Number(ch[D.storageKey].newValue) || 0);
     });
+    if (typeof NudgeMode !== 'undefined' && NudgeMode) NudgeMode.attachPopup();
   }
 
   return { VERSION, SETTINGS_DEFAULTS, LIMITS, createSemanticApprover, mountContentScript, initPopup };

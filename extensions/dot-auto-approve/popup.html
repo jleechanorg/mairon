@@ -19,7 +19,14 @@
   <label><input type="checkbox" id="preferAlways"> Prefer "Always allow"</label>
   <label>Cooldown (ms) <input type="number" id="cooldownMs" min="250" max="60000" step="250"></label>
   <div class="muted">Never auto-approved: purchases, checkout, payments, billing and subscriptions; delete/remove/erase/reset; sign out; revoke/disconnect; sending, posting or publishing to others; destructive commands. Those cards are held for you.</div>
+  <fieldset><legend>Nudging mode (optional)</legend>
+    <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
+    <label>Every <input type="number" id="nudgeEveryMin" min="1" max="1440" step="1"> minutes</label>
+    <label>Review last <input type="number" id="nudgeWindowHours" min="1" max="24" step="1"> hours of asks</label>
+    <div class="muted">Shows a reminder: look at your last X hours of asks and keep working until goals are truly complete.</div>
+  </fieldset>
   <div id="status" class="muted"></div>
   <script src="shared.js"></script>
+  <script src="nudge.js"></script>
   <script src="popup.js"></script>
 </body></html>

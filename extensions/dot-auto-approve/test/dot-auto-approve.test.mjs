@@ -1,4 +1,4 @@
-// Tests for Dot Auto-Approve 1.0.0.
+// Tests for Dot Auto-Approve 1.1.0.
 // Run: node --test test/*.test.mjs
 "use strict";
 import test from "node:test";
@@ -24,15 +24,15 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.0.0 for chatgpt.com and chat.openai.com with storage + popup", () => {
+test("manifest is MV3 v1.1.0 for chatgpt.com and chat.openai.com with storage + popup", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.0.0");
+  assert.equal(manifest.version, "1.1.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://chatgpt.com/*", "https://chat.openai.com/*"]);
-  assert.deepEqual(manifest.content_scripts[0].js, ["shared.js", "content.js"]);
-  for (const f of ["shared.js", "content.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  assert.deepEqual(manifest.content_scripts[0].js, ["shared.js", "nudge.js", "content.js"]);
+  for (const f of ["shared.js", "nudge.js", "content.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -45,8 +45,8 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test("scripts parse and contain no personal emails or hostnames", () => {
-  for (const f of ["shared.js", "content.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
-  const all = ["manifest.json", "shared.js", "content.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
+  for (const f of ["shared.js", "nudge.js", "content.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
+  const all = ["manifest.json", "shared.js", "nudge.js", "content.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
   assert.ok(!/@gmail\.com|@worldarchitect|tail5eb762|jeffreys-macbook|jleechan/i.test(all), "must stay generic");
   assert.ok(!/"key"\s*:/.test(read("manifest.json")), "no copied extension key");
 });
@@ -54,8 +54,8 @@ test("scripts parse and contain no personal emails or hostnames", () => {
 test("popup.html loads shared.js and popup.js with valid closing script tags", () => {
   const html = read("popup.html");
   assert.ok(!html.includes("<\\/script>"), "popup.html must not contain escaped closing script tags");
-  for (const src of ["shared.js", "popup.js"]) assert.ok(html.includes('<script src="' + src + '"><\/script>'), "popup.html must load " + src);
-  for (const id of ["enabled", "preferAlways", "cooldownMs", "status"]) assert.ok(html.includes('id="' + id + '"'), id);
+  for (const src of ["shared.js", "nudge.js", "popup.js"]) assert.ok(html.includes('<script src="' + src + '"><\/script>'), "popup.html must load " + src);
+  for (const id of ["enabled", "preferAlways", "cooldownMs", "status", "nudgeEnabled", "nudgeEveryMin", "nudgeWindowHours"]) assert.ok(html.includes('id="' + id + '"'), id);
   assert.ok(/name="mode" value="all"/.test(html) && /name="mode" value="strict"/.test(html));
 });
 
@@ -70,7 +70,7 @@ const pick = (text, labels, o) => {
 
 test("defaults: enabled, mode all, preferAlways, cooldown 1500", () => {
   assert.deepEqual(D.SETTINGS_DEFAULTS, { enabled: true, mode: "all", preferAlways: true, cooldownMs: 1500 });
-  assert.equal(D.VERSION, "1.0.0");
+  assert.equal(D.VERSION, "1.1.0");
 });
 
 test("button labels: Always allow / Allow once / Allow / Approve / Confirm / deny variants", () => {
@@ -203,7 +203,7 @@ function card(id, text, buttons, attrs = 'role="dialog" aria-modal="false"') {
 }
 function pageHtml(cards, opts = {}) {
   const storage = JSON.stringify({ sync: opts.sync || {}, local: opts.local || {} });
-  const scripts = ["shared.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
+  const scripts = ["shared.js", "nudge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
   return '<!doctype html><html><head><meta charset="utf-8"><style>button{min-width:60px;min-height:24px}.card{border:1px solid #ccc;padding:8px;margin:8px}</style></head><body>' +
     '<main><div id="root">' + cards + "</div></main>" +
     "<script>" +

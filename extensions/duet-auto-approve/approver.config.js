@@ -4,6 +4,7 @@
 // and popup wiring live in extensions/shared/semantic-approver.js; run
 // `node extensions/shared/sync.js` after editing this file to regenerate shared.js.
 module.exports = {
+  version: '1.1.0',
   name: 'Duet',
   marker: 'duet-auto-approve',
   storageKey: 'duaApprovals',

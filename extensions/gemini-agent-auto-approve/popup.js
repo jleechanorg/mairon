@@ -26,4 +26,5 @@
     if (ch.gaaEnabled) renderEnabled(ch.gaaEnabled.newValue);
     if (ch.gaaApprovedCount) renderCount(ch.gaaApprovedCount.newValue);
   });
+  if (typeof NudgeMode !== 'undefined' && NudgeMode) NudgeMode.attachPopup();
 })();

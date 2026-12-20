@@ -31,7 +31,7 @@ const pick = (D, text, labels, o) => {
 
 test("factory shape: VERSION, SETTINGS_DEFAULTS, LIMITS stay identical for Dot and Duet", () => {
   for (const D of [Dot, Duet]) {
-    assert.equal(D.VERSION, '1.0.0');
+    assert.equal(D.VERSION, '1.1.0');
     assert.deepEqual(D.SETTINGS_DEFAULTS, { enabled: true, mode: 'all', preferAlways: true, cooldownMs: 1500 });
     assert.deepEqual(D.LIMITS, { cooldownMin: 250, cooldownMax: 60000 });
   }

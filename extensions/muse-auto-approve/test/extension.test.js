@@ -1,4 +1,4 @@
-// Tests for Muse Auto-Approve 2.0.0 (clone of the installed "Auto Approve for Muse" 1.6.0 behaviour + hardening).
+// Tests for Muse Auto-Approve 2.1.0 (clone of the installed "Auto Approve for Muse" 1.6.0 behaviour + hardening).
 // Run: node --test test/*.test.js
 "use strict";
 const test = require("node:test");
@@ -21,18 +21,18 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v2.0.0 and uses the real Muse URL patterns from 1.6.0", () => {
+test("manifest is MV3 v2.1.0 and uses the real Muse URL patterns from 1.6.0", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "2.0.0");
+  assert.equal(manifest.version, "2.1.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.action.default_popup, "popup.html");
   const iso = manifest.content_scripts.find((c) => !c.world);
   const main = manifest.content_scripts.find((c) => c.world === "MAIN");
   assert.deepEqual(iso.matches, ["https://muse.ai/*", "https://*.muse.ai/*"]);
-  assert.deepEqual(iso.js, ["shared.js", "content.js"]);
+  assert.deepEqual(iso.js, ["shared.js", "nudge.js", "content.js"]);
   assert.deepEqual(main.matches, ["https://muse.ai/*", "https://*.muse.ai/*"]);
   assert.deepEqual(main.js, ["bridge.js"]);
-  for (const f of ["shared.js", "content.js", "bridge.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  for (const f of ["shared.js", "nudge.js", "content.js", "bridge.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -45,8 +45,8 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test("scripts parse and contain no personal emails or hostnames", () => {
-  for (const f of ["shared.js", "content.js", "bridge.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
-  const all = ["manifest.json", "shared.js", "content.js", "bridge.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
+  for (const f of ["shared.js", "nudge.js", "content.js", "bridge.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
+  const all = ["manifest.json", "shared.js", "nudge.js", "content.js", "bridge.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
   assert.ok(!/@gmail\.com|@worldarchitect|tail5eb762|jeffreys-macbook|jleechan/i.test(all), "must stay generic");
   assert.ok(!/"key"\s*:/.test(read("manifest.json")), "no copied extension key");
 });
@@ -203,7 +203,7 @@ function card(id, text, buttons, extra = "") {
 
 function pageHtml(cards, opts = {}) {
   const storage = JSON.stringify({ sync: opts.sync || {}, local: opts.local || {} });
-  const scripts = ["shared.js", "bridge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
+  const scripts = ["shared.js", "nudge.js", "bridge.js", "content.js"].map((f) => "<script>" + read(f).replace(/<\/script/gi, "<\\/script") + "<\/script>").join("\n");
   return '<!doctype html><html><head><meta charset="utf-8"><style>button{min-width:60px;min-height:24px}</style></head><body>' +
     '<div id="root">' + cards + "</div>" +
     "<script>" +
@@ -228,7 +228,7 @@ test("browser: real Muse cards - prefers Always allow, approves Allow-only and c
     const s = await evaluate(STATE);
     assert.deepEqual([...s.clicks].sort(), ["send:Send", "site:Always allow", "web:Allow"]);
     assert.ok(s.badge, "badge exists");
-    assert.equal(s.badge.version, "2.0.0");
+    assert.equal(s.badge.version, "2.1.0");
     assert.match(s.badge.text, /^Muse auto-approve: ON · 3/);
   });
 });
@@ -339,7 +339,7 @@ test("browser: Always allow hidden in a more-options menu is opened and clicked 
 test("popup.html loads shared.js and popup.js with valid closing script tags", () => {
   const html = fs.readFileSync(path.join(ROOT, "popup.html"), "utf8");
   assert.ok(!html.includes("<\\/script>"), "popup.html must not contain escaped closing script tags");
-  for (const src of ["shared.js", "popup.js"]) {
+  for (const src of ["shared.js", "nudge.js", "popup.js"]) {
     assert.ok(html.includes('<script src="' + src + '"></script>'), "popup.html must load " + src);
   }
 });

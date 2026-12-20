@@ -9,14 +9,14 @@ OUT="$OUT_DIR/muse-auto-approve-${VERSION}.zip"
 rm -f "$OUT"
 node --test test/*.test.js
 if command -v zip >/dev/null 2>&1; then
-  zip -qr "$OUT" manifest.json shared.js content.js bridge.js popup.html popup.js icons README.md
+  zip -qr "$OUT" manifest.json shared.js nudge.js content.js bridge.js popup.html popup.js icons README.md
 else
   node -e '
     const fs = require("fs"), path = require("path"), zlib = require("zlib");
     // minimal store+deflate zip writer
     const files = [];
     const walk = (p) => { for (const e of fs.readdirSync(p, {withFileTypes:true})) { const f = path.join(p, e.name); e.isDirectory() ? walk(f) : files.push(f); } };
-    for (const f of ["manifest.json","shared.js","content.js","bridge.js","popup.html","popup.js","README.md"]) files.push(f);
+    for (const f of ["manifest.json","shared.js","nudge.js","content.js","bridge.js","popup.html","popup.js","README.md"]) files.push(f);
     walk("icons");
     const crcTable = [...Array(256)].map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
     const crc32 = (buf) => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };

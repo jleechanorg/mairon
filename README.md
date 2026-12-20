@@ -12,7 +12,7 @@ Run it in **"Only what I trust"** mode, where new sites, actions, and chats stil
 
 ## Auto-approver Chrome extensions
 
-All auto-approver browser extensions live under [`extensions/`](extensions/); see [`extensions/README.md`](extensions/README.md) for the canonical index (versions, match patterns, settings, install, packaging and per-extension tests). Four unpacked Manifest V3 extensions: `dot-auto-approve` 1.0.0 (ChatGPT: `chatgpt.com`, `chat.openai.com`), `duet-auto-approve` 1.0.0 (Claude: `claude.ai`), `gemini-agent-auto-approve` 1.4.0 (`gemini.google.com`) and `muse-auto-approve` 2.0.0 (`muse.ai/*`). None is published to the Chrome Web Store.
+All auto-approver browser extensions live under [`extensions/`](extensions/); see [`extensions/README.md`](extensions/README.md) for the canonical index (versions, match patterns, settings, install, packaging and per-extension tests). Four unpacked Manifest V3 extensions: `dot-auto-approve` 1.1.0 (ChatGPT: `chatgpt.com`, `chat.openai.com`), `duet-auto-approve` 1.1.0 (Claude: `claude.ai`), `gemini-agent-auto-approve` 1.5.0 (`gemini.google.com`) and `muse-auto-approve` 2.1.0 (`muse.ai/*`). None is published to the Chrome Web Store.
 
 ### Safety guardrails
 

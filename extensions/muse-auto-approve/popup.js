@@ -13,4 +13,5 @@
   for (const k of boxes) $(k).addEventListener('change', () => chrome.storage.sync.set({ [k]: $(k).checked }));
   for (const r of document.querySelectorAll('input[name="mode"]')) r.addEventListener('change', () => { if (r.checked) chrome.storage.sync.set({ mode: r.value }); });
   chrome.storage.onChanged.addListener((ch, area) => { if (area === 'sync') chrome.storage.sync.get(null, raw => render(MAA.sanitizeSettings({ ...D, ...raw }))); });
+  if (typeof NudgeMode !== 'undefined' && NudgeMode) NudgeMode.attachPopup();
 })();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Duet Auto-Approve",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Auto-clicks Always allow / Allow for this chat / Allow once / Allow / Approve / Confirm on Claude (claude.ai) and Claude Duet tool, connector, MCP and computer-use approval prompts, with a strict safety denylist, cooldown and per-card dedup, and a non-flashing on/off badge.",
   "permissions": [
     "storage"
@@ -27,6 +27,7 @@
       ],
       "js": [
         "shared.js",
+        "nudge.js",
         "content.js"
       ],
       "run_at": "document_idle",

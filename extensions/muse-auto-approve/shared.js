@@ -1,12 +1,12 @@
 'use strict';
 
-// Muse Auto-Approve 2.0.0 — shared settings shape and decision rules.
+// Muse Auto-Approve 2.1.0 — shared settings shape and decision rules.
 // Setting keys and defaults follow the installed "Auto Approve for Muse" 1.6.0 storage layout
 // (chrome.storage.sync: enabled, mode, preferAlways, openBackground, includeActions, sites, chats, actions;
 //  chrome.storage.local: allowOnce), so an exported 1.6.0 settings file can be imported as-is.
 // Difference: fresh installs default to mode "all" with includeActions true, so approvals just work.
 const MAA = (() => {
-  const VERSION = '2.0.0';
+  const VERSION = '2.1.0';
   const SETTINGS_DEFAULTS = {
     enabled: true, mode: 'all', preferAlways: true, openBackground: true, includeActions: true,
     sites: [], chats: [], actions: [],

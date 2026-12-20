@@ -9,6 +9,7 @@
   if (!M) return;
   const VERSION = M.VERSION;
   const MARKER = 'muse-auto-approve';
+  const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER }) : null;
 
   const MAX_DEPTH = 6;
   const MAX_CONTEXT_TEXT = 1500;
@@ -425,7 +426,9 @@
   }
   function isBadgeNode(n) {
     const el = n && (n.nodeType === 1 ? n : n.parentElement);
-    return !!(el && badge && (el === badge || badge.contains(el)));
+    if (el && badge && (el === badge || badge.contains(el))) return true;
+    const t = document.getElementById(MARKER + '-nudge');
+    return !!(el && t && (el === t || t.contains(el)));
   }
   function onMutations(records) {
     for (const rec of records) {
@@ -447,6 +450,7 @@
     if (intervalId) clearInterval(intervalId);
     if (pendingScan) clearTimeout(pendingScan);
     intervalId = null; pendingScan = null;
+    if (nudge) { try { nudge.stop(); } catch (_) {} }
   }
   window.__museAutoApproveCleanup = cleanup;
 

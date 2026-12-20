@@ -19,7 +19,14 @@
   <label><input type="checkbox" id="preferAlways"> Prefer "Always allow"</label>
   <label><input type="checkbox" id="openBackground"> Open approvals from other chats / scheduled tasks</label>
   <div class="muted">Purchases, checkout, payments and billing are never auto-approved. Destructive commands (rm -rf, git reset --hard, force-push, …) are held for you.</div>
+  <fieldset><legend>Nudging mode (optional)</legend>
+    <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
+    <label>Every <input type="number" id="nudgeEveryMin" min="1" max="1440" step="1"> minutes</label>
+    <label>Review last <input type="number" id="nudgeWindowHours" min="1" max="24" step="1"> hours of asks</label>
+    <div class="muted">Shows a reminder: look at your last X hours of asks and keep working until goals are truly complete.</div>
+  </fieldset>
   <div id="status" class="muted"></div>
   <script src="shared.js"></script>
+  <script src="nudge.js"></script>
   <script src="popup.js"></script>
 </body></html>

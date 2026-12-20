@@ -10,8 +10,11 @@ const path = require('node:path');
 const SHARED_DIR = __dirname;
 const EXTENSIONS_DIR = path.resolve(SHARED_DIR, '..');
 const CORE_PATH = path.join(SHARED_DIR, 'semantic-approver.js');
+const NUDGE_PATH = path.join(SHARED_DIR, 'nudge-mode.js');
 const CONFIG_NAME = 'approver.config.js';
 const OUTPUT_NAME = 'shared.js';
+const NUDGE_OUTPUT = 'nudge.js';
+const ALL_EXTENSIONS = ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve'];
 
 function serialize(value, indent = 0) {
   const pad = ' '.repeat(indent);
@@ -51,6 +54,19 @@ function buildSharedSource(coreSource, configRelativePath, config) {
   ].join('\n');
 }
 
+function syncNudge({ write = true } = {}) {
+  const source = fs.readFileSync(NUDGE_PATH, 'utf8');
+  const results = [];
+  for (const ext of ALL_EXTENSIONS) {
+    const outPath = path.join(EXTENSIONS_DIR, ext, NUDGE_OUTPUT);
+    results.push({ extension: ext, outPath, source });
+    if (write && (!fs.existsSync(outPath) || fs.readFileSync(outPath, 'utf8') !== source)) {
+      fs.writeFileSync(outPath, source);
+    }
+  }
+  return results;
+}
+
 function syncAll({ write = true } = {}) {
   const coreSource = fs.readFileSync(CORE_PATH, 'utf8');
   const results = [];
@@ -78,7 +94,7 @@ if (require.main === module) {
     console.error('Usage: node extensions/shared/sync.js [--check]');
     process.exitCode = 2;
   } else {
-    for (const result of syncAll({ write: !check })) {
+    for (const result of syncAll({ write: !check }).concat(syncNudge({ write: !check }))) {
       if (check) {
         const current = fs.existsSync(result.outPath) && fs.readFileSync(result.outPath, 'utf8') === result.source;
         if (!current) {
@@ -94,4 +110,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { syncAll, buildSharedSource, serialize };
+module.exports = { syncAll, syncNudge, buildSharedSource, serialize };

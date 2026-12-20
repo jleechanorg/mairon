@@ -356,9 +356,11 @@ test("approves the open chat's own card before opening sidebar tasks", { skip: n
   });
 });
 
-test("browser: nudge toast appears in Gemini when nudge is enabled and the interval elapsed", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+test("browser: nudge sends the message into the Gemini composer and shows the toast", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
   const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
-    '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + (Date.now() - 120000) + '}};window.__listeners=[];' +
+    '<div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
+    '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + (Date.now() - 120000) + '}};window.__listeners=[];window.__sent=[];' +
+    'document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});' +
     'const mk=(area)=>({get:(q,cb)=>{const d=window.__store[area];const out=typeof q==="object"&&q?{...q}:{};for(const k of Object.keys(d))out[k]=d[k];if(cb){cb(out);return;}return Promise.resolve(out);},set:(o)=>{Object.assign(window.__store[area],o);}});' +
     'window.chrome={runtime:{id:"test"},storage:{sync:mk("sync"),local:mk("local"),onChanged:{addListener:(f)=>window.__listeners.push(f)}}};</script>' +
     "<script>" + nudgeSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
@@ -368,5 +370,8 @@ test("browser: nudge toast appears in Gemini when nudge is enabled and the inter
     const text = await evaluate("(() => { const t = document.getElementById('gemini-agent-auto-approve-nudge'); return t ? t.textContent : null; })()");
     assert.ok(text, "nudge toast appears");
     assert.match(text, /last 4 hours of asks/);
+    const sent = await evaluate("window.__sent.slice()");
+    assert.equal(sent.length, 1, "message was sent into the chat");
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);
   });
 });

@@ -81,13 +81,14 @@ test('headless-style mock: content mount shows the toast only after the interval
   const syncStore = {};
   const localStore = {};
   const el = () => {
-    const node = { children: [], style: {}, attributes: {}, listeners: {}, textContent: '', id: '', setAttribute(k, v) { this.attributes[k] = v; }, appendChild(c) { this.children.push(c); }, addEventListener(t, f) { this.listeners[t] = f; }, remove() { const i = appended.indexOf(this); if (i >= 0) appended.splice(i, 1); } };
+    const node = { children: [], style: {}, attributes: {}, listeners: {}, textContent: '', id: '', querySelectorAll: () => [], setAttribute(k, v) { this.attributes[k] = v; }, appendChild(c) { this.children.push(c); }, addEventListener(t, f) { this.listeners[t] = f; }, remove() { const i = appended.indexOf(this); if (i >= 0) appended.splice(i, 1); } };
     return node;
   };
   const document = {
-    documentElement: { appendChild: (n) => appended.push(n) },
+    documentElement: { appendChild: (n) => appended.push(n), querySelectorAll: () => [] },
     getElementById: (id) => appended.find((n) => n.id === id) || null,
     createElement: () => el(),
+    querySelectorAll: () => [],
   };
   const chrome = {
     storage: {
@@ -123,6 +124,8 @@ test('headless-style mock: content mount shows the toast only after the interval
   assert.equal(appended.length, 1, 'toast shown once due');
   assert.equal(appended[0].id, 'test-approve-nudge');
   assert.match(appended[0].children[0].textContent, /last 4 hours of asks/);
+  // No composer in this mock: the toast records that nothing was sent.
+  assert.equal(appended[0].attributes['data-test-approve-nudge-sent'], 'no');
   // Dismiss removes it.
   appended[0].children[1].listeners.click();
   assert.equal(appended.length, 0);
@@ -157,4 +160,32 @@ test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync
   els.nudgeWindowHours.value = '0'; els.nudgeWindowHours.listeners.change();
   assert.equal(syncStore.nudgeWindowHours, 1);
   assert.equal(els.nudgeWindowHours.value, '1');
+});
+
+
+test('sendMessage: writes the composer, clicks the send button, and never overwrites a draft', () => {
+  const M = require(path.join(SHARED_DIR, 'nudge-mode.js'));
+  const mkDoc = (composerVal, hasButton) => {
+    const comp = { tagName: 'DIV', isConnected: true, textContent: composerVal || '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent(e) { (this.events = this.events || []).push(e.type); }, querySelectorAll: () => [] };
+    const btn = hasButton ? { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { btn.clicked = true; } } : null;
+    return {
+      documentElement: { querySelectorAll: () => [] },
+      querySelectorAll: (sel) => (sel.includes('contenteditable') ? [comp] : sel.includes('Send') ? (btn ? [btn] : []) : []),
+      _comp: comp, _btn: btn,
+    };
+  };
+  global.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  let d = mkDoc('', true); global.document = d;
+  let r = M.sendMessage({}, 'hello');
+  assert.equal(r.ok, true); assert.equal(r.method, 'button');
+  assert.equal(d._comp.textContent, 'hello'); assert.equal(d._btn.clicked, true);
+  d = mkDoc('draft in progress', true); global.document = d;
+  r = M.sendMessage({}, 'hello');
+  assert.equal(r.ok, false); assert.equal(r.reason, 'composer draft');
+  assert.equal(d._comp.textContent, 'draft in progress');
+  d = mkDoc('', false); global.document = d;
+  r = M.sendMessage({}, 'hello');
+  assert.equal(r.ok, true); assert.equal(r.method, 'enter');
+  assert.ok(d._comp.events.includes('keydown'));
+  delete global.document; delete global.getComputedStyle;
 });

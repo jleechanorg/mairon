@@ -308,15 +308,33 @@ test("browser: badge click toggles enabled off and on (stored in sync.enabled); 
   });
 });
 
-test("browser: nudge toast appears once the interval elapses when nudge is enabled", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  // lastAt far in the past + enabled + 1 minute interval: the next 5 s check fires the toast.
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } });
+test("browser: nudge sends the message into the chat composer and shows the toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  // lastAt far in the past + enabled + 1 minute interval: the next 5 s check fires the nudge.
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+    .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
+      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});</script>');
   await withPage(html, async ({ evaluate }) => {
     await sleep(2500);
     const text = await evaluate("(() => { const t = document.getElementById('dot-auto-approve-nudge'); return t ? t.textContent : null; })()");
     assert.ok(text, "nudge toast appears");
     assert.match(text, /last 4 hours of asks/);
     assert.match(text, /Use all internal workers; do not stop\./);
+    const sent = await evaluate("window.__sent.slice()");
+    assert.equal(sent.length, 1, "message was sent into the chat");
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);
+    assert.equal(await evaluate("document.getElementById('dot-auto-approve-nudge').getAttribute('data-dot-auto-approve-nudge-sent')"), "button");
+  });
+});
+
+test("browser: nudge does not overwrite an unsent composer draft", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+    .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px">my draft</div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
+      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{window.__sent.push(document.getElementById("composer").textContent);});</script>');
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2500);
+    assert.deepEqual(await evaluate("window.__sent.slice()"), [], "no send while a draft is present");
+    assert.equal(await evaluate("document.getElementById('composer').textContent"), "my draft");
+    assert.equal(await evaluate("document.getElementById('dot-auto-approve-nudge').getAttribute('data-dot-auto-approve-nudge-sent')"), "no");
   });
 });
 

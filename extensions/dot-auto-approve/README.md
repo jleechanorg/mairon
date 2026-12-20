@@ -54,9 +54,7 @@ Settings (`enabled`, `mode`, `preferAlways`, `cooldownMs`) are stored in `chrome
 
 ## Nudging mode (optional, off by default)
 
-The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Every N minutes** (default 20, range 1 to 1440) and **Review last N hours of asks** (default 4, range 1 to 24). When enabled, a dismissible toast appears at the top of the site once per interval with: "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop."
-
-The toast is UI only; the extension does not start workers or send messages. Settings live in `chrome.storage.sync` (`nudgeEnabled`, `nudgeEveryMin`, `nudgeWindowHours`); the last reminder time is in `chrome.storage.local` (`nudgeLastAt`). Enabling starts the timer fresh, so the first reminder appears one full interval later.
+The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Every N minutes** (default 20, range 1 to 1440) and **Review last N hours of asks** (default 4, range 1 to 24). When enabled, once per interval the extension types this message into the page's chat composer and sends it: "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop." It clicks the composer's Send button when one is present and falls back to an Enter keypress. If the composer already holds an unsent draft, the nudge is skipped and the draft is left untouched. A dismissible toast at the top of the page repeats the message and records whether the send succeeded (`data-<marker>-nudge-sent`: `button`, `enter` or `no`). Settings live in `chrome.storage.sync` (`nudgeEnabled`, `nudgeEveryMin`, `nudgeWindowHours`); the last reminder time is in `chrome.storage.local` (`nudgeLastAt`). Enabling starts the timer fresh, so the first reminder appears one full interval later.
 
 ## Files
 

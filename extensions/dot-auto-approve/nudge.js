@@ -57,7 +57,85 @@ const NudgeMode = (() => {
     return { [KEYS.enabled]: s.enabled, [KEYS.everyMin]: s.everyMin, [KEYS.windowHours]: s.windowHours };
   }
 
-  // Content-script mount. options: { marker }
+  const DEFAULT_COMPOSER_SELECTORS = ['div[contenteditable="true"]', 'textarea'];
+  const DEFAULT_SEND_SELECTORS = ['button[aria-label*="Send" i]', 'button[type="submit"]'];
+
+  function visible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false;
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
+  }
+  function allRoots(root) {
+    const roots = [root];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) roots.push(...allRoots(el.shadowRoot));
+    return roots;
+  }
+  function firstVisible(selectors) {
+    for (const sel of selectors || []) {
+      for (const r of allRoots(document)) {
+        for (const el of r.querySelectorAll(sel)) {
+          if (visible(el)) return el;
+        }
+      }
+    }
+    return null;
+  }
+  function setComposerText(el, text) {
+    el.focus();
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (desc && desc.set) desc.set.call(el, text); else el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
+    el.textContent = text;
+    try {
+      const evt = typeof InputEvent === 'function'
+        ? new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
+        : new Event('input', { bubbles: true });
+      el.dispatchEvent(evt);
+    } catch (_) {
+      el.dispatchEvent({ type: 'input', bubbles: true });
+    }
+  }
+  // Find the chat composer, type the nudge text into it, and send it.
+  // Returns { ok, method, reason }.
+  function composerText(el) {
+    return String(el && (el.tagName === 'TEXTAREA' ? el.value : (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
+  }
+  function sendMessage(options, text) {
+    const opts = options || {};
+    if (typeof document === 'undefined') return { ok: false, reason: 'no document' };
+    const composer = firstVisible(opts.composerSelectors || DEFAULT_COMPOSER_SELECTORS);
+    if (!composer) return { ok: false, reason: 'no composer' };
+    // Never overwrite an unsent draft the user is typing.
+    if (composerText(composer)) return { ok: false, reason: 'composer draft' };
+    try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
+    const button = firstVisible(opts.sendButtonSelectors || DEFAULT_SEND_SELECTORS);
+    if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
+      try { button.click(); return { ok: true, method: 'button' }; } catch (e) { /* fall through to Enter */ }
+    }
+    try {
+      for (const type of ['keydown', 'keypress', 'keyup']) {
+        const evt = {
+          type, key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+          preventDefault() {}, stopPropagation() {},
+        };
+        const dispatched = typeof KeyboardEvent === 'function' ? new KeyboardEvent(type, evt) : evt;
+        composer.dispatchEvent(dispatched);
+      }
+      return { ok: true, method: 'enter' };
+    } catch (e) {
+      return { ok: false, reason: 'send failed' };
+    }
+  }
+
+  // Content-script mount. options: { marker, composerSelectors, sendButtonSelectors }
   function attachContentScript(options) {
     const opts = options || {};
     const marker = opts.marker || 'auto-approve';
@@ -75,12 +153,13 @@ const NudgeMode = (() => {
       if (el) el.remove();
       toast = null;
     }
-    function showToast() {
+    function showToast(result) {
       if (!document.documentElement) return;
       removeToast();
       const el = document.createElement('div');
       el.id = toastId;
       el.setAttribute('data-' + marker + '-nudge', 'toast');
+      el.setAttribute('data-' + marker + '-nudge-sent', result && result.ok ? result.method : 'no');
       el.setAttribute('role', 'alert');
       el.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(640px,90vw);font:13px/1.45 -apple-system,system-ui,sans-serif;background:#1f1f1f;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35)';
       const text = document.createElement('span');
@@ -108,7 +187,8 @@ const NudgeMode = (() => {
       if (due(settings, lastAt, Date.now())) {
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
-        showToast();
+        const result = sendMessage(opts, message(settings));
+        showToast(result);
       }
     }
 
@@ -179,7 +259,7 @@ const NudgeMode = (() => {
     });
   }
 
-  return { DEFAULTS, LIMITS, KEYS, STORAGE_AREA, sanitize, message, due, fromStorage, toStorage, attachContentScript, attachPopup };
+  return { DEFAULTS, LIMITS, KEYS, STORAGE_AREA, DEFAULT_COMPOSER_SELECTORS, DEFAULT_SEND_SELECTORS, sanitize, message, due, fromStorage, toStorage, sendMessage, attachContentScript, attachPopup };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.NudgeMode = NudgeMode;

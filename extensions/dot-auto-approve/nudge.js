@@ -1,8 +1,9 @@
 'use strict';
 
 // Shared optional nudge mode for all auto-approve extensions.
-// When enabled, a page toast every N minutes (default 20) reminds the operator to review the
-// last H hours (default 4) of asks and keep working until the goals are complete.
+// When enabled, once every N minutes (default 20) it types and sends a message into the
+// page's chat composer: review the last H hours (default 4) of asks and keep working until
+// the goals are truly complete.
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
   const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4 };
@@ -161,41 +162,9 @@ const NudgeMode = (() => {
     const hasChrome = typeof chrome !== 'undefined' && chrome.storage;
     if (!hasChrome) return null;
     const store = chrome.storage;
-    const toastId = marker + '-nudge';
     let settings = { ...DEFAULTS };
     let lastAt = 0;
     let timer = null;
-    let toast = null;
-
-    function removeToast() {
-      const el = document.getElementById(toastId);
-      if (el) el.remove();
-      toast = null;
-    }
-    function showToast(result) {
-      if (!document.documentElement) return;
-      removeToast();
-      const el = document.createElement('div');
-      el.id = toastId;
-      el.setAttribute('data-' + marker + '-nudge', 'toast');
-      el.setAttribute('data-' + marker + '-nudge-sent', result && result.ok ? result.method : 'no');
-      el.setAttribute('role', 'alert');
-      el.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:2147483647;max-width:min(640px,90vw);font:13px/1.45 -apple-system,system-ui,sans-serif;background:#1f1f1f;color:#fff;padding:10px 14px;border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.35)';
-      const text = document.createElement('span');
-      text.textContent = message(settings);
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.textContent = 'Dismiss';
-      btn.style.cssText = 'margin-left:12px;padding:3px 10px;border-radius:6px;border:1px solid #666;background:#333;color:#fff;cursor:pointer';
-      btn.addEventListener('click', () => {
-        el.remove();
-        toast = null;
-      });
-      el.appendChild(text);
-      el.appendChild(btn);
-      document.documentElement.appendChild(el);
-      toast = el;
-    }
     function check() {
       if (!lastAt) {
         // First run: start the clock now instead of firing immediately when nudge is enabled.
@@ -206,7 +175,8 @@ const NudgeMode = (() => {
       if (due(settings, lastAt, Date.now())) {
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
-        Promise.resolve(sendMessage(opts, message(settings))).then(showToast).catch(() => showToast({ ok: false, reason: 'send failed' }));
+        // No visible toast: the sent message itself (in the chat) is the feedback.
+        Promise.resolve(sendMessage(opts, message(settings))).catch(() => {});
       }
     }
 
@@ -246,7 +216,6 @@ const NudgeMode = (() => {
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
         Promise.resolve(sendMessage(opts, message(settings))).then((result) => {
-          showToast(result);
           sendResponse({ ok: !!result.ok, method: result.method || null, reason: result.reason || null });
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;
@@ -256,7 +225,6 @@ const NudgeMode = (() => {
     const stop = () => {
       if (timer) { clearInterval(timer); timer = null; }
       if (onMessage) { try { chrome.runtime.onMessage.removeListener(onMessage); } catch (_) {} onMessage = null; }
-      removeToast();
     };
     return { stop, check };
   }

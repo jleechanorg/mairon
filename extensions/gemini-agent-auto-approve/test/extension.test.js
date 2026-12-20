@@ -356,7 +356,7 @@ test("approves the open chat's own card before opening sidebar tasks", { skip: n
   });
 });
 
-test("browser: nudge sends the message into the Gemini composer and shows the toast", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+test("browser: nudge sends the message into the Gemini composer with no toast", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
   const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
     '<div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
     '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + (Date.now() - 120000) + '}};window.__listeners=[];window.__sent=[];' +
@@ -367,9 +367,7 @@ test("browser: nudge sends the message into the Gemini composer and shows the to
     "</body></html>";
   await withPage(html, async ({ evaluate }) => {
     await sleep(2500);
-    const text = await evaluate("(() => { const t = document.getElementById('gemini-agent-auto-approve-nudge'); return t ? t.textContent : null; })()");
-    assert.ok(text, "nudge toast appears");
-    assert.match(text, /last 4 hours of asks/);
+    assert.equal(await evaluate("document.getElementById('gemini-agent-auto-approve-nudge') ? 'shown' : null"), null, "no toast element rendered");
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
     assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);

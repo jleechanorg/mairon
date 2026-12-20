@@ -74,7 +74,7 @@ test('all four extensions ship identical nudge.js in their content scripts and p
   }
 });
 
-test('headless-style mock: content mount shows the toast only after the interval and starts the clock on enable', async () => {
+test('headless-style mock: content mount sends only after the interval, never renders a toast, and starts the clock on enable', async () => {
   // Minimal DOM/chrome mock for attachContentScript.
   const appended = [];
   const listeners = [];
@@ -109,8 +109,9 @@ test('headless-style mock: content mount shows the toast only after the interval
   const handle = N2.attachContentScript({ marker: 'test-approve' });
   assert.ok(handle, 'returns handle when chrome storage exists');
   await new Promise((r) => setTimeout(r, 0));
-  // Clock starts on first run; no toast yet.
+  // Clock starts on first run; nothing sent or rendered yet.
   assert.equal(appended.length, 0);
+  assert.equal(sendBtn.clicked, undefined);
   assert.equal(typeof localStore.nudgeLastAt, 'number');
   const first = localStore.nudgeLastAt;
   // Advance time and enable -> toast appears once when due.
@@ -126,16 +127,10 @@ test('headless-style mock: content mount shows the toast only after the interval
   localStore.nudgeLastAt = first;
   tick();
   await new Promise((r) => setTimeout(r, 0));
-  assert.equal(appended.length, 1, 'toast shown once due');
-  assert.equal(appended[0].id, 'test-approve-nudge');
-  assert.match(appended[0].children[0].textContent, /last 4 hours of asks/);
-  // The mock has a composer and a send button, so the nudge was sent by clicking it.
-  assert.equal(appended[0].attributes['data-test-approve-nudge-sent'], 'button');
+  // No toast element is rendered at all; the sent message is the only feedback.
+  assert.equal(appended.length, 0, 'no toast element rendered');
   assert.equal(sendBtn.clicked, true, 'send button clicked');
   assert.match(composerEl.textContent, /last 4 hours of asks/);
-  // Dismiss removes it.
-  appended[0].children[1].listeners.click();
-  assert.equal(appended.length, 0);
   handle.stop();
 });
 

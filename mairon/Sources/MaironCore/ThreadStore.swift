@@ -285,6 +285,56 @@ public enum ThreadApplyResult: Sendable, Equatable {
     case restarted
 }
 
+/// Incoming receipt identity for one verified transcript visit. Historical or
+/// replacement snapshots seed the ledger without announcing them as deliveries.
+public struct ThreadIncomingNoticeLedger: Sendable {
+    private static let limit = 32_768
+    private var visit: String?
+    private var epoch: String?
+    private var observed: Set<String> = []
+    private var saturated = false
+
+    public init() {}
+
+    public mutating func recordApplied(_ page: ThreadPage, kind: ThreadPageKind, visit: String,
+                                      prior: ThreadStore, applied: ThreadStore) -> Bool {
+        guard applied.epoch == page.epoch, !page.stale else { return false }
+        if self.visit != visit || epoch != page.epoch {
+            self.visit = visit
+            epoch = page.epoch
+            observed.removeAll()
+            saturated = false
+            if prior.epoch == epoch {
+                for row in prior.items where !row.fromMe && !row.isPlaceholder { record(row.guid) }
+            }
+        }
+        guard !saturated else { return false }
+        // A clean newest after cursor loss is hydration, not a verified forward
+        // delivery. Ordinary reconnect resumes from the saved after cursor.
+        let isForward = kind == .after && !page.reset && prior.epoch == page.epoch
+        var delivered = false
+        for row in page.items where !row.fromMe && !row.isPlaceholder && applied.contains(guid: row.guid) {
+            guard !observed.contains(row.guid) else { continue }
+            if isForward && !row.retracted && !applied.isRetracted(guid: row.guid) && !prior.contains(guid: row.guid) {
+                delivered = true
+            }
+            record(row.guid)
+            if saturated { return false }
+        }
+        return delivered
+    }
+
+    private mutating func record(_ guid: String) {
+        guard !saturated else { return }
+        observed.insert(guid)
+        if observed.count >= Self.limit {
+            // Never evict and then reannounce a previously seen ID.
+            observed.removeAll()
+            saturated = true
+        }
+    }
+}
+
 /// The cached conversation. Items are keyed by message GUID, so a page delivered twice, a page that
 /// overlaps another, or a re-emitted edit never produces a second bubble.
 public struct ThreadStore: Codable, Sendable, Equatable {
@@ -369,16 +419,6 @@ public struct ThreadStore: Codable, Sendable, Equatable {
 
     /// True when the store holds a message, without sorting the whole conversation.
     public func contains(guid: String) -> Bool { byGUID[guid] != nil }
-
-    /// A newly applied live delivery, not a row exposed by older history, reset or replay.
-    public func includesNewIncomingDelivery(_ page: ThreadPage, kind: ThreadPageKind) -> Bool {
-        guard kind == .after, !page.stale, !page.reset, epoch == page.epoch else { return false }
-        let retractions = Set(page.items.lazy.filter(\.retracted).map(\.guid))
-        return page.items.contains { row in
-            !row.fromMe && !row.isPlaceholder && !row.retracted && !retractions.contains(row.guid)
-                && !contains(guid: row.guid) && !isRetracted(guid: row.guid)
-        }
-    }
 
     /// True when the Messages row for a handed-off draft is in the store: an outgoing message that
     /// was not sent by Mairon and whose first line is that draft's `MAIRON <id>` correlation header.

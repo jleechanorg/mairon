@@ -24,6 +24,7 @@ public struct ConversationViewportPolicy: Sendable {
     private var tail: Tail?
     private var lastIncomingSequence: UInt64 = 0
     private var pendingIncoming = false
+    private var latestBottomVisible = false
     private var placedInitial = false
     private var initialPending = false
     private var authoritativeReached = false
@@ -45,6 +46,7 @@ public struct ConversationViewportPolicy: Sendable {
             tail = nil
             lastIncomingSequence = incomingSequence
             pendingIncoming = false
+            latestBottomVisible = false
             placedInitial = false
             initialPending = false
             authoritativeReached = false
@@ -64,6 +66,7 @@ public struct ConversationViewportPolicy: Sendable {
         // Only a new incoming event from an applied forward page can advance this value.
         let advancedIncoming = incomingSequence != lastIncomingSequence
         lastIncomingSequence = incomingSequence
+        if advancedIncoming || old != next { latestBottomVisible = false }
         if !placedInitial {
             placedInitial = true
             initialPending = true
@@ -79,10 +82,9 @@ public struct ConversationViewportPolicy: Sendable {
             initialPending = false
         }
         if let bottom, bottom.incomingSequence == incomingSequence {
-            if bottom.visible { hasNewContent = false }
-            else if pendingIncoming { hasNewContent = true }
-            // Await geometry for the current tail, not the prior row's frame.
-            pendingIncoming = false
+            // Hide immediately, but a transient frame cannot consume an event.
+            latestBottomVisible = bottom.visible
+            hasNewContent = !bottom.visible && pendingIncoming
         }
         guard initialPending, !readerChoseHistory else { return nil }
         // Every new observation invalidates scheduled placement for an older
@@ -119,6 +121,13 @@ public struct ConversationViewportPolicy: Sendable {
     public mutating func confirmInitialPlacement(_ ticket: UInt64, visit: String, targetVisible: Bool) {
         guard targetVisible, permitsInitialPlacement(ticket, visit: visit) else { return }
         initialPending = false
+    }
+
+    /// The view revalidated a settled, visible bottom for this event.
+    public mutating func confirmVisibleBottom(_ sequence: UInt64, visit: String) {
+        guard self.visit == visit, lastIncomingSequence == sequence, latestBottomVisible else { return }
+        pendingIncoming = false
+        hasNewContent = false
     }
 
     public mutating func acknowledgeLatest() {

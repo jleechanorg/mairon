@@ -7,36 +7,32 @@ final class ThreadStoreTests: XCTestCase {
         let sent = ThreadItem(guid: "z-sent", ts: 10, fromMe: true, text: "sent")
         let old = ThreadItem(guid: "old-incoming", ts: 5, text: "older history")
         let smaller = ThreadItem(guid: "a-new", ts: 10, text: "live delivery with equal timestamp")
+        let later = ThreadItem(guid: "next-incoming", ts: 11, text: "first after reconnect")
         let epoch = "delivery-fixture"
+        var ledger = ThreadIncomingNoticeLedger()
         var store = ThreadStore()
-        store.apply(ThreadPage(items: [sent], epoch: epoch), kind: .newest)
-        let backfill = ThreadPage(items: [old], epoch: epoch)
-        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .before))
-        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .anchor))
-        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .newest))
-        store.apply(backfill, kind: .before)
-        XCTAssertFalse(store.includesNewIncomingDelivery(backfill, kind: .after), "an overlapping page is not a new delivery")
-        let live = ThreadPage(items: [smaller, sent], epoch: epoch)
-        XCTAssertTrue(store.includesNewIncomingDelivery(live, kind: .after))
-        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller], stale: true, epoch: epoch), kind: .after))
-        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller], reset: true, epoch: epoch), kind: .after))
-        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller], epoch: "different"), kind: .after))
-        XCTAssertFalse(store.includesNewIncomingDelivery(.init(items: [smaller, .init(guid: smaller.guid, ts: 10, retracted: true)], epoch: epoch), kind: .after))
-        store.apply(live, kind: .after)
-        XCTAssertEqual(store.items.last?.guid, sent.guid, "the new incoming event did not replace the visible tail")
-        XCTAssertFalse(store.includesNewIncomingDelivery(live, kind: .after))
-    }
-
-    private func item(_ guid: String, _ ts: Int, text: String? = nil, fromMe: Bool = false,
-                      origin: String = "external", turn: ThreadTurnRef? = nil) -> ThreadItem {
-        ThreadItem(guid: guid, ts: ts, fromMe: fromMe, text: text ?? guid, origin: origin, turn: turn)
-    }
-
-    private func page(_ items: [ThreadItem], after: String? = "v3:10:0000000000000000", before: String? = nil,
-                      earlier: Bool = false, more: Bool = false, epoch: String = "e1",
-                      stale: Bool = false, reset: Bool = false) -> ThreadPage {
-        ThreadPage(items: items, nextAfter: after, prevBefore: before, hasEarlier: earlier, hasMore: more,
-                   stale: stale, reset: reset, epoch: epoch)
+        func apply(_ rows: [ThreadItem], kind: ThreadPageKind, reset: Bool = false) -> Bool {
+            let page = ThreadPage(items: rows, reset: reset, epoch: epoch)
+            let prior = store
+            store.apply(page, kind: kind)
+            return ledger.recordApplied(page, kind: kind, visit: "one", prior: prior, applied: store)
+        }
+        XCTAssertFalse(apply([sent], kind: .newest))
+        XCTAssertFalse(apply([old], kind: .before))
+        XCTAssertFalse(apply([old], kind: .after), "overlapping history is not a new delivery")
+        XCTAssertTrue(apply([smaller, sent], kind: .after))
+        XCTAssertEqual(store.items.last?.guid, sent.guid, "the new event did not replace the visible tail")
+        XCTAssertFalse(apply([smaller, sent], kind: .after))
+        XCTAssertFalse(apply([sent], kind: .after, reset: true), "a replacement snapshot is not a new delivery")
+        XCTAssertFalse(store.contains(guid: smaller.guid), "test must actually evict the prior incoming row")
+        XCTAssertFalse(apply([smaller], kind: .after), "a replay cannot reannounce even after same-epoch eviction")
+        XCTAssertFalse(apply([later], kind: .newest), "cursor-loss replacement hydrates without announcing")
+        XCTAssertFalse(apply([later], kind: .after), "hydrated identity is already known")
+        let fresh = ThreadItem(guid: "later-delivery", ts: 12, text: "verified forward delivery")
+        XCTAssertTrue(apply([fresh], kind: .after), "normal forward sync can still announce after reconnect")
+        let removed = ThreadItem(guid: "tombstoned", ts: 13, text: "not displayed")
+        let tombstone = ThreadItem(guid: removed.guid, ts: 13, retracted: true)
+        XCTAssertFalse(apply([removed, tombstone], kind: .after))
     }
 
     func testTrackCaptionRequiresNonemptyIncomingAnswer() {

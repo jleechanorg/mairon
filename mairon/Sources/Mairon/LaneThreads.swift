@@ -275,6 +275,8 @@ struct LaneThreads: View {
     #if os(iOS)
     @State private var transcriptViewport = ConversationViewportPolicy()
     @State private var viewportIncomingSequence: UInt64 = 0
+    @State private var viewportNoticeLedger = ThreadIncomingNoticeLedger()
+    @State private var viewportScrollIdle = true
     @State private var initialThreadAuthorityVisit: String?
     @State private var transcriptBottom: ViewportBottom?
     @State private var transcriptHeight: CGFloat = 0
@@ -978,7 +980,8 @@ struct LaneThreads: View {
         }
         let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
         let authoritative = !showsThread || initialThreadAuthorityVisit == viewportVisit
-        return .init(visit: viewportVisit, tail: latest, incomingSequence: viewportIncomingSequence, authoritative: authoritative,
+        return .init(visit: viewportVisit, tail: latest, incomingSequence: showsThread ? viewportIncomingSequence : 0,
+                     authoritative: authoritative,
                      canPlace: scenePhase == .active && !composerFocused)
     }
     #endif
@@ -1283,9 +1286,19 @@ struct LaneThreads: View {
         threadLastSync = Date()
         guard next != threadStore else { return }
         #if os(iOS)
-        if threadStore.includesNewIncomingDelivery(page, kind: kind) { viewportIncomingSequence &+= 1 }
-        #endif
+        let announced = showsThread && viewportNoticeLedger.recordApplied(
+            page, kind: kind, visit: viewportVisit, prior: threadStore, applied: next
+        )
+        // Incoming history must not animate an intermediate bottom position.
+        var delivery = Transaction(animation: nil)
+        delivery.disablesAnimations = true
+        withTransaction(delivery) {
+            if announced { viewportIncomingSequence &+= 1 }
+            threadStore = next
+        }
+        #else
         threadStore = next
+        #endif
         persistThread(next)
         if let original = messagesByLane["instinct"] {
             var changed = false
@@ -1534,6 +1547,14 @@ struct LaneThreads: View {
     #endif
 
     #if os(iOS)
+    @ViewBuilder private func observeViewportScroll<Content: View>(_ content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in viewportScrollIdle = phase == .idle }
+        } else {
+            content
+        }
+    }
+
     @ViewBuilder private var transcriptBottomSentinel: some View {
         #if MAIRON_UI_TEST_FIXTURES
         if Self.editorFixture {
@@ -1554,7 +1575,7 @@ struct LaneThreads: View {
         ScrollViewReader { proxy in
             Group {
                 #if os(iOS)
-                initialTranscriptAnchor(ScrollView {
+                initialTranscriptAnchor(observeViewportScroll(ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         LazyVStack(alignment: .leading, spacing: 18) { transcriptRows(proxy) }
                             .padding(.horizontal, 16).padding(.vertical, 18)
@@ -1566,17 +1587,12 @@ struct LaneThreads: View {
                                 .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
                                       incomingSequence: snapshot.incomingSequence, frame: geometry.frame(in: .named("lane-transcript")))
                             } action: { measured in
-                                let previous = transcriptBottom
-                                let visibilityChanged = previous?.isVisible(in: transcriptHeight)
-                                    != measured.isVisible(in: transcriptHeight)
-                                guard previous != measured,
-                                      transcriptViewport.needsPlacementGeometry(visit: measured.visit)
-                                      || previous?.visit != measured.visit || previous?.tailID != measured.tailID
-                                      || previous?.incomingSequence != measured.incomingSequence || visibilityChanged else { return }
-                                transcriptBottom = measured
+                                // Keep the actual frame fresh even while visibility is
+                                // unchanged; rotation or keyboard resize can follow.
+                                if transcriptBottom != measured { transcriptBottom = measured }
                             }
                     }
-                })
+                }))
                 .coordinateSpace(name: "lane-transcript")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { transcriptHeight = $0 }
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
@@ -1599,6 +1615,16 @@ struct LaneThreads: View {
                             // confirm placement or keep the ticket pending for new geometry.
                         }
                     }
+                }
+                .task(id: viewportScrollIdle && viewportPlacement.targetVisible ? viewportPlacement : nil) {
+                    let sample = viewportPlacement
+                    guard viewportScrollIdle, sample.targetVisible else { return }
+                    // Geometry can be tagged with the newest event before scroll
+                    // inertia and relayout have settled. Cancel on any changed frame,
+                    // size, scroll phase, lane or event before acknowledging it.
+                    do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+                    guard !Task.isCancelled, viewportScrollIdle, sample == viewportPlacement else { return }
+                    transcriptViewport.confirmVisibleBottom(sample.snapshot.incomingSequence, visit: sample.snapshot.visit)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                     // Focusing the composer can keep the tail in view only for a reader who has not moved away.

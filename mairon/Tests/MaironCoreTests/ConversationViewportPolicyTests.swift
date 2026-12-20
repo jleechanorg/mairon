@@ -115,9 +115,30 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertNil(policy.update(visit: "one", tail: third, incomingSequence: 2,
                                    bottom: .init(incomingSequence: 2, visible: true)))
         XCTAssertFalse(policy.hasNewContent, "a new row that is already visible needs no pill")
+        policy.confirmVisibleBottom(2, visit: "one")
         XCTAssertNil(policy.update(visit: "one", tail: third, incomingSequence: 2,
                                    bottom: .init(incomingSequence: 2, visible: false)))
         XCTAssertFalse(policy.hasNewContent, "scrolling away again does not resurrect a seen notice")
+    }
+
+    func testTransientVisibleBottomCannotConsumeAnIncomingEvent() throws {
+        var policy = ConversationViewportPolicy()
+        let outgoing = ConversationViewportPolicy.Tail(id: "outgoing-tail", time: 12)
+        let ticket = try XCTUnwrap(policy.update(visit: "one", tail: outgoing))
+        policy.confirmInitialPlacement(ticket, visit: "one", targetVisible: true)
+        XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: true)))
+        XCTAssertFalse(policy.hasNewContent, "the preliminary visible measurement hides the notice")
+        XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false)))
+        policy.confirmVisibleBottom(1, visit: "one")
+        XCTAssertTrue(policy.hasNewContent, "later offscreen geometry still announces; late confirmation is rejected")
+        XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: true)))
+        policy.confirmVisibleBottom(1, visit: "one")
+        XCTAssertNil(policy.update(visit: "one", tail: outgoing, incomingSequence: 1,
+                                   bottom: .init(incomingSequence: 1, visible: false)))
+        XCTAssertFalse(policy.hasNewContent, "only a settled acknowledgement consumes the event")
     }
 
     func testInitialPlacementWaitsForLayoutAndRetriesSameTailUntilVisible() throws {

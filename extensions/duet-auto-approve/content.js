@@ -262,8 +262,6 @@
   window.__duetAutoApproveCleanup = cleanup;
   window.__duetAutoApproveVersion = VERSION;
 
-  function applySync(raw) { settings = D.sanitizeSettings({ ...settings, ...raw }); }
-
   function start() {
     observer = new MutationObserver(onMutations);
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });

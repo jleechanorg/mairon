@@ -12,6 +12,8 @@ public struct ConversationViewportPolicy: Sendable {
 
     private var visit: String?
     private var tail: Tail?
+    private var latestIncoming: Tail?
+    private var pendingIncoming = false
     private var placedInitial = false
     private var initialPending = false
     private var authoritativeReached = false
@@ -25,11 +27,14 @@ public struct ConversationViewportPolicy: Sendable {
     /// authoritative catch-up may align once more before ordinary arrivals.
     /// A missed/inactive placement stays pending, not falsely completed.
     public mutating func update(
-        visit: String, tail next: Tail?, authoritative: Bool = true, active: Bool = true, layoutReady: Bool = true
+        visit: String, tail next: Tail?, incoming: Tail? = nil, bottomVisible: Bool? = nil,
+        authoritative: Bool = true, active: Bool = true, layoutReady: Bool = true
     ) -> UInt64? {
         if self.visit != visit {
             self.visit = visit
             tail = nil
+            latestIncoming = nil
+            pendingIncoming = false
             placedInitial = false
             initialPending = false
             authoritativeReached = false
@@ -39,21 +44,40 @@ public struct ConversationViewportPolicy: Sendable {
         }
         let reachedNow = authoritative && !authoritativeReached
         authoritativeReached = authoritativeReached || authoritative
-        guard let next else { return nil }
+        guard let next else {
+            hasNewContent = false
+            pendingIncoming = false
+            return nil
+        }
         let old = tail
         tail = next
+        // The rendered tail can be one of the user's messages. Track received rows
+        // separately, without moving backward when a row disappears or history loads.
+        let advancedIncoming = incoming.map { row in
+            latestIncoming.map { previous in
+                (row.time, row.id) > (previous.time, previous.id)
+            } ?? true
+        } ?? false
+        if advancedIncoming { latestIncoming = incoming }
         if !placedInitial {
             placedInitial = true
             initialPending = true
         } else if reachedNow && !readerChoseHistory {
             initialPending = true
             hasNewContent = false
+            pendingIncoming = false
         } else if (authoritativeReached || readerChoseHistory), let old,
-                  old.id != next.id, next.time >= old.time {
-            hasNewContent = true
+                  advancedIncoming || (old.id != next.id && next.time >= old.time) {
+            pendingIncoming = pendingIncoming || advancedIncoming
             // This is a later delivery, not part of the requested initial alignment.
             // A deferred scroll would take the reader to the new sentinel anyway.
             initialPending = false
+        }
+        if let bottomVisible {
+            if bottomVisible { hasNewContent = false }
+            else if pendingIncoming { hasNewContent = true }
+            // Await geometry for the current tail, not the prior row's frame.
+            pendingIncoming = false
         }
         guard initialPending, !readerChoseHistory else { return nil }
         // Every new observation invalidates scheduled placement for an older
@@ -94,6 +118,7 @@ public struct ConversationViewportPolicy: Sendable {
 
     public mutating func acknowledgeLatest() {
         hasNewContent = false
+        pendingIncoming = false
         readerDidNavigate()
         readerChoseHistory = false
     }

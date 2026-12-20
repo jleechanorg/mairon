@@ -919,6 +919,7 @@ struct LaneThreads: View {
     private struct ViewportSnapshot: Equatable {
         let visit: String
         let tail: ConversationViewportPolicy.Tail?
+        let incoming: ConversationViewportPolicy.Tail?
         let authoritative: Bool
         let canPlace: Bool
     }
@@ -932,6 +933,11 @@ struct LaneThreads: View {
         let visit: String
         let tailID: String?
         let frame: CGRect
+
+        func isVisible(in height: CGFloat) -> Bool {
+            height.isFinite && height > 0 && frame.height > 0
+                && frame.minY >= -1 && frame.maxY <= height + 1
+        }
     }
 
     private struct ViewportPlacement: Equatable {
@@ -946,7 +952,7 @@ struct LaneThreads: View {
 
         var targetVisible: Bool {
             guard hasLayout, let bottom else { return false }
-            return bottom.frame.minY >= -1 && bottom.frame.maxY <= height + 1
+            return bottom.isVisible(in: height)
         }
     }
 
@@ -963,12 +969,16 @@ struct LaneThreads: View {
             ConversationViewportPolicy.Tail(id: "local:" + $0.id.uuidString,
                                             time: $0.createdAt.timeIntervalSince1970 * 1_000)
         }
-        let relay = showsThread ? threadStore.items.last(where: { !$0.retracted }).map {
+        let relayRows = showsThread ? threadStore.items : []
+        let relay = relayRows.last(where: { !$0.retracted }).map {
             ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
-        } : nil
+        }
         let latest = relay.flatMap { row in row.time >= (fallback?.time ?? -.infinity) ? row : nil } ?? fallback
+        let incoming = relayRows.last(where: { !$0.fromMe && !$0.isPlaceholder && !$0.retracted }).map {
+            ConversationViewportPolicy.Tail(id: "relay:" + $0.guid, time: Double($0.ts))
+        }
         let authoritative = !showsThread || initialThreadAuthorityVisit == viewportVisit
-        return .init(visit: viewportVisit, tail: latest, authoritative: authoritative,
+        return .init(visit: viewportVisit, tail: latest, incoming: incoming, authoritative: authoritative,
                      canPlace: scenePhase == .active && !composerFocused)
     }
     #endif
@@ -1536,8 +1546,13 @@ struct LaneThreads: View {
                                 .init(visit: snapshot.visit, tailID: snapshot.tail?.id,
                                       frame: geometry.frame(in: .named("lane-transcript")))
                             } action: { measured in
-                                guard transcriptViewport.needsPlacementGeometry(visit: measured.visit),
-                                      transcriptBottom != measured else { return }
+                                let previous = transcriptBottom
+                                let visibilityChanged = previous?.isVisible(in: transcriptHeight)
+                                    != measured.isVisible(in: transcriptHeight)
+                                guard previous != measured,
+                                      transcriptViewport.needsPlacementGeometry(visit: measured.visit)
+                                      || previous?.visit != measured.visit || previous?.tailID != measured.tailID
+                                      || visibilityChanged else { return }
                                 transcriptBottom = measured
                             }
                     }
@@ -1547,6 +1562,7 @@ struct LaneThreads: View {
                 .onChange(of: viewportPlacement, initial: true) { _, placement in
                     let snapshot = placement.snapshot
                     guard let ticket = transcriptViewport.update(visit: snapshot.visit, tail: snapshot.tail,
+                        incoming: snapshot.incoming, bottomVisible: placement.hasLayout ? placement.targetVisible : nil,
                         authoritative: snapshot.authoritative, active: snapshot.canPlace,
                         layoutReady: placement.hasLayout) else { return }
                     if placement.targetVisible {
@@ -1566,7 +1582,7 @@ struct LaneThreads: View {
                     guard composerFocused, scenePhase == .active, transcriptViewport.canRealignForKeyboard else { return }
                     proxy.scrollTo("lane-bottom", anchor: .bottom)
                 }
-                .overlay(alignment: .bottomTrailing) {
+                .overlay(alignment: .bottom) {
                     if transcriptViewport.hasNewContent {
                         Button {
                             transcriptViewport.acknowledgeLatest()

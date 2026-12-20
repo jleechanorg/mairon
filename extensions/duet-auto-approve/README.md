@@ -58,9 +58,10 @@ Settings (`enabled`, `mode`, `preferAlways`, `cooldownMs`) are stored in `chrome
 ## Files
 
 - `manifest.json`: MV3 manifest (`https://claude.ai/*`, `storage`, popup, icons).
-- `shared.js`: settings, label classification, denylist and decision rules.
-- `content.js`: card detection, clicking, dedup and badge.
-- `popup.html`, `popup.js`: settings popup.
+- `approver.config.js`: this extension's config for the shared module (name, marker, storage key, badge color, window prefix, and Duet's extra `chat`/MCP rules).
+- `shared.js`: **generated** by `node ../shared/sync.js` from `extensions/shared/semantic-approver.js` + `approver.config.js`; contains settings, label classification, denylist, decision rules, the content-script runtime and popup wiring. Do not edit by hand.
+- `content.js`: thin wiring that mounts the shared content-script runtime.
+- `popup.html`, `popup.js`: settings popup (thin wiring to the shared popup code).
 - `icons/`: `icon16.png`, `icon48.png`, `icon128.png`.
 - `package.sh`: builds a local zip.
 - `test/duet-auto-approve.test.mjs`: `node --test` unit and headless-Chrome fixture tests.

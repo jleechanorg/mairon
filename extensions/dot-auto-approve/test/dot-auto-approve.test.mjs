@@ -1,5 +1,5 @@
 // Tests for Dot Auto-Approve 1.0.0.
-// Run: node --test test/*.test.js
+// Run: node --test test/*.test.mjs
 "use strict";
 import test from "node:test";
 import assert from "node:assert/strict";

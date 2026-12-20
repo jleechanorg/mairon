@@ -22,7 +22,7 @@ Commands matching any denylist pattern are left unclicked for human review (mark
 
 ## Settings and storage
 
-v1.2.0 has no toolbar popup (`action.default_popup` is absent); the extension is toggled only by clicking the floating badge. State is stored in `chrome.storage.local`: `gaaEnabled` (default `true`) and `gaaApprovedCount` (badge counter).
+There is no toolbar popup (`action.default_popup` is absent); the extension is toggled only by clicking the floating badge. State is stored in `chrome.storage.local`: `gaaEnabled` (default `true`) and `gaaApprovedCount` (badge counter).
 
 ## Files
 

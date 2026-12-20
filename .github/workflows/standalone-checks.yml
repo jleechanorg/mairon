@@ -22,6 +22,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22'
+      - name: Test approval extensions
+        run: |
+          node extensions/shared/sync.js --check
+          node --test extensions/shared/test/*.test.js \
+            extensions/dot-auto-approve/test/*.test.mjs \
+            extensions/duet-auto-approve/test/*.test.mjs \
+            extensions/gemini-agent-auto-approve/test/*.test.js \
+            extensions/muse-auto-approve/test/*.test.js
       - name: Build and test desktop UI
         working-directory: mairon/desktop
         run: |

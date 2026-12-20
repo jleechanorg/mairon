@@ -160,7 +160,7 @@ const CHROME = findChrome();
 const noBrowser = !CHROME || typeof WebSocket !== "function";
 
 async function withPage(html, fn) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "daa-chrome-"));
+  const profile = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "daa-chrome-"));
   const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
   try {

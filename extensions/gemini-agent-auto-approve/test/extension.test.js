@@ -117,7 +117,7 @@ function card(id, command) {
 // Clicking Allow removes its card after 50ms, like the real Gemini UI dismissing an approved card.
 // Minimal Chrome DevTools Protocol client (no npm dependencies).
 async function withPage(html, fn) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "gaa-chrome-"));
+  const profile = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "gaa-chrome-"));
   const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
   try {

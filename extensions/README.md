@@ -14,7 +14,7 @@ Four unpacked Manifest V3 extensions that click approval buttons on AI-agent app
 ## The extensions
 
 - Dot Auto-Approve ([README](dot-auto-approve/README.md)) matches ChatGPT approval prompts semantically: an allow-type button (`Always allow`, `Allow once`, `Allow`, `Approve`, `Confirm`, …) paired with a deny/cancel button or explicit approval wording inside a dialog or compact card. With `preferAlways` on it clicks `Always allow`, then `Allow` / `Approve` / `Confirm`, then `Allow once`. With it off it clicks `Allow once`, then `Allow` / `Approve` / `Confirm`, and never a persistent grant. Held cards (denylisted, strict-mode, disabled or no safe button) get `data-dot-auto-approve="held"` and `data-dot-auto-approve-reason`.
-- Duet Auto-Approve ([README](duet-auto-approve/README.md)) uses the same architecture on `claude.ai` and adds Claude's session grant **Allow for this chat** between `Always allow` and `Allow once`. With `preferAlways` off it clicks `Allow once`, then `Allow` / `Approve` / `Confirm`, and never a persistent grant. Held cards carry `data-duet-auto-approve="held"` and `data-duet-auto-approve-reason`.
+- Duet Auto-Approve ([README](duet-auto-approve/README.md)) uses the same architecture on `claude.ai`. With `preferAlways` on, it tries **Always allow**, then **Allow for this chat**, then **Allow** / **Approve** / **Confirm**, and finally **Allow once**. With `preferAlways` off it clicks `Allow once`, then `Allow` / `Approve` / `Confirm`, and never a persistent grant. Held cards carry `data-duet-auto-approve="held"` and `data-duet-auto-approve-reason`.
 - Gemini Agent Auto-Approve ([README](gemini-agent-auto-approve/README.md)) finds Gemini Agent `Run Command` cards by their text (`flagged as potentially unsafe` + `Run Command`) and clicks **Allow** after checking the command against its denylist. Since 1.3.0 it also opens Activity panel **Needs approval** tasks when the open chat has no safe card left and the user is idle: 8 s idle window, 60 s per-task cooldown, 5 min after 3 failed opens. 1.4.0 adds a toolbar popup with an Enabled checkbox, the approvals-so-far counter and a Reset button. Popup and badge share `gaaEnabled` and `gaaApprovedCount` in `chrome.storage.local`. Held cards carry `data-gemini-agent-auto-approve="held"` and `data-gemini-agent-auto-approve-reason`.
 - Muse Auto-Approve ([README](muse-auto-approve/README.md)) is a behavioral clone of the installed *Auto Approve for Muse 1.6.0* extension. It reuses Muse's card markers and the 1.6.0 storage layout (`chrome.storage.sync` settings; `allowOnce`, `maaDenyPatterns` and `maaApprovals` in `local`), and adds a MAIN-world bridge, purchase holds and fresh-install defaults `mode: "all"` and `includeActions: true`. Disable the 1.6.0 store extension in the same profile. Purchase- and denylist-held cards carry `data-muse-auto-approve="held"` and `data-muse-auto-approve-reason`.
 
@@ -37,7 +37,16 @@ See the [root README](../README.md#auto-approver-chrome-extensions) for update s
 
 ## Package and test
 
-Each `package.sh` writes a zip under the extension's `dist/` (git-ignored), except Gemini, which writes to `<repo>/dist` by default and falls back to `/tmp/gemini-agent-auto-approve-dist` if `dist/` is not writable. All four accept an optional output directory as the first argument. Dot and Duet `package.sh` run `node ../shared/sync.js` first, when `extensions/shared/` is present, so `shared.js` is regenerated from `extensions/shared/` + `approver.config.js` before the tests and zip. Shared-module tests: `node --test extensions/shared/test/*.test.js`. Run from the repository root:
+Each `package.sh` writes a zip under the extension's `dist/` (git-ignored), except Gemini, which writes to `<repo>/dist` by default and falls back to `/tmp/gemini-agent-auto-approve-dist` if `dist/` is not writable. All four accept an optional output directory as the first argument. Dot and Duet `package.sh` run `node ../shared/sync.js` first, when `extensions/shared/` is present, so `shared.js` is regenerated from `extensions/shared/` + `approver.config.js` before the tests and zip.
+
+CI checks the generated files without rewriting them and runs all five test suites. To reproduce those checks from the repository root, run
+
+```sh
+node extensions/shared/sync.js --check
+node --test extensions/shared/test/*.test.js extensions/*-auto-approve/test/*.test.js extensions/*-auto-approve/test/*.test.mjs
+```
+
+The individual package commands are listed below.
 
 | Extension | Test | Package |
 |---|---|---|

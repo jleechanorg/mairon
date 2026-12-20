@@ -72,7 +72,26 @@ function syncAll({ write = true } = {}) {
 }
 
 if (require.main === module) {
-  for (const result of syncAll()) console.log('Synced ' + path.relative(process.cwd(), result.outPath));
+  const args = process.argv.slice(2);
+  const check = args.length === 1 && args[0] === '--check';
+  if (args.length > 0 && !check) {
+    console.error('Usage: node extensions/shared/sync.js [--check]');
+    process.exitCode = 2;
+  } else {
+    for (const result of syncAll({ write: !check })) {
+      if (check) {
+        const current = fs.existsSync(result.outPath) && fs.readFileSync(result.outPath, 'utf8') === result.source;
+        if (!current) {
+          console.error('Stale ' + path.relative(process.cwd(), result.outPath));
+          process.exitCode = 1;
+        } else {
+          console.log('Verified ' + path.relative(process.cwd(), result.outPath));
+        }
+      } else {
+        console.log('Synced ' + path.relative(process.cwd(), result.outPath));
+      }
+    }
+  }
 }
 
 module.exports = { syncAll, buildSharedSource, serialize };

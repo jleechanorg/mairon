@@ -50,6 +50,19 @@ test('per-extension config files declare the expected wiring and leave the share
   assert.deepEqual(duetCfg.rules.approvalContextExtra, ['\\bmcp\\b', 'computer use', 'use (this |the )?(tool|connector|integration)', 'permission to']);
 });
 
+test('generated Duet keeps its documented approval preference order', () => {
+  const Duet = require(path.join(EXTENSIONS_DIR, 'duet-auto-approve', 'shared.js'));
+  const choose = (labels, settings = {}) => {
+    const buttons = labels.map((label) => ({ label }));
+    const result = Duet.chooseTarget('Claude requests approval to use a tool', buttons, settings);
+    return result && result.target !== undefined ? labels[result.target] : result;
+  };
+  assert.equal(choose(['Deny', 'Allow once', 'Allow', 'Allow for this chat', 'Always allow']), 'Always allow');
+  assert.equal(choose(['Deny', 'Allow once', 'Allow', 'Allow for this chat']), 'Allow for this chat');
+  assert.equal(choose(['Deny', 'Allow once', 'Allow']), 'Allow');
+  assert.equal(choose(['Deny', 'Allow once', 'Allow', 'Allow for this chat', 'Always allow'], { preferAlways: false }), 'Allow once');
+});
+
 test('dot and duet content.js and popup.js are thin wiring that gate on SemanticApprover and DAA', () => {
   for (const ext of ['dot-auto-approve', 'duet-auto-approve']) {
     const content = fs.readFileSync(path.join(EXTENSIONS_DIR, ext, 'content.js'), 'utf8');

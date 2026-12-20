@@ -186,6 +186,29 @@ final class ConversationViewportPolicyTests: XCTestCase {
         XCTAssertFalse(policy.hasNewContent)
     }
 
+    func testOutgoingEchoDoesNotStrandConfirmedIncomingNotice() throws {
+        var policy = ConversationViewportPolicy()
+        let tail = ConversationViewportPolicy.Tail(id: "incoming-tail", time: 2)
+        let echo = ConversationViewportPolicy.Tail(id: "outgoing-echo", time: 3)
+        let first = try XCTUnwrap(policy.update(visit: "one", tail: tail, foregroundGeneration: 1))
+        policy.confirmInitialPlacement(first, visit: "one", targetVisible: true)
+        let away = ConversationViewportPolicy.BottomSample(incomingSequence: 1, visible: false)
+        XCTAssertNil(policy.update(visit: "one", tail: tail, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, foregroundGeneration: 1))
+        XCTAssertTrue(policy.hasNewContent)
+        // No current-tail geometry yet: the old observer is no longer eligible.
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 1, incomingVisit: "one",
+                                   foregroundGeneration: 1, motion: .reading, layoutReady: false))
+        XCTAssertTrue(policy.hasNewContent, "an outgoing echo cannot discard the unread notice")
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: .init(incomingSequence: 1, visible: true),
+                                   foregroundGeneration: 1, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent)
+        XCTAssertNil(policy.update(visit: "one", tail: echo, incomingSequence: 1, incomingVisit: "one",
+                                   bottom: away, foregroundGeneration: 1, motion: .reading))
+        XCTAssertFalse(policy.hasNewContent, "immediate reversal after the measured manual visit must not resurrect it")
+    }
+
     func testUnknownLayoutWithCrossingCannotEstablishAway() throws {
         var policy = ConversationViewportPolicy()
         let tail = ConversationViewportPolicy.Tail(id: "tail", time: 2)

@@ -2,6 +2,12 @@
 
 Auto-clicks **Allow** on Gemini Agent `Run Command` approval cards on `https://gemini.google.com/*`, with a safety denylist and a clickable on/off status badge (`Gemini auto-approve: ON · N`).
 
+## Activity panel "Needs approval" tasks (v1.3.0)
+
+Background tasks in the Gemini Agent **Activity** panel (right side of `https://gemini.google.com/agent`) can show a **Needs approval** pill while a different chat is open. When the open chat has no safe approval card left to click, auto-approve is ON, the user has not typed, clicked, or scrolled in the last 8 seconds, and the composer has no unsent draft, the extension opens one such task by clicking its pill (never its reply/cancel controls). The normal in-chat scan then approves the safe **Allow** button there, and later scans move on to the next **Needs approval** task.
+
+A task whose card is held by the denylist, whose approval does not clear, or that shows no approvable card within 12 seconds gets a 60-second per-task cooldown (5 minutes after 3 failed opens), so the extension moves on instead of thrashing. The badge exposes `data-sidebar-waiting` (count of **Needs approval** pills) and `data-last` (last action, e.g. `sidebar: opened ...`).
+
 ## Safety denylist
 
 Commands matching any denylist pattern are left unclicked (`held: <reason>`) for human review:

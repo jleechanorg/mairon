@@ -330,3 +330,11 @@ test("browser: Always allow hidden in a more-options menu is opened and clicked 
     assert.deepEqual((await evaluate(STATE)).clicks, ["menu:Always allow"]);
   });
 });
+
+test("popup.html loads shared.js and popup.js with valid closing script tags", () => {
+  const html = fs.readFileSync(path.join(ROOT, "popup.html"), "utf8");
+  assert.ok(!html.includes("<\\/script>"), "popup.html must not contain escaped closing script tags");
+  for (const src of ["shared.js", "popup.js"]) {
+    assert.ok(html.includes('<script src="' + src + '"></script>'), "popup.html must load " + src);
+  }
+});

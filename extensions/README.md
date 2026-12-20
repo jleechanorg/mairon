@@ -76,10 +76,15 @@ install, update and safety notes also live in the
   are held, while Gemini's badge has no held suffix.
 - **Shadow DOM.** Dot, Duet and Muse traverse open shadow roots. Gemini does not
   (no shadow-root traversal in its `content.js`).
-- **Independence.** Each folder is standalone; there is no shared module across folders.
-  `dot-auto-approve/shared.js`, `duet-auto-approve/shared.js` and
-  `muse-auto-approve/shared.js` are separate per-extension files, not symlinks; Gemini
-  has no `shared.js`.
+- **Independence and shared source.** Each folder is standalone and loads unpacked on its
+  own. `dot-auto-approve` and `duet-auto-approve` share one source of truth in
+  [`shared/semantic-approver.js`](shared/semantic-approver.js): each keeps a small
+  `approver.config.js` (name, marker, storage key, badge color, window prefix, Duet's
+  extra rules) and `node extensions/shared/sync.js` compiles it with the shared module
+  into that folder's `shared.js` (committed, so no build step is needed to load unpacked).
+  Their `content.js` and `popup.js` are thin wiring, and their `package.sh` runs the
+  sync step before tests and zip. `muse-auto-approve/shared.js` is its own copy and
+  Gemini has no `shared.js`; neither uses `extensions/shared/`.
 
 ## Install (unpacked)
 
@@ -96,7 +101,10 @@ See the [root README](../README.md#auto-approver-chrome-extensions) for update s
 Each `package.sh` builds a zip under the extension's `dist/` (git-ignored), except
 Gemini, which writes to `<repo>/dist` by default (falling back to
 `/tmp/gemini-agent-auto-approve-dist` if `dist/` is not writable). All four accept an
-optional output directory as the first argument. Run from the repository root:
+optional output directory as the first argument. Dot and Duet `package.sh` run
+`node ../shared/sync.js` first so `shared.js` is regenerated from
+`extensions/shared/` + `approver.config.js` before the tests and zip. Shared-module
+tests: `node --test extensions/shared/test/*.test.js`. Run from the repository root:
 
 | Extension | Test | Package |
 |---|---|---|

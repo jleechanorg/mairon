@@ -34,7 +34,7 @@ The toolbar popup has a **Nudging mode** fieldset: an **Enabled** checkbox, **Ev
 - `content.js`: auto-approve logic, denylist, and status badge.
 - `nudge.js`: generated copy of `extensions/shared/nudge-mode.js` (shared optional nudge mode).
 - `popup.html`, `popup.js`: toolbar popup (Enabled checkbox, approval count, reset counter).
-- `icons/`: `icon16.png`, `icon48.png`, `icon128.png`.
+- `icons/`: `icon16.png`, `icon48.png`, `icon128.png` — the Gemini sparkle brand mark, so the extension is recognizable in the toolbar.
 - `package.sh`: builds a clean, deterministic zip (does not run tests).
 - `test/extension.test.js`: `node --test` checks for the manifest, icons, and behavior.
 

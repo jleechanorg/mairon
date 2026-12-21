@@ -252,7 +252,7 @@ test("browser: approves connector/tool cards and prefers Always allow", { skip: 
     await sleep(7000);
     const s = await evaluate(STATE);
     assert.deepEqual(s.clicks.slice().sort(), ["a:Allow", "b:Always allow", "c:Confirm"]);
-    assert.match(s.badge.text, /^Duet auto-approve: ON · 3$/);
+    assert.match(s.badge.text, /^Duet auto-approve: ON · 3 · nudges: 0$/);
     assert.equal(s.approvals, 3);
   });
 });

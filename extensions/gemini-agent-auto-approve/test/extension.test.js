@@ -187,7 +187,7 @@ test("auto-approves command cards (no command denylist), holds payment cards, ba
     const s = await evaluate(STATE_JS);
     assert.deepEqual([...s.clicks].sort(), ["force", "pipe", "rmroot", "rmtmp", "safe", "sudo"]);
     assert.ok(s.badge, "badge should exist");
-    assert.equal(s.badge.text, "Gemini auto-approve: ON · 6");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 6 · nudges: 0");
     assert.equal(s.badge.version, "1.5.0");
   });
 });
@@ -197,12 +197,12 @@ test("badge click toggles auto-approve off, holds new cards, and back on approve
     await sleep(1500);
     let s = await evaluate(STATE_JS);
     assert.deepEqual(s.clicks, ["first"]);
-    assert.equal(s.badge.text, "Gemini auto-approve: ON · 1");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 1 · nudges: 0");
 
     await evaluate('document.getElementById("gemini-agent-auto-approve-badge").click()');
     await sleep(500);
     s = await evaluate(STATE_JS);
-    assert.equal(s.badge.text, "Gemini auto-approve: OFF · 1");
+    assert.equal(s.badge.text, "Gemini auto-approve: OFF · 1 · nudges: 0");
 
     await evaluate("document.body.insertAdjacentHTML('beforeend', " + JSON.stringify(card("whileoff", "echo second")) + ")");
     await sleep(2200);
@@ -213,7 +213,7 @@ test("badge click toggles auto-approve off, holds new cards, and back on approve
     await evaluate('document.getElementById("gemini-agent-auto-approve-badge").click()');
     await sleep(2200);
     s = await evaluate(STATE_JS);
-    assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 2 · nudges: 0");
     assert.deepEqual(s.clicks, ["first", "whileoff"]);
     assert.equal(s.cards.whileoff, undefined, "card approved after re-enable should be dismissed");
   });
@@ -267,6 +267,7 @@ function sidebarHtml(tasks, opts = {}) {
     '<div data-testid="vega-activity-panel">' + taskCards +
     '<div data-testid="vega-activity-section-earlier"><ul><li><button data-testid="vega-activity-row-button"><span>check</span><span>Old task</span></button></li></ul></div></div></div>' +
     "<script>" + script + "<\/script>" +
+    "<script>" + rtSrc.replace(/<\/script/gi, "<\\/script") + "<\/script>" +
     "<script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "<\/script></body></html>";
 }
 
@@ -300,7 +301,7 @@ test("opens Activity panel 'Needs approval' tasks and approves them, skipping on
     assert.equal(s.opened.filter((x) => x === "empty").length, 1, "does not thrash the unapprovable task");
     assert.deepEqual(s.clicks.slice().sort(), ["bad", "good"]);
     assert.deepEqual(s.pills.sort(), ["empty"], "approved tasks pills cleared");
-    assert.equal(s.badge.text, "Gemini auto-approve: ON · 2");
+    assert.equal(s.badge.text, "Gemini auto-approve: ON · 2 · nudges: 0");
     assert.equal(s.badge.version, "1.5.0");
     assert.equal(s.badge.waiting, "1");
   });

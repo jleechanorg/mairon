@@ -21,6 +21,7 @@
   <div class="muted">Purchases, checkout, payments and billing are never auto-approved. Destructive commands (rm -rf, git reset --hard, force-push, …) are held for you.</div>
   <fieldset><legend>Nudging mode (optional)</legend>
     <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
+    <div id="nudgeSentCount" style="font-weight:600;margin:4px 0">Nudges sent: 0</div>
     <label>Every <input type="number" id="nudgeEveryMin" min="1" max="1440" step="1"> minutes</label>
     <label>Review last <input type="number" id="nudgeWindowHours" min="1" max="24" step="1"> hours of asks</label>
     <label for="nudgeCustomMessage">Default custom message (optional)</label>
@@ -38,7 +39,6 @@
     <div class="muted">When blank, sends "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop." into the chat once per interval.</div>
     <button id="nudgeSendNow" type="button">Send now</button>
     <div id="nudgeSendStatus" class="muted"></div>
-    <div id="nudgeSentCount" class="muted">Nudges sent: 0</div>
   </fieldset>
   <div id="status" class="muted"></div>
   <script src="payment-hold.js"></script>

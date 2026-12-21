@@ -46,12 +46,55 @@ const ApprovalRuntime = (() => {
   }
 
   // Badge controller. Only touches the DOM when a value actually changes (no flashing).
+  // Reads and watches chrome.storage.local.nudgeSentCount so every badge shows nudges sent beside count.
   // options: { id, title, prefix, version, color, onToggle, onRender }
   function createBadge(options) {
     const opts = options || {};
     const id = opts.id;
+    const NUDGE_SENT_KEY = 'nudgeSentCount';
     let badge = null;
     let clickBound = false;
+    let storageBound = false;
+    let nudgeCount = 0;
+    let lastState = null;
+    function sanitizeCount(v) {
+      const n = Number(v);
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+    }
+    function onStorageChange(ch, area) {
+      if (area !== 'local' || !ch || !ch[NUDGE_SENT_KEY]) return;
+      const next = sanitizeCount(ch[NUDGE_SENT_KEY].newValue);
+      if (next !== nudgeCount) {
+        nudgeCount = next;
+        if (lastState) render(lastState);
+      }
+    }
+    function bindNudgeStorage() {
+      if (storageBound) return;
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return;
+      storageBound = true;
+      let syncDone = false;
+      let applied = false;
+      const apply = (raw) => {
+        if (applied) return;
+        applied = true;
+        const next = sanitizeCount(raw && raw[NUDGE_SENT_KEY]);
+        if (next !== nudgeCount) {
+          nudgeCount = next;
+          if (syncDone && lastState) render(lastState);
+        }
+      };
+      try {
+        const res = chrome.storage.local.get({ [NUDGE_SENT_KEY]: 0 }, apply);
+        if (res && typeof res.then === 'function') res.then(apply).catch(() => {});
+      } catch (_) {}
+      syncDone = true;
+      try {
+        if (chrome.storage.onChanged && chrome.storage.onChanged.addListener) {
+          chrome.storage.onChanged.addListener(onStorageChange);
+        }
+      } catch (_) {}
+    }
     function onBadgeClick(e) {
       if (e && e.preventDefault) e.preventDefault();
       if (e && e.stopPropagation) e.stopPropagation();
@@ -75,16 +118,20 @@ const ApprovalRuntime = (() => {
       if (!clickBound) { badge.addEventListener('click', onBadgeClick); clickBound = true; }
       return badge;
     }
-    // state: { enabled, count, held, pending, lastAction, mode, extra }
+    // state: { enabled, count, nudges, held, pending, lastAction, mode, extra }
     function render(state) {
       const b = ensure();
       if (!b) return;
       const s = state || {};
-      const text = opts.prefix + (s.enabled ? 'ON' : 'OFF') + ' · ' + (s.count || 0) + (s.held ? ' · held ' + s.held : '');
+      lastState = s;
+      if (!storageBound) bindNudgeStorage();
+      const nudgeVal = s.nudges !== undefined ? sanitizeCount(s.nudges) : nudgeCount;
+      const text = opts.prefix + (s.enabled ? 'ON' : 'OFF') + ' · ' + (s.count || 0) + ' · nudges: ' + nudgeVal + (s.held ? ' · held ' + s.held : '');
       if (b.textContent !== text) b.textContent = text;
       const bg = s.enabled ? opts.color : 'rgb(95, 99, 104)';
       if (b.style.backgroundColor !== bg) b.style.backgroundColor = bg;
       if (b.style.color !== 'rgb(255, 255, 255)') b.style.color = 'rgb(255, 255, 255)';
+      if (b.dataset.nudges !== String(nudgeVal)) b.dataset.nudges = String(nudgeVal);
       if (s.pending !== undefined && b.dataset.pending !== String(s.pending)) b.dataset.pending = String(s.pending);
       if (s.lastAction !== undefined && b.dataset.last !== s.lastAction) b.dataset.last = s.lastAction;
       if (s.version !== undefined && b.dataset.version !== s.version) b.dataset.version = s.version;
@@ -96,6 +143,11 @@ const ApprovalRuntime = (() => {
     function destroy() {
       if (badge) { try { badge.removeEventListener('click', onBadgeClick); } catch (_) {} }
       clickBound = false;
+      if (storageBound && typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged && chrome.storage.onChanged.removeListener) {
+        try { chrome.storage.onChanged.removeListener(onStorageChange); } catch (_) {}
+      }
+      storageBound = false;
+      lastState = null;
     }
     function element() { return badge && badge.isConnected ? badge : document.getElementById(id); }
     return { render, destroy, element, getId: () => id };

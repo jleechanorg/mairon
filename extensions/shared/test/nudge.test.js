@@ -143,9 +143,9 @@ test('keys used by content and popup are shared constants', () => {
   assert.equal(N.STORAGE_AREA, 'sync');
 });
 
-test('all five extensions ship identical nudge.js in their content scripts and popup loaders', () => {
+test('all six extensions ship identical nudge.js in their content scripts and popup loaders', () => {
   const extDir = path.resolve(SHARED_DIR, '..');
-  for (const ext of ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger']) {
+  for (const ext of ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger', 'telegram-nudger']) {
     const nudge = fs.readFileSync(path.join(extDir, ext, 'nudge.js'), 'utf8');
     assert.equal(nudge, SRC, ext + '/nudge.js matches shared source');
     const manifest = JSON.parse(fs.readFileSync(path.join(extDir, ext, 'manifest.json'), 'utf8'));
@@ -153,6 +153,10 @@ test('all five extensions ship identical nudge.js in their content scripts and p
     assert.ok(scripts.includes('nudge.js'), ext + ' content script loads nudge.js');
     const popup = fs.readFileSync(path.join(extDir, ext, 'popup.html'), 'utf8');
     assert.ok(popup.includes('<script src="nudge.js"></script>'), ext + ' popup loads nudge.js');
+    const enabledIdx = popup.indexOf('id="nudgeEnabled"');
+    const sentCountIdx = popup.indexOf('id="nudgeSentCount"');
+    const everyIdx = popup.indexOf('id="nudgeEveryMin"');
+    assert.ok(enabledIdx > 0 && sentCountIdx > enabledIdx && sentCountIdx < everyIdx, ext + ' popup places #nudgeSentCount right under #nudgeEnabled');
     for (const id of [
       'nudgeEnabled',
       'nudgeEveryMin',

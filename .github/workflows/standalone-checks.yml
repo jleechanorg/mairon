@@ -30,7 +30,8 @@ jobs:
             extensions/duet-auto-approve/test/*.test.mjs \
             extensions/gemini-agent-auto-approve/test/*.test.js \
             extensions/muse-auto-approve/test/*.test.js \
-            extensions/whatsapp-nudger/test/*.test.js
+            extensions/whatsapp-nudger/test/*.test.js \
+            extensions/telegram-nudger/test/*.test.js
       - name: Build and test desktop UI
         working-directory: mairon/desktop
         run: |

@@ -84,20 +84,20 @@ test('sync.js is idempotent (second run produces identical bytes)', () => {
   for (let i = 0; i < first.length; i++) assert.equal(second[i].source, first[i].source);
 });
 
-test('syncNudge copies nudge-mode.js to all five extensions byte-identically', () => {
+test('syncNudge copies nudge-mode.js to all six extensions byte-identically', () => {
   const core = fs.readFileSync(path.join(__dirname, '..', 'nudge-mode.js'), 'utf8');
   const results = syncNudge({ write: false });
-  assert.deepEqual(results.map((r) => r.extension), ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger']);
+  assert.deepEqual(results.map((r) => r.extension), ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger', 'telegram-nudger']);
   for (const { extension, outPath, source } of results) {
     assert.equal(source, core, extension + ' source is the shared nudge module');
     assert.equal(fs.readFileSync(outPath, 'utf8'), source, extension + '/nudge.js is stale; run node extensions/shared/sync.js');
   }
 });
 
-test('syncApprovalRuntime copies approval-runtime.js to all five extensions byte-identically', () => {
+test('syncApprovalRuntime copies approval-runtime.js to all six extensions byte-identically', () => {
   const core = fs.readFileSync(path.join(__dirname, '..', 'approval-runtime.js'), 'utf8');
   const results = syncApprovalRuntime({ write: false });
-  assert.deepEqual(results.map((r) => r.extension), ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger']);
+  assert.deepEqual(results.map((r) => r.extension), ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger', 'telegram-nudger']);
   for (const { extension, outPath, source } of results) {
     assert.equal(source, core, extension + ' source is the shared approval runtime');
     assert.equal(fs.readFileSync(outPath, 'utf8'), source, extension + '/approval-runtime.js is stale; run node extensions/shared/sync.js');

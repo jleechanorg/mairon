@@ -179,3 +179,67 @@ test('ApprovalRuntime exposes DOM helpers, generation guard, badge controller an
   assert.equal(typeof RT.allRoots, 'function');
   assert.equal(typeof RT.qsa, 'function');
 });
+
+test('ApprovalRuntime.createBadge shows nudges sent count beside approved count and updates live from storage.local', async () => {
+  const vm = require('node:vm');
+  const src = fs.readFileSync(path.join(SHARED_DIR, 'approval-runtime.js'), 'utf8');
+  const nodes = [];
+  const listeners = [];
+  const localStore = { nudgeSentCount: 4 };
+  const makeEl = () => ({
+    id: '', isConnected: true, textContent: '', title: '', style: {}, dataset: {},
+    setAttribute() {}, addEventListener() {}, removeEventListener() {},
+  });
+  const doc = {
+    documentElement: { appendChild: (n) => nodes.push(n) },
+    getElementById: (id) => nodes.find((n) => n.id === id) || null,
+    createElement: makeEl,
+  };
+  const win = {};
+  win.top = win;
+  const chrome = {
+    storage: {
+      local: {
+        get: (defaults, cb) => {
+          const val = { ...defaults, ...localStore };
+          if (typeof cb === 'function') { setTimeout(() => cb(val), 5); return; }
+          return Promise.resolve(val);
+        },
+      },
+      onChanged: {
+        addListener: (fn) => listeners.push(fn),
+        removeListener: (fn) => {
+          const idx = listeners.indexOf(fn);
+          if (idx >= 0) listeners.splice(idx, 1);
+        },
+      },
+    },
+  };
+  const sandbox = { document: doc, window: win, chrome, Number, String, Object, Math, setTimeout };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(src, sandbox);
+  const badge = sandbox.ApprovalRuntime.createBadge({
+    id: 'test-badge', marker: 'test', title: 'Test', prefix: 'Gemini auto-approve: ',
+    version: '1.5.0', color: 'rgb(26, 115, 232)',
+  });
+  badge.render({ enabled: true, count: 165 });
+  assert.equal(nodes[0].textContent, 'Gemini auto-approve: ON · 165 · nudges: 0');
+  assert.equal(nodes[0].dataset.nudges, '0');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(nodes[0].textContent, 'Gemini auto-approve: ON · 165 · nudges: 4');
+  assert.equal(nodes[0].dataset.nudges, '4');
+  assert.equal(listeners.length, 1);
+  // Live update via chrome.storage.onChanged.
+  listeners[0]({ nudgeSentCount: { oldValue: 4, newValue: 5 } }, 'local');
+  assert.equal(nodes[0].textContent, 'Gemini auto-approve: ON · 165 · nudges: 5');
+  assert.equal(nodes[0].dataset.nudges, '5');
+  // Unrelated sync changes do not alter nudge count.
+  listeners[0]({ nudgeSentCount: { oldValue: 5, newValue: 99 } }, 'sync');
+  assert.equal(nodes[0].textContent, 'Gemini auto-approve: ON · 165 · nudges: 5');
+  // Held suffix renders cleanly alongside nudges count.
+  badge.render({ enabled: true, count: 165, held: 2 });
+  assert.equal(nodes[0].textContent, 'Gemini auto-approve: ON · 165 · nudges: 5 · held 2');
+  // Destroy removes storage listener.
+  badge.destroy();
+  assert.equal(listeners.length, 0);
+});

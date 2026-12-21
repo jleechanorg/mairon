@@ -19,7 +19,7 @@ const RUNTIME_PATH = path.join(SHARED_DIR, 'approval-runtime.js');
 const PAYMENT_OUTPUT = 'payment-hold.js';
 const RUNTIME_OUTPUT = 'approval-runtime.js';
 const ALL_EXTENSIONS = ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve'];
-const NUDGE_EXTENSIONS = [...ALL_EXTENSIONS, 'whatsapp-nudger'];
+const NUDGE_EXTENSIONS = [...ALL_EXTENSIONS, 'whatsapp-nudger', 'telegram-nudger'];
 
 function serialize(value, indent = 0) {
   const pad = ' '.repeat(indent);

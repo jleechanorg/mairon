@@ -43,6 +43,7 @@ Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens pri
 - **Preflight before full-stack asks:** Verify required CLI/auth parity (`gh`, `gcloud`, `bq`, `firestore`, `cloud run`, doors) via read-only preflight before assigning work that depends on those tools; label sandbox/offline-only results honestly.
 - **Routine auth vs. physical gates:** Coordinators may advance already-signed-in OAuth/device-code prompts in authorized background browser sessions, but must stop immediately at password, passkey, SMS, or sudo/2FA prompts and report the smallest human step.
 - **Reproduce before tuning:** Reproduce production alerts and trace root causes before writing fixes; distinguish real code defects from alert-threshold noise (single-event vs. burst paging).
+- **Ranked bead queue (continuous refill):** Keep a ranked backlog of 10–12 distinct `br` beads (long-running coding/PR-driving beads ahead of fast read-only reviews). When any item finishes, immediately claim and start the next unblocked item — never stop at `0/6`.
 
 ## Closing Receipt (End Every Turn)
 - Mode (`MUTATION` / `PROBE` / `BLOCKED`) · Target (repo/PR/branch @ exact SHA) · Artifact (commands, test counts, links) · Exact blocker or `NONE` · `Refill: N/6 active`.

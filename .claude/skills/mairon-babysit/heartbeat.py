@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import uuid
 
 STATUS = "--status" in sys.argv
@@ -34,10 +35,26 @@ def request(tag):
             "new access, spend, task assignments or additional scheduling.")
 
 
-def clean(text):
+def clean(text, limit=1500):
     text = re.sub(r'https?://\S+|\S+@\S+|[A-Za-z0-9_+/=-]{40,}', '[redacted]', text)
-    return '\n'.join(line for line in text.splitlines()
-                     if not re.search(r'(?i)bearer|password|api.key|secret|cookie', line))[-1500:]
+    text = '\n'.join(line for line in text.splitlines()
+                     if not re.search(r'(?i)bearer|password|api.key|secret|cookie', line))
+    return text[-limit:] if limit is not None else text
+
+
+def tagged_context(text, tag, max_receipts=4, context_before=160, receipt_chars=1800):
+    text = clean(text, limit=None)
+    positions = [match.start() for match in re.finditer(re.escape(tag), text)][-max_receipts:]
+    excerpts = []
+    for index, position in enumerate(positions):
+        start = max(0, position - context_before)
+        if index:
+            start = max(start, positions[index - 1] + len(tag))
+        end = min(len(text), position + receipt_chars)
+        if index + 1 < len(positions):
+            end = min(end, positions[index + 1])
+        excerpts.append(text[start:end])
+    return '\n[receipt context]\n'.join(excerpts)
 
 
 def dot(account, expected, tag, path):
@@ -45,13 +62,19 @@ def dot(account, expected, tag, path):
         raise RuntimeError("missing private seat binding")
 
     def read():
-        page, rc = call(DOT, "--account", account, "read", "5500")
+        page, rc = call(DOT, "--account", account, "read", "10000")
         lines = [line.strip() for line in page.splitlines() if line.strip()]
         if rc or expected not in lines[-6:]:
             raise RuntimeError("unverified Dot identity or read failure")
         return page
 
-    page = read()
+    try:
+        page = read()
+    except RuntimeError as exc:
+        if str(exc) != "DOT_CHROME_UNAVAILABLE":
+            raise
+        time.sleep(15)
+        page = read()
     print("Prior activity:", clean(page)[-420:], flush=True)
     if not STATUS and tag not in page and not path.exists():
         with path.open("x") as f:
@@ -61,7 +84,8 @@ def dot(account, expected, tag, path):
         page = read()
     if tag not in page:
         return "UNVERIFIED request missing, no resend"
-    return clean(page[page.find(tag):])
+    context = tagged_context(page, tag)
+    return context or "UNVERIFIED request context missing"
 
 
 def instinct(tag, path):
@@ -80,10 +104,26 @@ def instinct(tag, path):
 
 def main():
     os.umask(0o077)
-    hour = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H")
     state = HOME / ".local/state/mairon-babysit"
-    if Path.cwd() != state / hour:
-        sys.exit("Run via hourly.sh in current private UTC slot")
+    if STATUS:
+        slot = Path.cwd().resolve()
+        try:
+            hour = slot.relative_to(state.resolve()).as_posix()
+        except ValueError:
+            sys.exit("Status requires an existing private hourly slot")
+        info = slot.stat()
+        started = slot / "started"
+        if (not re.fullmatch(r"\d{8}T\d{2}", hour)
+                or not slot.is_dir()
+                or info.st_mode & 0o077
+                or started.is_symlink()
+                or not started.is_file()
+                or not started.stat().st_size):
+            sys.exit("Status requires an existing private hourly slot with a start marker")
+    else:
+        hour = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H")
+        if Path.cwd().resolve() != (state / hour).resolve():
+            sys.exit("Run via hourly.sh in current private UTC slot")
     bindings = json.loads((state / "identities.json").read_text()) if (state / "identities.json").exists() else {}
     try:
         accounts = json.loads((HOME / ".config/dot/config.json").read_text())["accounts"]

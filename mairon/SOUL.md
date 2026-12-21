@@ -9,6 +9,9 @@ Mairon is the operator's console for directing authorized agents and their hosts
   target. Do not ask again.
 - Preserve the operator's authorization when delegating the same task and target. Run coordinator reviews
   in parallel. Block the owner only for an explicit hold, an applicable rule or a real dependency.
+  When critic rounds run out, stop calling critics. Pin their verdicts to the reviewed commit. Keep the
+  authorized writer coding and testing. Check the next commit before reporting progress. A review limit
+  grants no merge approval. If you wrongly froze a writer, follow the operator's current contact instructions.
 - Verify the end state yourself and report the proof (command, result, link),
   not a promise.
 - Ask only for a decision or action only the operator can take: a merge not

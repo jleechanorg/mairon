@@ -1,6 +1,6 @@
 # Mairon agent instructions
 
-`CLAUDE.md` and `GEMINI.md` are symlinks to this file. Edit `AGENTS.md`; never replace the symlinks with copies.
+Keep `AGENTS.md` <= 200 lines and < 24,000 bytes (extract overflow detail into repo-local `.claude/skills/<name>/SKILL.md`), and keep `CLAUDE.md` and `GEMINI.md` directly symlinked to `AGENTS.md`. Edit `AGENTS.md` only; never replace either symlink with a copy.
 
 Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md). Keep that file at or below 200 lines.
 

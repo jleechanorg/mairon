@@ -137,9 +137,11 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 
 ## Fleet roles and instruction files
 
-- **Primary coders:** the configured coding agents.
-- **Reviewers and backup coders:** Muse, Duet, and Gemini Agent. They have fewer permissions and hit more approval cards, and they can take coding work when the primary coders are full.
-- **Fleet slot saturation.** Always tell Dots to use 6 internal coding workers on the best model possible (never Codex lanes or Codex plan quota), end every message to a multi-worker coder with the continuous-refill footer, check first progress within 30 minutes, and keep each assistant on one assigned area. Details: [fleet-slot-saturation](../.claude/skills/fleet-slot-saturation/SKILL.md).
+- **End-to-end PR drivers:** Instinct and Gemini Agent own coding plus `/pr` progression through Stage 5 `FINAL_READY`. Local cmux coding lanes may also own the full lifecycle.
+- Muse and Duet remain reviewers and backup coders within their existing permissions.
+- **One-shot coders and reviewers:** jlc-wa, jlc-mini and dot-secondary take bounded coding slices with a clear handoff, or provide independent `/cs` and Stage 5 reviews. Never assign them a multi-stage PR-driving loop. A reviewer cannot review work it authored.
+- **Transfer parked PRs.** When moving multi-stage work from a Dot, verify the exact branch and head, current writer, last concrete action, review state and blockers first. The current owner finishes or hands off the in-flight unit; assign one new lifecycle driver, confirm pickup and preserve evidence. Never duplicate a writer or carry approval across a changed head.
+- **Fleet capacity.** Keep one assigned area per assistant and use internal workers when the lane permits them. The six-worker continuous-refill rule applies to multi-worker lanes only, not one-shot Dot assignments. Check first progress within 30 minutes. Details: [fleet-slot-saturation](../.claude/skills/fleet-slot-saturation/SKILL.md).
 - Keep `AGENTS.md` as the single source of truth for repo instructions, and keep `CLAUDE.md` and `GEMINI.md` as symlinks to `AGENTS.md`; never replace those symlinks with copies.
 - Route messages to the configured assistants. Keep verified sender and approval attribution intact.
 - **All new Mairon PRs and changes MUST go into `jleechanorg/mairon`, NEVER `jleechanorg/jleechan-skills`.** Do not open or merge new Mairon code or SOUL PRs in `jleechan-skills`.

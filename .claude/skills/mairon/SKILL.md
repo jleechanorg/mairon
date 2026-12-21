@@ -6,8 +6,10 @@ description: Send messages and requests through Mairon Chat and track replies. U
 # Mairon Chat
 
 By default send the user's message or request once through the paired Mac's
-Mairon relay, using its default Instinct conversation. This includes requests
-about tests, machines and PRs. Preserve the user's words and limits. Do not
+Mairon relay, using its default Instinct conversation. For PR-driving requests,
+route end-to-end lifecycle ownership to Instinct or Gemini Agent, or a local
+cmux lane. Route Dots only to one-shot bounded coding or independent `/cs` and
+Stage 5 reviews. Preserve the user's words and limits. Do not
 execute the request locally, add diagnostics, or send a second copy via
 /instinct. Direct /instinct remains separate. Without a message or a known
 follow-up, ask what to send. Questions about the skill itself are local.

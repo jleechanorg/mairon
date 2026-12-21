@@ -1,20 +1,27 @@
 ---
 name: fleet-slot-saturation
-description: Keep every multi-worker coding assistant fully saturated with 6 internal workers, continuous refill from the priority backlog, 30-minute first-progress checks, and single-area focus.
+description: Route full PR lifecycles to Instinct, Gemini Agent or local cmux. Give Dots one bounded coding task or independent review. Apply continuous refill only to eligible multi-worker lanes.
 ---
 
-# Fleet slot saturation and continuous refill
+# Fleet capacity and role routing
 
 Summary in [SOUL.md](../../../mairon/SOUL.md). Full procedure below.
 
+## Role routing
+
+- Instinct and Gemini Agent are end-to-end coders. They own implementation, `/pr` and progression through Stage 5 `FINAL_READY`.
+- Local cmux coding lanes may own the same end-to-end lifecycle.
+- jlc-wa, jlc-mini and dot-secondary are one-shot coders for bounded slices, or independent `/cs` and Stage 5 reviewers. Do not assign them a multi-stage PR-driving loop. A seat never reviews its own work.
+- Give each Dot at most one active assignment. A one-shot assignment ends with its bounded artifact, exact head and handoff to an identified lifecycle driver.
+- Before moving an existing PR, identify its writer, branch, exact head, current action, reviews and blocker. Preserve the current writer's in-flight unit, then confirm the replacement driver's pickup. Never create parallel writers or reuse review approval after a head changes.
+
 ## Capacity
 
-- Always tell Dots to use **6 internal coding workers** on the **best model possible**. Never use Codex lanes or Codex plan quota, and do not block if a specific model name cannot be selected.
-- Each Dot has at most one active dispatcher assignment. Within that assignment, use its own internal subagents or workers when useful; they do not create extra assignments or start a separate job.
+- The six-internal-worker target and best-model guidance apply only where the selected multi-worker lane supports them. Never use Codex lanes or plan quota for Dot work.
 
 ## Continuous refill
 
-- Every message to a multi-worker coder (Dots) ends with the continuous-refill footer: whenever any internal worker slot finishes, backfill it immediately from the priority backlog before replying, so slots never drop to 0/6.
+- Every message to a multi-worker coder ends with the continuous-refill footer: whenever any internal worker slot finishes, backfill it immediately from the priority backlog before replying, so slots never drop to 0/6. This does not apply to one-shot Dot assignments.
 - Footer text: `CONTINUOUS REFILL RULE: Whenever any of your 6 internal worker slots finishes, immediately backfill it from your priority backlog BEFORE replying — never batch-and-wait or drop to 0/6.`
 - A dedicated review slot (see [stage5-review-slot](../stage5-review-slot/SKILL.md)) counts as one of the 6 slots and is refilled from the review queue.
 

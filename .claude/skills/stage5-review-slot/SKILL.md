@@ -9,6 +9,8 @@ Summary in [SOUL.md](../../../mairon/SOUL.md). Full procedure below.
 
 ## Dedicated Stage 5 review slot
 
+- Instinct and Gemini Agent may drive PRs through Stage 5 `FINAL_READY`. Local cmux lanes may also own full PR lifecycle work. Dots provide one-shot `/cs` or Stage 5 reviews and bounded coding handoffs; never assign Dots a multi-stage PR loop. Reviewers must not review their own work.
+- When transferring a PR from a Dot, verify exact head, current writer, last action, evidence and blocker. Preserve the in-flight unit, name one replacement driver and verify its pickup before the prior owner releases branch custody. Never duplicate writers or reuse a review at a changed head.
 - Reserve **one continuous Stage 5 slot** for an eligible reviewer who did not author the change. Admit CI-green PRs with an exact current head, an identified set of required gates, and accessible review artifacts. Pin any preview to that head and keep one writer per branch; do not drip-push during review.
 - Dispatch a real review and record its handle or receipt. Refill immediately from the eligible queue after a handoff. If nothing is eligible, report idle or name the exact blocker and who can clear it. Polling, speculative diffs, and unrelated work are not reviews; do not invent work or report a configured slot as active.
 - Verify required CI, independent source/evidence/closing gates as applicable, and artifact revision binding. A changed head invalidates the old review; route the new head for review. Missing proof, access, or an independent seat is not a pass.

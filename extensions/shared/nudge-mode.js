@@ -276,6 +276,9 @@ const NudgeMode = (() => {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       onMessage = (msg, sender, sendResponse) => {
         if (!msg || msg.type !== SEND_NOW_TYPE) return undefined;
+        if (typeof msg.customMessage === 'string') {
+          settings = sanitize({ ...settings, customMessage: msg.customMessage });
+        }
         lastAt = Date.now();
         try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
         Promise.resolve(sendMessage(opts, message(settings, opts))).then((result) => {
@@ -335,6 +338,8 @@ const NudgeMode = (() => {
     const sendStatus = $('nudgeSendStatus');
     if (sendNow) {
       sendNow.addEventListener('click', () => {
+        const payload = { type: SEND_NOW_TYPE };
+        if (custom) payload.customMessage = sanitize({ customMessage: custom.value }).customMessage;
         saveCustom();
         if (sendStatus) sendStatus.textContent = 'Sending...';
         const setStatus = (text) => { if (sendStatus) sendStatus.textContent = text; };
@@ -343,7 +348,7 @@ const NudgeMode = (() => {
           const tab = tabs && tabs[0];
           if (!tab || tab.id === undefined) { setStatus('No active tab.'); return; }
           try {
-            chrome.tabs.sendMessage(tab.id, { type: SEND_NOW_TYPE }, (res) => {
+            chrome.tabs.sendMessage(tab.id, payload, (res) => {
               const err = chrome.runtime && chrome.runtime.lastError;
               if (err) { setStatus('No nudge content script in this tab. Open the site and reload.'); return; }
               if (!res) { setStatus('No response from the page.'); return; }

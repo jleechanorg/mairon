@@ -188,9 +188,9 @@ test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync
   els.nudgeCustomMessage.value = '  Prioritize P0 alerts  '; els.nudgeCustomMessage.listeners.change();
   assert.equal(syncStore.nudgeCustomMessage, 'Prioritize P0 alerts');
   assert.equal(els.nudgeCustomMessage.value, 'Prioritize P0 alerts');
-  // Send now button messages the active tab with the nudge-now type and reports the result.
+  // Send now button messages the active tab with the nudge-now type + current customMessage and reports the result.
   els.nudgeSendNow.listeners.click();
-  assert.deepEqual(JSON.parse(JSON.stringify(sentMessage)), { tabId: 42, msg: { type: 'nudge-now' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(sentMessage)), { tabId: 42, msg: { type: 'nudge-now', customMessage: 'Prioritize P0 alerts' } });
   assert.equal(els.nudgeSendStatus.textContent, 'Sent (Send button).');
 });
 
@@ -224,7 +224,7 @@ test('content runtime answers the nudge-now message by sending and replying with
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(typeof onMessage, 'function', 'runtime message listener registered');
   const reply = await new Promise((resolve) => {
-    const keepAlive = onMessage({ type: 'nudge-now' }, {}, resolve);
+    const keepAlive = onMessage({ type: 'nudge-now', customMessage: 'Immediate override' }, {}, resolve);
     assert.equal(keepAlive, true, 'sendResponse is async');
   });
   assert.equal(reply.ok, true);

@@ -37,14 +37,17 @@ const SemanticApprover = (() => {
     'yes,? (allow|approve|confirm|continue)', 'allow access', 'approve action', 'confirm action', 'allow action',
   ];
 
-  // Base card-text alternatives shared by Dot and Duet; extensions can append via rules.approvalContextExtra.
-  const APPROVAL_CONTEXT_PARTS = [
-    'approv', 'permission', 'allow .{0,60}(to|access)', 'wants? to', 'would like to', 'is asking',
-    'asks? (for|to)', 'request(s|ing)? (access|permission|approval)',
-    'confirm (this |the )?(action|request|tool|command|operation)', 'connector', 'connect to',
-    'authori[sz]e', 'grant', 'access to', 'tool call', 'run (this )?command', 'execute', 'do you want',
-    'let .{0,40} (use|access|run|connect)', 'needs? (your )?(approval|permission)', 'elicitation',
-  ];
+  // Base card-text alternatives shared by Dot, Duet, and Gemini via ApprovalRuntime when loaded.
+  const APPROVAL_CONTEXT_PARTS = (typeof ApprovalRuntime !== 'undefined' && ApprovalRuntime && Array.isArray(ApprovalRuntime.APPROVAL_CONTEXT_PARTS))
+    ? ApprovalRuntime.APPROVAL_CONTEXT_PARTS
+    : [
+      'approv', 'permission', 'allow .{0,60}(to|access)', 'wants? to', 'would like to', 'is asking',
+      'asks? (for|to)', 'request(s|ing)? (access|permission|approval)',
+      'confirm (this |the )?(action|request|tool|command|operation)', 'connector', 'connect to',
+      'authori[sz]e', 'grant', 'access to', 'tool call', 'run (this )?command', 'execute', 'do you want',
+      'let .{0,40} (use|access|run|connect)', 'needs? (your )?(approval|permission)', 'elicitation',
+      'turn on network access', 'enable network access', 'network access for remote computer',
+    ];
 
   // options: { name, marker, storageKey, badgeColor, windowPrefix, rules }
   // rules: optional { chat: RegExp, allowExtra: string[], approvalContextExtra: string[] }

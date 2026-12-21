@@ -203,7 +203,35 @@ const ApprovalRuntime = (() => {
     return { start, stop, schedule, observeRoots };
   }
 
-  return { parentOf, allRoots, qsa, visible, createGeneration, createBadge, createScheduler };
+  // Shared approval-dialog context phrases (single source of truth for SemanticApprover and Gemini).
+  const APPROVAL_CONTEXT_PARTS = [
+    'approv', 'permission', 'allow .{0,60}(to|access)', 'wants? to', 'would like to', 'is asking',
+    'asks? (for|to)', 'request(s|ing)? (access|permission|approval)',
+    'confirm (this |the )?(action|request|tool|command|operation)', 'connector', 'connect to',
+    'authori[sz]e', 'grant', 'access to', 'tool call', 'run (this )?command', 'execute', 'do you want',
+    'let .{0,40} (use|access|run|connect)', 'needs? (your )?(approval|permission)', 'elicitation',
+    'turn on network access', 'enable network access', 'network access for remote computer',
+  ];
+  const APPROVAL_CONTEXT_RE = new RegExp('(' + APPROVAL_CONTEXT_PARTS.join('|') + ')', 'i');
+  function hasApprovalContext(text) {
+    return APPROVAL_CONTEXT_RE.test(String(text || '').replace(/\s+/g, ' ').trim());
+  }
+  function isApprovalCardPair(card, labelFn) {
+    if (!card || typeof card.querySelectorAll !== 'function') return false;
+    const t = String(card.innerText || card.textContent || '');
+    if (!t || t.length > 2000) return false;
+    if (!hasApprovalContext(t)) return false;
+    const buttons = [...card.querySelectorAll('button, [role="button"]')];
+    const lbl = (b) => String(labelFn ? labelFn(b) : (b.innerText || b.textContent || b.getAttribute('aria-label') || '')).replace(/\s+/g, ' ').trim().toLowerCase();
+    const hasAllow = buttons.some((b) => lbl(b) === 'allow');
+    const hasDeny = buttons.some((b) => {
+      const l = lbl(b);
+      return l === "don't allow" || l === "don\u2019t allow" || l === 'deny';
+    });
+    return hasAllow && hasDeny;
+  }
+
+  return { parentOf, allRoots, qsa, visible, createGeneration, createBadge, createScheduler, APPROVAL_CONTEXT_PARTS, hasApprovalContext, isApprovalCardPair };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.ApprovalRuntime = ApprovalRuntime;

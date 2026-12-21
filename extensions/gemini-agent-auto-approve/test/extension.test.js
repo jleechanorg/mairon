@@ -515,6 +515,7 @@ test("unit: approves remote computer network-access Allow card while holding pay
     chrome: { storage: { local: { get: (d, cb) => cb && cb(d), set: () => {} }, sync: { get: (d, cb) => cb && cb(d), set: () => {} }, onChanged: { addListener: () => {}, removeListener: () => {} } } },
   };
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, "payment-hold.js"), "utf8"), ctx);
+  vm.runInNewContext(rtSrc, ctx);
   vm.runInNewContext(contentSrc, ctx);
   assert.deepEqual(clicked, [safeAllow], "must click Allow on safe network-access card and hold payment card");
   assert.equal(payCard.getAttribute("data-gemini-agent-auto-approve"), "held");

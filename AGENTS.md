@@ -2,7 +2,7 @@
 
 Keep `AGENTS.md` <= 200 lines and < 24,000 bytes (extract overflow detail into repo-local `.claude/skills/<name>/SKILL.md`), and keep `CLAUDE.md` and `GEMINI.md` directly symlinked to `AGENTS.md`. Edit `AGENTS.md` only; never replace either symlink with a copy.
 
-Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md). Keep that file at or below 200 lines.
+Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md) (keep at or below 200 lines). Cloud worker rules (Dots, Gemini Agents, Duet, Muse) live in [mairon/CLOUD_ASSISTANT_SOUL.md](mairon/CLOUD_ASSISTANT_SOUL.md).
 
 ## Delivery
 - **Direct-to-`origin/main` (Jeffrey, 2026-12-18 5:06 PM PT): PRs are not required** for the pre-launch repos `jleechanorg/ai_pet`, `jleechanorg/worldai_2d`, and `jleechanorg/mairon`. Work in a local worktree, run the tests and proof, run `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push. If the push is rejected because `main` moved, rebase, re-run tests, and push again. If a change breaks `main`, revert it with `git revert`. Existing open PRs may still be merged normally.

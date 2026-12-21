@@ -481,9 +481,15 @@ const NudgeMode = (() => {
         .catch(() => null);
     }
 
+    function urlAllowed(ctx) {
+      if (typeof opts.isAllowedUrl !== 'function') return true;
+      return !!opts.isAllowedUrl(ctx && ctx.url);
+    }
+
     function check() {
       if (!loaded) return;
       const ctx = currentContext();
+      if (!urlAllowed(ctx)) return;
       const pk = activePageKey(ctx);
       if (opts.requireAssignment && !resolveAssignment(settings, ctx)) return;
       const currentLast = readLastAt(pk);
@@ -540,23 +546,29 @@ const NudgeMode = (() => {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       onMessage = (msg, sender, sendResponse) => {
         if (!msg || msg.type !== SEND_NOW_TYPE) return undefined;
+        const ctx = currentContext();
+        if (!urlAllowed(ctx)) {
+          sendResponse({ ok: false, reason: 'page URL out of scope' });
+          return true;
+        }
         const patch = { ...settings };
         if (typeof msg.customMessage === 'string') patch.customMessage = msg.customMessage;
         if (msg.assignments && typeof msg.assignments === 'object' && !Array.isArray(msg.assignments)) {
           patch.assignments = msg.assignments;
         }
         settings = sanitize(patch);
-        const ctx = currentContext();
         if (opts.requireAssignment && !resolveAssignment(settings, ctx)) {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }
         const pk = activePageKey(ctx);
-        writeLastAt(pk, Date.now());
         Promise.resolve(sendMessage(ctx, message(settings, ctx))).then((result) => {
           const ok = !!(result && result.ok);
           const reply = () => sendResponse({ ok, method: (result && result.method) || null, reason: (result && result.reason) || null });
-          if (ok) return recordSent(pk).then(reply, reply);
+          if (ok) {
+            writeLastAt(pk, Date.now());
+            return recordSent(pk).then(reply, reply);
+          }
           reply();
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;
@@ -595,6 +607,9 @@ const NudgeMode = (() => {
     const sentCountEl = $('nudgeSentCount');
 
     let state = sanitize(DEFAULTS);
+    let loaded = false;
+    let customDirty = false;
+    let assignDirty = false;
     let sentCount = 0;
     let sentByKey = {};
     let activeTab = { url: '', title: '' };
@@ -694,7 +709,10 @@ const NudgeMode = (() => {
       renderAssignmentList();
     }
 
-    const load = () => chrome.storage[STORAGE_AREA].get(storageDefaults(), (raw) => render(fromStorage(raw)));
+    const load = () => chrome.storage[STORAGE_AREA].get(storageDefaults(), (raw) => {
+      loaded = true;
+      render(fromStorage(raw));
+    });
     load();
     loadSentCount();
 
@@ -724,15 +742,20 @@ const NudgeMode = (() => {
 
     const saveCustom = () => {
       if (!custom) return;
+      if (!loaded && !customDirty) return;
       const s = sanitize({ customMessage: custom.value });
       if (custom.value !== s.customMessage) custom.value = s.customMessage;
+      const changed = s.customMessage !== state.customMessage;
+      customDirty = false;
+      if (!changed) return;
       state.customMessage = s.customMessage;
       chrome.storage[STORAGE_AREA].set({ [KEYS.customMessage]: s.customMessage });
     };
     if (custom) {
-      custom.addEventListener('change', saveCustom);
+      custom.addEventListener('change', () => { customDirty = true; saveCustom(); });
       custom.addEventListener('blur', saveCustom);
       custom.addEventListener('input', () => {
+        customDirty = true;
         if (customTimer) clearTimeout(customTimer);
         customTimer = setTimeout(() => { customTimer = null; saveCustom(); }, 250);
       });
@@ -740,9 +763,11 @@ const NudgeMode = (() => {
 
     function saveAssignment(explicit) {
       if (!assignKey || !assignMsg) return state.assignments;
+      if (!explicit && !loaded && !assignDirty) return state.assignments;
       const key = normalizeTargetKey(assignKey.value);
       const val = String(assignMsg.value || '').trim().slice(0, LIMITS.customMessageMax);
       if (!key) {
+        assignDirty = false;
         if (explicit) setAssignStatus('Enter an assistant URL, /path, or name first.');
         return state.assignments;
       }
@@ -755,12 +780,17 @@ const NudgeMode = (() => {
       }
       const sanitized = sanitizeAssignments(nextMap);
       if (val && !(key in sanitized)) {
+        assignDirty = false;
         setAssignStatus('Could not save: sync storage limit (' + LIMITS.assignmentsJsonMaxBytes + ' B / ' + LIMITS.maxAssignments + ' entries).');
         return state.assignments;
       }
-      state.assignments = sanitized;
-      chrome.storage[STORAGE_AREA].set({ [KEYS.assignments]: sanitized });
-      renderAssignmentList();
+      const changed = JSON.stringify(sanitized) !== JSON.stringify(state.assignments);
+      assignDirty = false;
+      if (changed) {
+        state.assignments = sanitized;
+        chrome.storage[STORAGE_AREA].set({ [KEYS.assignments]: sanitized });
+        renderAssignmentList();
+      }
       if (explicit) setAssignStatus(val ? 'Saved for ' + key : 'Removed ' + key);
       return sanitized;
     }
@@ -793,9 +823,10 @@ const NudgeMode = (() => {
       });
     }
     if (assignMsg) {
-      assignMsg.addEventListener('change', () => saveAssignment(false));
+      assignMsg.addEventListener('change', () => { assignDirty = true; saveAssignment(false); });
       assignMsg.addEventListener('blur', () => saveAssignment(false));
       assignMsg.addEventListener('input', () => {
+        assignDirty = true;
         if (assignTimer) clearTimeout(assignTimer);
         assignTimer = setTimeout(() => { assignTimer = null; saveAssignment(false); }, 250);
       });
@@ -853,11 +884,13 @@ const NudgeMode = (() => {
       sendNow.addEventListener('click', () => {
         if (customTimer) { clearTimeout(customTimer); customTimer = null; }
         if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; }
+        const sendCustom = loaded || customDirty;
+        const sendAssign = loaded || assignDirty;
         saveCustom();
         const currentAssignments = saveAssignment(false);
         const payload = { type: SEND_NOW_TYPE };
-        if (custom) payload.customMessage = state.customMessage;
-        if (assignKey && assignMsg) payload.assignments = currentAssignments || {};
+        if (custom && sendCustom) payload.customMessage = state.customMessage;
+        if (assignKey && assignMsg && sendAssign) payload.assignments = currentAssignments || {};
         if (sendStatus) sendStatus.textContent = 'Sending...';
         const setStatus = (text) => { if (sendStatus) sendStatus.textContent = text; };
         if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.query) { setStatus('No tab access.'); return; }

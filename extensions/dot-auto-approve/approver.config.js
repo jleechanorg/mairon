@@ -14,4 +14,7 @@ module.exports = {
   rules: {},
   // Nudge message tells Dot to delegate to 6 internal workers instead of working itself.
   workers: 6,
+  // Strict URL scope: only ChatGPT Dot pages, never normal /c/* chats or billing/settings pages.
+  allowedOrigins: ['https://chatgpt.com', 'https://chat.openai.com'],
+  allowedPathPattern: /^\/dots(?:\/|$)/i,
 };

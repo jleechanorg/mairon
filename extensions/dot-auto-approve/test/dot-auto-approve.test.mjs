@@ -24,15 +24,37 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.1.0 for chatgpt.com and chat.openai.com with storage + popup", () => {
+test("manifest is MV3 v1.1.0 for chatgpt.com/dots and chat.openai.com/dots with storage + popup", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.version, "1.1.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.content_scripts.length, 1);
-  assert.deepEqual(manifest.content_scripts[0].matches, ["https://chatgpt.com/*", "https://chat.openai.com/*"]);
+  assert.deepEqual(manifest.content_scripts[0].matches, [
+    "https://chatgpt.com/dots",
+    "https://chatgpt.com/dots/*",
+    "https://chat.openai.com/dots",
+    "https://chat.openai.com/dots/*",
+  ]);
   assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js"]);
   for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+});
+
+test("runtime URL scope allows /dots and /dots/<id> only, blocking normal /c/ chats", () => {
+  assert.equal(typeof D.isAllowedUrl, "function");
+  for (const ok of [
+    "https://chatgpt.com/dots",
+    "https://chatgpt.com/dots/home",
+    "https://chatgpt.com/dots/9b5e5c21-4532-4e6d-8d04-b2d0e61ba5f0~6abe7d57e1b4819db64de097b516f1c6",
+    "https://chat.openai.com/dots/home?tab=1",
+  ]) assert.equal(D.isAllowedUrl(ok), true, ok);
+  for (const bad of [
+    "https://chatgpt.com/",
+    "https://chatgpt.com/c/6b2986fc-5c4c-83e8-bab1-b57b84c81378",
+    "https://chatgpt.com/settings/billing",
+    "https://chatgpt.com/dots2",
+    "https://evil.example/dots/home",
+  ]) assert.equal(D.isAllowedUrl(bad), false, bad);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -163,7 +185,7 @@ function findChrome() {
 const CHROME = findChrome();
 const noBrowser = !CHROME || typeof WebSocket !== "function";
 
-async function withPage(html, fn) {
+async function withPage(html, fn, pageUrl = "https://chatgpt.com/dots/home") {
   const profile = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "daa-chrome-"));
   const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
@@ -177,15 +199,37 @@ async function withPage(html, fn) {
     const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
     let seq = 0; const pending = new Map();
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
     const send = (method, params = {}) => new Promise((res) => { const id = ++seq; pending.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
+    let loaded = null;
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.method === "Fetch.requestPaused") {
+        const reqId = m.params.requestId;
+        if (m.params.request.url === pageUrl) {
+          send("Fetch.fulfillRequest", {
+            requestId: reqId,
+            responseCode: 200,
+            responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+            body: Buffer.from(html, "utf8").toString("base64"),
+          });
+        } else {
+          send("Fetch.failRequest", { requestId: reqId, errorReason: "BlockedByClient" });
+        }
+        return;
+      }
+      if (m.method === "Page.loadEventFired" && loaded) { loaded(); loaded = null; return; }
+      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+    };
     const evaluate = async (expression) => {
       const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (r.result && r.result.exceptionDetails) throw new Error("page error: " + JSON.stringify(r.result.exceptionDetails));
       return r.result.result.value;
     };
-    const ft = await send("Page.getFrameTree");
-    await send("Page.setDocumentContent", { frameId: ft.result.frameTree.frame.id, html });
+    await send("Page.enable");
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    const loadPromise = new Promise((res) => { loaded = res; });
+    await send("Page.navigate", { url: pageUrl });
+    await Promise.race([loadPromise, sleep(5000)]);
     await fn({ evaluate });
     ws.close();
   } finally {
@@ -314,7 +358,8 @@ test("browser: badge click toggles enabled off and on (stored in sync.enabled); 
 
 test("browser: nudge sends the message into the chat composer with no toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   // lastAt far in the past + enabled + 1 minute interval: the next 5 s check fires the nudge.
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+  const staleAt = Date.now() - 120000;
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
     .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
   await withPage(html, async ({ evaluate }) => {
@@ -352,7 +397,8 @@ test("browser: nudge mode is off by default and sends nothing", { skip: noBrowse
 });
 
 test("browser: nudge inserts into ProseMirror composer and clicks Send once enabled after input", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+  const staleAt = Date.now() - 120000;
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
     .replace("<body>", '<body><div class="ProseMirror" role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"><p><br class="ProseMirror-trailingBreak"></p></div><button id="send" type="button" aria-label="Send" aria-disabled="true" disabled style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];window.__events=[];' +
       'const __c=document.getElementById("composer"),__b=document.getElementById("send");' +
@@ -370,7 +416,8 @@ test("browser: nudge inserts into ProseMirror composer and clicks Send once enab
 });
 
 test("browser: nudge falls back when execCommand returns true without populating ProseMirror", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+  const staleAt = Date.now() - 120000;
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
     .replace("<body>", '<body><div class="ProseMirror" role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"><p><br class="ProseMirror-trailingBreak"></p></div><button id="send" type="button" aria-label="Send" aria-disabled="true" disabled style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];window.__events=[];window.__execCalls=0;' +
       'document.execCommand=()=>{window.__execCalls++;return true;};' +
@@ -387,4 +434,18 @@ test("browser: nudge falls back when execCommand returns true without populating
     assert.match(s.sent[0], /last 4 hours of asks/);
     assert.equal(s.count, 1, "sent counter incremented");
   });
+});
+
+test("browser: normal /c/123 ChatGPT page is ignored (no auto-approve, no badge, no nudge)", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const staleAt = Date.now() - 120000;
+  const html = pageHtml(card("c1", "Gmail wants to search your mail", ["Deny", "Allow"]), { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/c/123": staleAt } } })
+    .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
+      '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2500);
+    const s = await evaluate(STATE);
+    assert.deepEqual(s.clicks, [], "must not auto-approve on /c/123");
+    assert.equal(s.badge, null, "must not render badge on /c/123");
+    assert.deepEqual(await evaluate("window.__sent.slice()"), [], "must not nudge on /c/123");
+  }, "https://chatgpt.com/c/123");
 });

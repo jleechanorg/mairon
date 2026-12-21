@@ -798,3 +798,142 @@ test('attachPopup Send now surfaces exact failure reasons from content script', 
     assert.equal(els.nudgeSendStatus.textContent, 'Not sent: ' + reason);
   }
 });
+
+test('attachPopup Send now never wipes unhydrated storage or emits spurious sync writes, and failed nudge-now keeps lastAt', async () => {
+  let resolveSyncGet;
+  const syncStore = {
+    nudgeEnabled: true,
+    nudgeEveryMin: 10,
+    nudgeWindowHours: 4,
+    nudgeCustomMessage: 'Saved default',
+    nudgeAssignments: { 'https://chatgpt.com/dots/jlc-mini': 'Saved Dot task' },
+  };
+  const syncSetCalls = [];
+  const listeners = [];
+  const els = {};
+  const mkEl = (id) => (els[id] = els[id] || { id, checked: false, value: '', textContent: '', style: {}, children: [], listeners: {}, addEventListener(t, f) { this.listeners[t] = f; }, appendChild(c) { this.children.push(c); } });
+  const sentPayloads = [];
+  const popupChrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: (q, cb) => cb([{ id: 55, url: 'https://chatgpt.com/dots/other-dot', title: 'Other Dot' }]),
+      sendMessage: (tabId, msg, cb) => { sentPayloads.push({ tabId, msg: JSON.parse(JSON.stringify(msg)) }); cb({ ok: true, method: 'button' }); },
+    },
+    storage: {
+      sync: {
+        get: (d, cb) => { resolveSyncGet = () => cb({ ...d, ...syncStore }); },
+        set: (o) => {
+          syncSetCalls.push(JSON.parse(JSON.stringify(o)));
+          const ch = {};
+          for (const k of Object.keys(o)) { ch[k] = { oldValue: syncStore[k], newValue: o[k] }; syncStore[k] = o[k]; }
+          for (const l of listeners) l(ch, 'sync');
+        },
+      },
+      local: { get: (d, cb) => cb({ ...d }), set: () => {} },
+      onChanged: { addListener: (f) => listeners.push(f) },
+    },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: mod, exports: mod.exports, globalThis: {}, chrome: popupChrome,
+    document: { getElementById: mkEl, createElement: () => mkEl(''), querySelectorAll: () => [] },
+    URL, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+  });
+  mod.exports.attachPopup();
+
+  // Case 1: Send now clicked BEFORE storage.sync.get finishes -> must NOT wipe sync storage or send blank overrides.
+  els.nudgeSendNow.listeners.click();
+  assert.deepEqual(syncSetCalls, [], 'must not write to storage.sync before initial load');
+  assert.equal(syncStore.nudgeCustomMessage, 'Saved default');
+  assert.deepEqual(syncStore.nudgeAssignments, { 'https://chatgpt.com/dots/jlc-mini': 'Saved Dot task' });
+  assert.deepEqual(sentPayloads[0].msg, { type: 'nudge-now' });
+
+  // Finish hydration; assignKey is pre-filled with /dots/other-dot and assignMsg is empty (unchanged).
+  resolveSyncGet();
+  assert.equal(els.nudgeAssignmentKey.value, 'https://chatgpt.com/dots/other-dot');
+  assert.equal(els.nudgeAssignmentMessage.value, '');
+
+  // Case 2: Send now clicked with pre-filled key + empty message and no edits -> zero spurious sync writes!
+  els.nudgeSendNow.listeners.click();
+  assert.deepEqual(syncSetCalls, [], 'must not emit spurious storage.sync.set when nothing changed');
+  assert.equal(syncStore.nudgeAssignments['https://chatgpt.com/dots/jlc-mini'], 'Saved Dot task');
+  assert.equal(sentPayloads[1].msg.assignments['https://chatgpt.com/dots/jlc-mini'], 'Saved Dot task');
+
+  // Case 3: Failed nudge-now in content script must NOT overwrite nudgeLastAt / nudgeLastAtByKey.
+  const recentTs = Date.now();
+  const localStore = { nudgeLastAt: recentTs, nudgeLastAtByKey: { 'https://chatgpt.com/dots/jlc-mini': recentTs } };
+  const localSetCalls = [];
+  const comp = { tagName: 'DIV', isConnected: true, textContent: 'user draft', innerText: 'user draft', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  let onMessage = null;
+  const cChrome = {
+    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    storage: {
+      sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
+      local: { get: (d) => Promise.resolve({ ...d, ...localStore }), set: (o) => { localSetCalls.push(o); Object.assign(localStore, o); } },
+      onChanged: { addListener: () => {} },
+    },
+  };
+  const cMod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: cMod, exports: cMod.exports, globalThis: {}, chrome: cChrome,
+    document: { title: 'jlc-mini', documentElement: { querySelectorAll: () => [], appendChild() {} }, getElementById: () => null, querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [comp] : []) },
+    window: { location: { href: 'https://chatgpt.com/dots/jlc-mini' } },
+    URL, Date, Number, Math, Promise, Object, Array, Buffer, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+  });
+  const h = cMod.exports.attachContentScript({ marker: 'dot-auto-approve' });
+  await new Promise((r) => setTimeout(r, 10));
+  const failRes = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.reason, 'composer draft');
+  assert.equal(localSetCalls.length, 0, 'failed nudge-now must not clobber lastAt');
+  assert.equal(localStore.nudgeLastAt, recentTs);
+  h.stop();
+});
+
+test('content runtime enforces isAllowedUrl on check() and nudge-now across SPA navigation', async () => {
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4, nudgeCustomMessage: 'Go' };
+  const localStore = { nudgeLastAt: 1000, nudgeLastAtByKey: {} };
+  const sentTexts = [];
+  const comp = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { sentTexts.push(comp.textContent); comp.textContent = ''; } };
+  const win = { location: { href: 'https://chatgpt.com/c/123' } };
+  let onMessage = null;
+  let fakeNow = 10 * 60 * 1000;
+  const chrome = {
+    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    storage: {
+      sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
+      local: { get: (d) => Promise.resolve({ ...d, ...localStore }), set: (o) => Object.assign(localStore, o) },
+      onChanged: { addListener: () => {} },
+    },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: mod, exports: mod.exports, globalThis: {}, chrome,
+    document: { title: 'Chat', documentElement: { querySelectorAll: () => [], appendChild() {} }, getElementById: () => null, querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [comp] : String(sel).includes('Send') ? [sendBtn] : []) },
+    window: win, URL, Date: { now: () => fakeNow }, Number, Math, Promise, Object, Array, Buffer, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+  });
+  const handle = mod.exports.attachContentScript({
+    marker: 'dot-auto-approve',
+    isAllowedUrl: (href) => { try { const u = new URL(href); return u.origin === 'https://chatgpt.com' && /^\/dots(?:\/|$)/i.test(u.pathname); } catch (_) { return false; } },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  handle.check();
+  assert.deepEqual(sentTexts, [], 'must not nudge on /c/123');
+  assert.equal(localStore.nudgeLastAtByKey['https://chatgpt.com/c/123'], undefined, 'must not record lastAt on /c/123');
+  const blocked = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.reason, /out of scope/i);
+  assert.deepEqual(sentTexts, []);
+
+  // SPA navigate to /dots/home -> nudge-now works.
+  win.location.href = 'https://chatgpt.com/dots/home';
+  const allowed = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(allowed.ok, true);
+  assert.deepEqual(sentTexts, ['Go']);
+  handle.stop();
+});

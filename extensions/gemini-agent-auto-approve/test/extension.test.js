@@ -24,15 +24,33 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.5.0 with a toolbar popup and keeps the Gemini content script", () => {
+test("manifest is MV3 v1.5.0 with a toolbar popup and keeps the Gemini Agent content script strictly scoped", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.version, "1.5.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.content_scripts.length, 1);
-  assert.deepEqual(manifest.content_scripts[0].matches, ["https://gemini.google.com/*"]);
+  assert.deepEqual(manifest.content_scripts[0].matches, [
+    "https://gemini.google.com/agent",
+    "https://gemini.google.com/agent/*",
+    "https://gemini.google.com/u/*/agent",
+    "https://gemini.google.com/u/*/agent/*",
+  ]);
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "approval-runtime.js", "nudge.js", "content.js"]);
   for (const f of ["payment-hold.js", "approval-runtime.js", "nudge.js", "content.js", "popup.html", "popup.js"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+});
+
+test("content.js enforces SPA URL guard allowing /agent and /u/N/agent only, blocking /app", () => {
+  assert.match(contentSrc, /isAllowedUrl/);
+  const m = contentSrc.match(/const ALLOWED_PATH_RE = (\/[^;]+\/[gimsuy]*);/);
+  assert.ok(m, "defines ALLOWED_PATH_RE");
+  const re = new Function("return " + m[1])();
+  for (const ok of ["/agent", "/agent/", "/agent/task-1", "/u/0/agent", "/u/1/agent", "/u/2/agent/task-9"]) {
+    assert.equal(re.test(ok), true, ok);
+  }
+  for (const bad of ["/", "/app", "/app/123", "/u/1/app", "/agent2", "/u/1/agent2", "/u/abc/agent"]) {
+    assert.equal(re.test(bad), false, bad);
+  }
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -119,7 +137,7 @@ function card(id, command) {
 
 // Clicking Allow removes its card after 50ms, like the real Gemini UI dismissing an approved card.
 // Minimal Chrome DevTools Protocol client (no npm dependencies).
-async function withPage(html, fn) {
+async function withPage(html, fn, pageUrl = "https://gemini.google.com/agent?pageId=none") {
   const profile = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "gaa-chrome-"));
   const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
@@ -135,15 +153,37 @@ async function withPage(html, fn) {
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
     let seq = 0;
     const pending = new Map();
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
     const send = (method, params = {}) => new Promise((res) => { const id = ++seq; pending.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
+    let loaded = null;
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.method === "Fetch.requestPaused") {
+        const reqId = m.params.requestId;
+        if (m.params.request.url === pageUrl) {
+          send("Fetch.fulfillRequest", {
+            requestId: reqId,
+            responseCode: 200,
+            responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+            body: Buffer.from(html, "utf8").toString("base64"),
+          });
+        } else {
+          send("Fetch.failRequest", { requestId: reqId, errorReason: "BlockedByClient" });
+        }
+        return;
+      }
+      if (m.method === "Page.loadEventFired" && loaded) { loaded(); loaded = null; return; }
+      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+    };
     const evaluate = async (expression) => {
       const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (r.result && r.result.exceptionDetails) throw new Error("page error: " + JSON.stringify(r.result.exceptionDetails));
       return r.result.result.value;
     };
-    const frameTree = await send("Page.getFrameTree");
-    await send("Page.setDocumentContent", { frameId: frameTree.result.frameTree.frame.id, html });
+    await send("Page.enable");
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    const loadPromise = new Promise((res) => { loaded = res; });
+    await send("Page.navigate", { url: pageUrl });
+    await Promise.race([loadPromise, sleep(5000)]);
     await fn({ evaluate, send });
     ws.close();
   } finally {
@@ -350,9 +390,10 @@ test("approves the open chat's own card before opening sidebar tasks", { skip: n
 });
 
 test("browser: nudge sends the message into the Gemini composer with no toast", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+  const staleAt = Date.now() - 120000;
   const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
     '<div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
-    '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + (Date.now() - 120000) + '}};window.__listeners=[];window.__sent=[];' +
+    '<script>window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + staleAt + ',nudgeLastAtByKey:{"https://gemini.google.com/agent":' + staleAt + '}}};window.__listeners=[];window.__sent=[];' +
     'document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});' +
     'const mk=(area)=>({get:(q,cb)=>{const d=window.__store[area];const out=typeof q==="object"&&q?{...q}:{};for(const k of Object.keys(d))out[k]=d[k];if(cb){cb(out);return;}return Promise.resolve(out);},set:(o)=>{Object.assign(window.__store[area],o);}});' +
     'window.chrome={runtime:{id:"test"},storage:{sync:mk("sync"),local:mk("local"),onChanged:{addListener:(f)=>window.__listeners.push(f)}}};</script>' +
@@ -365,4 +406,25 @@ test("browser: nudge sends the message into the Gemini composer with no toast", 
     assert.equal(sent.length, 1, "message was sent into the chat");
     assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);
   });
+});
+
+test("browser: normal Gemini /app page is ignored (no auto-approve, no badge, no nudge)", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+  const staleAt = Date.now() - 120000;
+  const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
+    card("appcard", "ls -la /working_dir") +
+    '<div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
+    '<script>window.__clicks=[];window.__store={sync:{nudgeEnabled:true,nudgeEveryMin:1,nudgeWindowHours:4},local:{nudgeLastAt:' + staleAt + ',nudgeLastAtByKey:{"https://gemini.google.com/app":' + staleAt + '}}};window.__listeners=[];window.__sent=[];' +
+    'document.addEventListener("click",(e)=>{const b=e.target.closest("button");if(b&&b.dataset.card)window.__clicks.push(b.dataset.card);},true);' +
+    'document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});' +
+    'const mk=(area)=>({get:(q,cb)=>{const d=window.__store[area];const out=typeof q==="object"&&q?{...q}:{};for(const k of Object.keys(d))out[k]=d[k];if(cb){cb(out);return;}return Promise.resolve(out);},set:(o)=>{Object.assign(window.__store[area],o);}});' +
+    'window.chrome={runtime:{id:"test"},storage:{sync:mk("sync"),local:mk("local"),onChanged:{addListener:(f)=>window.__listeners.push(f)}}};</script>' +
+    "<script>" + rtSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + nudgeSrc.replace(/<\/script/gi, "<\\/script") + "</script><script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "</body></html>";
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2500);
+    const s = await evaluate(STATE_JS);
+    assert.deepEqual(s.clicks, [], "must not auto-approve on /app");
+    assert.equal(s.badge, null, "must not render badge on /app");
+    assert.deepEqual(await evaluate("window.__sent.slice()"), [], "must not nudge on /app");
+  }, "https://gemini.google.com/app");
 });

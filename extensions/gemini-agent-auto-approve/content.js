@@ -12,7 +12,16 @@
     window.__geminiAgentAutoApproveVersion = VERSION;
   }
   window.__geminiAgentAutoApproveLoaded = true;
-  const nudge = (typeof NudgeMode !== "undefined" && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER }) : null;
+  const ALLOWED_PATH_RE = /^\/(?:u\/\d+\/)?agent(?:\/|$)/i;
+  function isAllowedUrl(href) {
+    try {
+      const u = new URL(href || (typeof location !== "undefined" ? location.href : ""));
+      return u.origin === "https://gemini.google.com" && ALLOWED_PATH_RE.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+  const nudge = (typeof NudgeMode !== "undefined" && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, isAllowedUrl }) : null;
   const SCAN_MS = 1500;
   const RETRY_MS = 4000;
   const MAX_ATTEMPTS = 3;
@@ -118,6 +127,12 @@
 
   function scan() {
     if (superseded()) return;
+    if (!isAllowedUrl()) {
+      if (badgeApi) badgeApi.destroy();
+      const b = document.getElementById(MARKER + "-badge");
+      if (b && b.remove) b.remove();
+      return;
+    }
     const chat = scanChat();
     try { scanSidebar(chat); } catch (_) {}
     renderBadge(chat.pending);

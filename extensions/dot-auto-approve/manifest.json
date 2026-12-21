@@ -24,8 +24,10 @@
   "content_scripts": [
     {
       "matches": [
-        "https://chatgpt.com/*",
-        "https://chat.openai.com/*"
+        "https://chatgpt.com/dots",
+        "https://chatgpt.com/dots/*",
+        "https://chat.openai.com/dots",
+        "https://chat.openai.com/dots/*"
       ],
       "js": [
         "payment-hold.js",

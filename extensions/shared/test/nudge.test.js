@@ -141,9 +141,9 @@ test('keys used by content and popup are shared constants', () => {
   assert.equal(N.STORAGE_AREA, 'sync');
 });
 
-test('all four extensions ship identical nudge.js in their content scripts and popup loaders', () => {
+test('all five extensions ship identical nudge.js in their content scripts and popup loaders', () => {
   const extDir = path.resolve(SHARED_DIR, '..');
-  for (const ext of ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve']) {
+  for (const ext of ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve', 'whatsapp-nudger']) {
     const nudge = fs.readFileSync(path.join(extDir, ext, 'nudge.js'), 'utf8');
     assert.equal(nudge, SRC, ext + '/nudge.js matches shared source');
     const manifest = JSON.parse(fs.readFileSync(path.join(extDir, ext, 'manifest.json'), 'utf8'));

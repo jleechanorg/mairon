@@ -19,6 +19,7 @@ const RUNTIME_PATH = path.join(SHARED_DIR, 'approval-runtime.js');
 const PAYMENT_OUTPUT = 'payment-hold.js';
 const RUNTIME_OUTPUT = 'approval-runtime.js';
 const ALL_EXTENSIONS = ['dot-auto-approve', 'duet-auto-approve', 'gemini-agent-auto-approve', 'muse-auto-approve'];
+const NUDGE_EXTENSIONS = [...ALL_EXTENSIONS, 'whatsapp-nudger'];
 
 function serialize(value, indent = 0) {
   const pad = ' '.repeat(indent);
@@ -58,10 +59,10 @@ function buildSharedSource(coreSource, configRelativePath, config) {
   ].join('\n');
 }
 
-function syncFile(sourcePath, outputName, { write = true } = {}) {
+function syncFile(sourcePath, outputName, { write = true, extensions = ALL_EXTENSIONS } = {}) {
   const source = fs.readFileSync(sourcePath, 'utf8');
   const results = [];
-  for (const ext of ALL_EXTENSIONS) {
+  for (const ext of extensions) {
     const outPath = path.join(EXTENSIONS_DIR, ext, outputName);
     results.push({ extension: ext, outPath, source });
     if (write && (!fs.existsSync(outPath) || fs.readFileSync(outPath, 'utf8') !== source)) {
@@ -72,7 +73,7 @@ function syncFile(sourcePath, outputName, { write = true } = {}) {
 }
 
 function syncNudge(options = {}) {
-  return syncFile(NUDGE_PATH, NUDGE_OUTPUT, options);
+  return syncFile(NUDGE_PATH, NUDGE_OUTPUT, { ...options, extensions: NUDGE_EXTENSIONS });
 }
 
 function syncPaymentHold(options = {}) {
@@ -80,7 +81,7 @@ function syncPaymentHold(options = {}) {
 }
 
 function syncApprovalRuntime(options = {}) {
-  return syncFile(RUNTIME_PATH, RUNTIME_OUTPUT, options);
+  return syncFile(RUNTIME_PATH, RUNTIME_OUTPUT, { ...options, extensions: NUDGE_EXTENSIONS });
 }
 
 function syncAll({ write = true } = {}) {

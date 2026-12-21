@@ -374,12 +374,15 @@ const NudgeMode = (() => {
     let timer = null;
 
     function currentContext() {
-      const url = (typeof window !== 'undefined' && window.location && typeof window.location.href === 'string')
+      const rawUrl = (typeof window !== 'undefined' && window.location && typeof window.location.href === 'string')
         ? window.location.href
         : (typeof opts.url === 'string' ? opts.url : '');
-      const title = (typeof opts.getTitle === 'function' ? String(opts.getTitle() || '') : '')
-        || ((typeof document !== 'undefined' && typeof document.title === 'string') ? document.title : '')
-        || (typeof opts.title === 'string' ? opts.title : '');
+      const url = opts.matchByTitleOnly ? '' : rawUrl;
+      const title = (opts.matchByTitleOnly && typeof opts.getTitle === 'function')
+        ? String(opts.getTitle() || '')
+        : ((typeof opts.getTitle === 'function' ? String(opts.getTitle() || '') : '')
+          || ((typeof document !== 'undefined' && typeof document.title === 'string') ? document.title : '')
+          || (typeof opts.title === 'string' ? opts.title : ''));
       return { ...opts, url, title };
     }
 
@@ -493,7 +496,8 @@ const NudgeMode = (() => {
   // plus per-assistant assignment controls (#nudgeAssignmentKey, #nudgeAssignmentMessage,
   // #nudgeAssignmentSave, #nudgeAssignmentClear, #nudgeAssignmentStatus, #nudgeAssignmentList,
   // #nudgeAssignmentsJson, #nudgeAssignmentsImport, #nudgeAssignmentsExport). No-op if absent.
-  function attachPopup() {
+  function attachPopup(options) {
+    const opts = options || {};
     if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage) return;
     const $ = (id) => document.getElementById(id);
     const enabled = $('nudgeEnabled');
@@ -560,8 +564,9 @@ const NudgeMode = (() => {
     function syncAssignmentFieldsFromState() {
       if (!assignKey || !assignMsg) return;
       if (!keyTouched) {
-        const matched = resolveAssignment(state, activeTab);
-        const suggested = (matched && matched.key) || pageKey(activeTab.url) || '';
+        const lookupCtx = opts.skipUrlPrefill ? { url: '', title: activeTab.title } : activeTab;
+        const matched = resolveAssignment(state, lookupCtx);
+        const suggested = (matched && matched.key) || (opts.skipUrlPrefill ? '' : pageKey(activeTab.url)) || '';
         if (suggested && assignKey.value !== suggested) assignKey.value = suggested;
       }
       const k = normalizeTargetKey(assignKey.value);

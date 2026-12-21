@@ -136,10 +136,13 @@ test('WhatsApp nudger refuses personal chats and URL-only keys; nudges only expl
   assert.equal(refused.ok, false);
   assert.match(refused.reason, /no matching assignment/i);
   assert.equal(sent.length, 0);
+  assert.equal(localStore.nudgeSentCount, undefined);
   // Open "Instinct WhatsApp" -> matches assignment and sends.
   currentHeader = 'Instinct WhatsApp\nBusiness Account';
   const ok = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(ok.ok, true);
   assert.deepEqual(sent, ['Check last 4 hours of Instinct tasks and keep going.']);
+  assert.equal(localStore.nudgeSentCount, 1);
+  assert.equal(localStore.nudgeSentByKey['whatsapp:instinct whatsapp'], 1);
   if (typeof sandbox.window.__whatsappNudgerCleanup === 'function') sandbox.window.__whatsappNudgerCleanup();
 });

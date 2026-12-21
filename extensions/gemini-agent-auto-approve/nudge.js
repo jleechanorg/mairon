@@ -17,6 +17,7 @@ const NudgeMode = (() => {
     maxAssignments: 20,
     assignmentsJsonMaxBytes: 6500,
     maxLastAtKeys: 50,
+    maxSentByKey: 50,
   };
   const KEYS = {
     enabled: 'nudgeEnabled',
@@ -26,6 +27,8 @@ const NudgeMode = (() => {
     assignments: 'nudgeAssignments',
     lastAt: 'nudgeLastAt',
     lastAtByKey: 'nudgeLastAtByKey',
+    sentCount: 'nudgeSentCount',
+    sentByKey: 'nudgeSentByKey',
   };
   const STORAGE_AREA = 'sync';
   const CHECK_MS = 5000;
@@ -231,6 +234,35 @@ const NudgeMode = (() => {
     return out;
   }
 
+  function sanitizeCount(raw) {
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  function sanitizeSentByKey(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    const entries = Object.entries(raw)
+      .map(([k, v]) => [normalizeTargetKey(k), sanitizeCount(v)])
+      .filter(([k, v]) => k && !UNSAFE_KEYS.has(k) && v > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, LIMITS.maxSentByKey);
+    for (const [k, v] of entries) out[k] = v;
+    return out;
+  }
+
+  function incrementSentMap(raw, pk) {
+    const clean = sanitizeSentByKey(raw);
+    if (!pk || UNSAFE_KEYS.has(pk)) return clean;
+    const nextVal = (hasOwn(clean, pk) ? clean[pk] : 0) + 1;
+    if (!hasOwn(clean, pk) && Object.keys(clean).length >= LIMITS.maxSentByKey) {
+      const drop = Object.entries(clean).sort((a, b) => a[1] - b[1])[0];
+      if (drop) delete clean[drop[0]];
+    }
+    clean[pk] = nextVal;
+    return clean;
+  }
+
   const DEFAULT_COMPOSER_SELECTORS = ['div[contenteditable="true"]', 'textarea'];
   const DEFAULT_SEND_SELECTORS = ['button[aria-label*="Send" i]', 'button[type="submit"]'];
 
@@ -409,6 +441,20 @@ const NudgeMode = (() => {
       try { store.local.set(patch); } catch (_) {}
     }
 
+    function recordSent(pk) {
+      return Promise.resolve(store.local.get({ [KEYS.sentCount]: 0, [KEYS.sentByKey]: {} }))
+        .then((raw) => {
+          const nextCount = sanitizeCount(raw && raw[KEYS.sentCount]) + 1;
+          const patch = { [KEYS.sentCount]: nextCount };
+          if (pk && !UNSAFE_KEYS.has(pk)) {
+            patch[KEYS.sentByKey] = incrementSentMap(raw && raw[KEYS.sentByKey], pk);
+          }
+          try { store.local.set(patch); } catch (_) {}
+          return nextCount;
+        })
+        .catch(() => null);
+    }
+
     function check() {
       if (!loaded) return;
       const ctx = currentContext();
@@ -423,7 +469,9 @@ const NudgeMode = (() => {
       if (due(settings, currentLast, Date.now())) {
         writeLastAt(pk, Date.now());
         // No visible toast: the sent message itself (in the chat) is the feedback.
-        Promise.resolve(sendMessage(ctx, message(settings, ctx))).catch(() => {});
+        Promise.resolve(sendMessage(ctx, message(settings, ctx))).then((result) => {
+          if (result && result.ok) return recordSent(pk);
+        }).catch(() => {});
       }
     }
 
@@ -477,9 +525,13 @@ const NudgeMode = (() => {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }
-        writeLastAt(activePageKey(ctx), Date.now());
+        const pk = activePageKey(ctx);
+        writeLastAt(pk, Date.now());
         Promise.resolve(sendMessage(ctx, message(settings, ctx))).then((result) => {
-          sendResponse({ ok: !!result.ok, method: result.method || null, reason: result.reason || null });
+          const ok = !!(result && result.ok);
+          const reply = () => sendResponse({ ok, method: (result && result.method) || null, reason: (result && result.reason) || null });
+          if (ok) return recordSent(pk).then(reply, reply);
+          reply();
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;
       };
@@ -514,14 +566,44 @@ const NudgeMode = (() => {
     const assignJson = $('nudgeAssignmentsJson');
     const assignImport = $('nudgeAssignmentsImport');
     const assignExport = $('nudgeAssignmentsExport');
+    const sentCountEl = $('nudgeSentCount');
 
     let state = sanitize(DEFAULTS);
+    let sentCount = 0;
+    let sentByKey = {};
     let activeTab = { url: '', title: '' };
     let keyTouched = false;
     let customTimer = null;
     let assignTimer = null;
 
     const setAssignStatus = (text) => { if (assignStatus) assignStatus.textContent = text; };
+
+    function activeSentKey() {
+      if (!opts.skipUrlPrefill) return pageKey(activeTab.url);
+      const raw = normalizeTargetKey((assignKey && assignKey.value) || '');
+      if (!raw) return '';
+      if (hasOwn(sentByKey, raw)) return raw;
+      const prefixed = normalizeTargetKey('whatsapp:' + raw);
+      return (prefixed && hasOwn(sentByKey, prefixed)) ? prefixed : '';
+    }
+
+    function renderSentCount() {
+      if (!sentCountEl) return;
+      const k = activeSentKey();
+      const here = (k && hasOwn(sentByKey, k)) ? sentByKey[k] : 0;
+      sentCountEl.textContent = here > 0
+        ? 'Nudges sent: ' + sentCount + ' (' + here + ' here)'
+        : 'Nudges sent: ' + sentCount;
+    }
+
+    function loadSentCount() {
+      if (!sentCountEl || !chrome.storage.local || !chrome.storage.local.get) return;
+      chrome.storage.local.get({ [KEYS.sentCount]: 0, [KEYS.sentByKey]: {} }, (raw) => {
+        sentCount = sanitizeCount(raw && raw[KEYS.sentCount]);
+        sentByKey = sanitizeSentByKey(raw && raw[KEYS.sentByKey]);
+        renderSentCount();
+      });
+    }
 
     function renderAssignmentList() {
       if (!assignList || typeof document.createElement !== 'function') return;
@@ -548,6 +630,7 @@ const NudgeMode = (() => {
           if (assignKey) assignKey.value = key;
           if (assignMsg) assignMsg.value = msg;
           setAssignStatus('Editing ' + key);
+          renderSentCount();
         });
         const del = document.createElement('button');
         del.type = 'button';
@@ -572,6 +655,7 @@ const NudgeMode = (() => {
       const k = normalizeTargetKey(assignKey.value);
       const saved = (k && hasOwn(state.assignments, k) && state.assignments[k]) || '';
       if (assignMsg.value !== saved) assignMsg.value = saved;
+      renderSentCount();
     }
 
     function render(s) {
@@ -586,6 +670,7 @@ const NudgeMode = (() => {
 
     const load = () => chrome.storage[STORAGE_AREA].get(storageDefaults(), (raw) => render(fromStorage(raw)));
     load();
+    loadSentCount();
 
     if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
       try {
@@ -594,6 +679,7 @@ const NudgeMode = (() => {
           if (!tab) return;
           activeTab = { url: tab.url || '', title: tab.title || '' };
           syncAssignmentFieldsFromState();
+          renderSentCount();
         });
       } catch (_) {}
     }
@@ -669,6 +755,7 @@ const NudgeMode = (() => {
       assignKey.addEventListener('input', () => {
         if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; }
         keyTouched = true;
+        renderSentCount();
       });
       assignKey.addEventListener('change', () => {
         if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; }
@@ -676,6 +763,7 @@ const NudgeMode = (() => {
         const k = normalizeTargetKey(assignKey.value);
         if (k) assignKey.value = k;
         if (assignMsg) assignMsg.value = (k && hasOwn(state.assignments, k) && state.assignments[k]) || '';
+        renderSentCount();
       });
     }
     if (assignMsg) {
@@ -722,6 +810,13 @@ const NudgeMode = (() => {
     }
 
     chrome.storage.onChanged.addListener((ch, area) => {
+      if (area === 'local') {
+        let changed = false;
+        if (ch[KEYS.sentCount]) { sentCount = sanitizeCount(ch[KEYS.sentCount].newValue); changed = true; }
+        if (ch[KEYS.sentByKey]) { sentByKey = sanitizeSentByKey(ch[KEYS.sentByKey].newValue); changed = true; }
+        if (changed) renderSentCount();
+        return;
+      }
       if (area !== STORAGE_AREA) return;
       if (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage] || ch[KEYS.assignments]) load();
     });

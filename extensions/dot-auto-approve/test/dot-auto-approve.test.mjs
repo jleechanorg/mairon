@@ -55,7 +55,7 @@ test("popup.html loads shared.js and popup.js with valid closing script tags", (
   const html = read("popup.html");
   assert.ok(!html.includes("<\\/script>"), "popup.html must not contain escaped closing script tags");
   for (const src of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "popup.js"]) assert.ok(html.includes('<script src="' + src + '"><\/script>'), "popup.html must load " + src);
-  for (const id of ["enabled", "preferAlways", "cooldownMs", "status", "nudgeEnabled", "nudgeEveryMin", "nudgeWindowHours", "nudgeSendNow", "nudgeSendStatus"]) assert.ok(html.includes('id="' + id + '"'), id);
+  for (const id of ["enabled", "preferAlways", "cooldownMs", "status", "nudgeEnabled", "nudgeEveryMin", "nudgeWindowHours", "nudgeSendNow", "nudgeSendStatus", "nudgeSentCount"]) assert.ok(html.includes('id="' + id + '"'), id);
   assert.ok(/name="mode" value="all"/.test(html) && /name="mode" value="strict"/.test(html));
 });
 
@@ -324,6 +324,7 @@ test("browser: nudge sends the message into the chat composer with no toast", { 
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
     assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to 6 internal workers\. Do not stop\./);
+    assert.equal(await evaluate("window.__store.local.nudgeSentCount"), 1, "sent counter incremented");
 
   });
 });
@@ -336,6 +337,7 @@ test("browser: nudge does not overwrite an unsent composer draft", { skip: noBro
     await sleep(2500);
     assert.deepEqual(await evaluate("window.__sent.slice()"), [], "no send while a draft is present");
     assert.equal(await evaluate("document.getElementById('composer').textContent"), "my draft");
+    assert.equal(await evaluate("window.__store.local.nudgeSentCount || 0"), 0, "counter stays 0 when skipped due to draft");
 
   });
 });

@@ -55,7 +55,7 @@ test("popup.html loads shared.js and popup.js with valid closing script tags", (
   const html = read("popup.html");
   assert.ok(!html.includes("<\\/script>"), "popup.html must not contain escaped closing script tags");
   for (const src of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "popup.js"]) assert.ok(html.includes('<script src="' + src + '"><\/script>'), "popup.html must load " + src);
-  for (const id of ["enabled", "preferAlways", "cooldownMs", "status", "nudgeEnabled", "nudgeEveryMin", "nudgeWindowHours", "nudgeSendNow", "nudgeSendStatus"]) assert.ok(html.includes('id="' + id + '"'), id);
+  for (const id of ["enabled", "preferAlways", "cooldownMs", "status", "nudgeEnabled", "nudgeEveryMin", "nudgeWindowHours", "nudgeSendNow", "nudgeSendStatus", "nudgeSentCount"]) assert.ok(html.includes('id="' + id + '"'), id);
   assert.ok(/name="mode" value="all"/.test(html) && /name="mode" value="strict"/.test(html));
 });
 

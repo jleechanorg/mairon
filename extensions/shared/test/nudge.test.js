@@ -138,6 +138,8 @@ test('keys used by content and popup are shared constants', () => {
   assert.equal(N.KEYS.assignments, 'nudgeAssignments');
   assert.equal(N.KEYS.lastAt, 'nudgeLastAt');
   assert.equal(N.KEYS.lastAtByKey, 'nudgeLastAtByKey');
+  assert.equal(N.KEYS.sentCount, 'nudgeSentCount');
+  assert.equal(N.KEYS.sentByKey, 'nudgeSentByKey');
   assert.equal(N.STORAGE_AREA, 'sync');
 });
 
@@ -165,6 +167,7 @@ test('all five extensions ship identical nudge.js in their content scripts and p
       'nudgeAssignmentsJson',
       'nudgeAssignmentsImport',
       'nudgeAssignmentsExport',
+      'nudgeSentCount',
     ]) {
       assert.ok(popup.includes('id="' + id + '"'), ext + ' popup has #' + id);
     }
@@ -356,11 +359,12 @@ test('content runtime ignores premature check() before initial storage hydration
   const win = { location: { href: 'https://web.whatsapp.com/' } };
   let activeChat = 'Personal Friend';
   let onMessage = null;
+  let firstLocalGet = true;
   const chrome = {
     runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
     storage: {
       sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
-      local: { get: (d) => new Promise((r) => { resolveLocal = () => r({ ...d, ...localStore }); }), set: (o) => { setCalls.push(o); Object.assign(localStore, o); } },
+      local: { get: (d) => { if (firstLocalGet) { firstLocalGet = false; return new Promise((r) => { resolveLocal = () => r({ ...d, ...localStore }); }); } return Promise.resolve({ ...d, ...localStore }); }, set: (o) => { setCalls.push(o); Object.assign(localStore, o); } },
       onChanged: { addListener: () => {} },
     },
   };
@@ -391,6 +395,9 @@ test('content runtime ignores premature check() before initial storage hydration
   assert.equal(ok.ok, true);
   // Existing G2 timestamp in nudgeLastAtByKey was preserved, never wiped.
   assert.equal(localStore.nudgeLastAtByKey['https://gemini.google.com/agent'], 123456);
+  // Blocked personal chat did not increment; allowed chat incremented once.
+  assert.equal(localStore.nudgeSentCount, 1);
+  assert.equal(localStore.nudgeSentByKey.instinct, 1);
   handle.stop();
 });
 
@@ -496,6 +503,139 @@ test('content runtime answers the nudge-now message by sending and replying with
   assert.equal(sendBtn.clicked, true);
   // Composer was cleared by the mock send, proving the submit was confirmed.
   assert.equal(comp.textContent, '');
+});
+
+test('nudge-sent counter: starts at 0, increments only on confirmed send, tracks per-key in storage.local, and updates popup live', async () => {
+  const listeners = [];
+  const syncStore = {
+    nudgeEnabled: true,
+    nudgeEveryMin: 10,
+    nudgeWindowHours: 4,
+    nudgeAssignments: {
+      'https://gemini.google.com/u/1/agent': 'G1 task',
+      'https://gemini.google.com/agent': 'G2 task',
+    },
+  };
+  const localStore = {};
+  let hasComposer = true;
+  let draftText = '';
+  const comp = {
+    tagName: 'DIV',
+    isConnected: true,
+    get textContent() { return draftText; },
+    set textContent(v) { draftText = v; },
+    get innerText() { return draftText; },
+    getBoundingClientRect: () => ({ width: 10, height: 10 }),
+    getAttribute: () => null,
+    focus() {},
+    dispatchEvent() {},
+    querySelectorAll: () => [],
+  };
+  const sendBtn = {
+    tagName: 'BUTTON',
+    isConnected: true,
+    disabled: false,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ width: 10, height: 10 }),
+    querySelectorAll: () => [],
+    click() { draftText = ''; },
+  };
+  const document = {
+    title: 'Gemini',
+    documentElement: { querySelectorAll: () => [], appendChild() {} },
+    getElementById: () => null,
+    querySelectorAll: (sel) => {
+      if (String(sel).includes('contenteditable')) return hasComposer ? [comp] : [];
+      if (String(sel).includes('Send')) return [sendBtn];
+      return [];
+    },
+  };
+  const win = { location: { href: 'https://gemini.google.com/u/1/agent?pageId=none' } };
+  let onMessage = null;
+  const localSet = (o) => {
+    const ch = {};
+    for (const k of Object.keys(o)) {
+      ch[k] = { oldValue: localStore[k], newValue: o[k] };
+      localStore[k] = o[k];
+    }
+    for (const l of listeners) l(ch, 'local');
+  };
+  const chrome = {
+    runtime: { lastError: null, onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    storage: {
+      sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(syncStore, o) },
+      local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: localSet },
+      onChanged: { addListener: (f) => listeners.push(f) },
+    },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: mod, exports: mod.exports, globalThis: {}, chrome, document, window: win, URL, Date,
+    Number, Math, Promise, Object, Array, Buffer, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+  });
+  const handle = mod.exports.attachContentScript({ marker: 'gemini-agent-auto-approve' });
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Popup starts at 0 before any nudge is sent.
+  const els = {};
+  const mkEl = (id) => (els[id] = els[id] || { id, checked: false, value: '', textContent: '', style: {}, children: [], listeners: {}, addEventListener(t, f) { this.listeners[t] = f; }, appendChild(c) { this.children.push(c); } });
+  const popupChrome = {
+    runtime: { lastError: null },
+    tabs: { query: (q, cb) => cb([{ id: 1, url: 'https://gemini.google.com/u/1/agent?pageId=none', title: 'Gemini' }]) },
+    storage: {
+      sync: chrome.storage.sync,
+      local: chrome.storage.local,
+      onChanged: { addListener: (f) => listeners.push(f) },
+    },
+  };
+  const popupMod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: popupMod, exports: popupMod.exports, globalThis: {}, chrome: popupChrome,
+    document: { getElementById: mkEl, createElement: () => mkEl(''), querySelectorAll: () => [] },
+    URL, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+  });
+  popupMod.exports.attachPopup();
+  assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 0');
+
+  // Failed sends (composer draft, missing composer) do NOT increment the counter.
+  draftText = 'unsent user draft';
+  const rDraft = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(rDraft.ok, false);
+  assert.equal(rDraft.reason, 'composer draft');
+  assert.equal(localStore.nudgeSentCount, undefined);
+  assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 0');
+
+  draftText = '';
+  hasComposer = false;
+  const rMissing = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(rMissing.ok, false);
+  assert.equal(rMissing.reason, 'no composer');
+  assert.equal(localStore.nudgeSentCount, undefined);
+  assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 0');
+
+  // Confirmed send on G1 increments total and G1 key, and updates the popup live.
+  hasComposer = true;
+  const r1 = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(r1.ok, true);
+  assert.equal(localStore.nudgeSentCount, 1);
+  assert.equal(localStore.nudgeSentByKey['https://gemini.google.com/u/1/agent'], 1);
+  assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 1 (1 here)');
+
+  // Confirmed send on G2 increments total to 2, keeps G1 at 1, and popup shows total 2 (1 here for G1).
+  win.location.href = 'https://gemini.google.com/agent?pageId=none';
+  const r2 = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(r2.ok, true);
+  assert.equal(localStore.nudgeSentCount, 2);
+  assert.equal(localStore.nudgeSentByKey['https://gemini.google.com/u/1/agent'], 1);
+  assert.equal(localStore.nudgeSentByKey['https://gemini.google.com/agent'], 1);
+  assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 2 (1 here)');
+
+  // Nothing leaked into chrome.storage.sync.
+  assert.equal(syncStore.nudgeSentCount, undefined);
+  assert.equal(syncStore.nudgeSentByKey, undefined);
+  handle.stop();
 });
 
 

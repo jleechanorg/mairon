@@ -138,6 +138,7 @@ consolidate existing wording instead of appending unboundedly. Preserve the rule
 ## Fleet roles and instruction files
 
 - **End-to-end PR drivers:** Instinct and Gemini Agent own coding plus `/pr` progression through Stage 5 `FINAL_READY`. Local cmux coding lanes may also own the full lifecycle.
+- **Gemini Agent 2** can take independent P0 coding when Instinct or Dots are delayed. In Aside, verify the separate test account at `/agent` (local alias `u2`). Count the account once across tabs. Its standalone Python passed independent tests. Confirm repository access and writer custody before assigning branch work.
 - Muse and Duet remain reviewers and backup coders within their existing permissions.
 - **One-shot coders and reviewers:** jlc-wa, jlc-mini and dot-secondary take bounded coding slices with a clear handoff, or provide independent `/cs` and Stage 5 reviews. Never assign them a multi-stage PR-driving loop. A reviewer cannot review work it authored.
 - **Transfer parked PRs.** When moving multi-stage work from a Dot, verify the exact branch and head, current writer, last concrete action, review state and blockers first. The current owner finishes or hands off the in-flight unit; assign one new lifecycle driver, confirm pickup and preserve evidence. Never duplicate a writer or carry approval across a changed head.

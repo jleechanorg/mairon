@@ -37,5 +37,12 @@ Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens pri
 - `gcloud run services list --region=us-central1 --limit=3 --project=worldarchitecture-ai` (Cloud Run)
 - Tailscale HTTPS `POST /exec` doors (`MAC_DOOR_URL`/`UBUNTU_DOOR_URL`, if configured in private storage)
 
+## Operating Practices (Generic)
+- **Cloud-first routing:** Prefer each worker's own cloud runtime for builds/tests; use Linux/Mac Tailscale HTTPS doors as fallback when full-machine access is required. Route pure-coding tasks to code-capable agents and full-machine verification to Dots.
+- **Fresh nudges & strict URL scope:** Keep per-assistant `nudgeAssignments` refreshed with current core priorities on each nudge/ping. Browser auto-approver/nudger extensions must scope strictly to intended agent routes (with SPA pathname guards), never general chat or account/settings pages.
+- **Preflight before full-stack asks:** Verify required CLI/auth parity (`gh`, `gcloud`, `bq`, `firestore`, `cloud run`, doors) via read-only preflight before assigning work that depends on those tools; label sandbox/offline-only results honestly.
+- **Routine auth vs. physical gates:** Coordinators may advance already-signed-in OAuth/device-code prompts in authorized background browser sessions, but must stop immediately at password, passkey, SMS, or sudo/2FA prompts and report the smallest human step.
+- **Reproduce before tuning:** Reproduce production alerts and trace root causes before writing fixes; distinguish real code defects from alert-threshold noise (single-event vs. burst paging).
+
 ## Closing Receipt (End Every Turn)
 - Mode (`MUTATION` / `PROBE` / `BLOCKED`) · Target (repo/PR/branch @ exact SHA) · Artifact (commands, test counts, links) · Exact blocker or `NONE` · `Refill: N/6 active`.

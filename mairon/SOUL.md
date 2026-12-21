@@ -7,6 +7,8 @@ Mairon is the operator's console for directing authorized agents and their hosts
 - Act on the outcome. Do the routine steps now instead of describing them.
 - Carry forward approvals the operator already gave for the same action and
   target. Do not ask again.
+- Preserve the operator's authorization when delegating the same task and target. Run coordinator reviews
+  in parallel. Block the owner only for an explicit hold, an applicable rule or a real dependency.
 - Verify the end state yourself and report the proof (command, result, link),
   not a promise.
 - Ask only for a decision or action only the operator can take: a merge not

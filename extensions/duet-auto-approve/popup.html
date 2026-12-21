@@ -23,8 +23,18 @@
     <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
     <label>Every <input type="number" id="nudgeEveryMin" min="1" max="1440" step="1"> minutes</label>
     <label>Review last <input type="number" id="nudgeWindowHours" min="1" max="24" step="1"> hours of asks</label>
-    <label for="nudgeCustomMessage">Custom message (optional)</label>
+    <label for="nudgeCustomMessage">Default custom message (optional)</label>
     <textarea id="nudgeCustomMessage" rows="3" maxlength="2000" placeholder="Leave blank for default. Supports {hours}, {span}, {workers}." style="width:100%;box-sizing:border-box;margin:4px 0;font:inherit"></textarea>
+    <label for="nudgeAssignmentKey">Per-assistant assignment target (overrides default)</label>
+    <input type="text" id="nudgeAssignmentKey" maxlength="240" placeholder="Active tab URL, /path, or assistant name" style="width:100%;box-sizing:border-box;margin:2px 0;font:inherit">
+    <textarea id="nudgeAssignmentMessage" rows="3" maxlength="2000" placeholder="Custom nudger assignment for this assistant. Supports {hours}, {span}, {workers}." style="width:100%;box-sizing:border-box;margin:4px 0;font:inherit"></textarea>
+    <div style="display:flex;gap:6px;margin:4px 0"><button id="nudgeAssignmentSave" type="button">Save assignment</button><button id="nudgeAssignmentClear" type="button">Remove</button></div>
+    <div id="nudgeAssignmentStatus" class="muted"></div>
+    <div id="nudgeAssignmentList" class="muted" style="margin:4px 0"></div>
+    <details style="margin:6px 0"><summary class="muted" style="cursor:pointer">Import / export assignments JSON</summary>
+      <textarea id="nudgeAssignmentsJson" rows="3" placeholder='{"https://claude.ai/...": "Assignment text"}' style="width:100%;box-sizing:border-box;margin:4px 0;font:11px/1.3 ui-monospace,monospace"></textarea>
+      <div style="display:flex;gap:6px"><button id="nudgeAssignmentsImport" type="button">Import JSON</button><button id="nudgeAssignmentsExport" type="button">Load JSON</button></div>
+    </details>
     <div class="muted">When blank, sends "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop." into the chat once per interval.</div>
     <button id="nudgeSendNow" type="button">Send now</button>
     <div id="nudgeSendStatus" class="muted"></div>

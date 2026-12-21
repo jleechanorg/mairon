@@ -3,17 +3,29 @@
 // Shared optional nudge mode for all auto-approve extensions.
 // When enabled, once every N minutes (default 20) it types and sends a message into the
 // page's chat composer: review the last H hours (default 4) of asks and keep working until
-// the goals are truly complete.
+// the goals are truly complete, or send a configured global / per-assistant custom message.
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
-  const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' };
-  const LIMITS = { everyMinMin: 1, everyMinMax: 1440, windowHoursMin: 1, windowHoursMax: 24, customMessageMax: 2000 };
+  const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} };
+  const LIMITS = {
+    everyMinMin: 1,
+    everyMinMax: 1440,
+    windowHoursMin: 1,
+    windowHoursMax: 24,
+    customMessageMax: 2000,
+    assignmentKeyMax: 240,
+    maxAssignments: 20,
+    assignmentsJsonMaxBytes: 6500,
+    maxLastAtKeys: 50,
+  };
   const KEYS = {
     enabled: 'nudgeEnabled',
     everyMin: 'nudgeEveryMin',
     windowHours: 'nudgeWindowHours',
     customMessage: 'nudgeCustomMessage',
+    assignments: 'nudgeAssignments',
     lastAt: 'nudgeLastAt',
+    lastAtByKey: 'nudgeLastAtByKey',
   };
   const STORAGE_AREA = 'sync';
   const CHECK_MS = 5000;
@@ -25,18 +37,137 @@ const NudgeMode = (() => {
     return Math.min(max, Math.max(min, Math.round(n)));
   }
 
+  function utf8Bytes(str) {
+    if (typeof TextEncoder === 'function') return new TextEncoder().encode(str).length;
+    try { return unescape(encodeURIComponent(str)).length; } catch (_) { return String(str).length * 2; }
+  }
+
+  function normalizeTargetKey(raw) {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\//i.test(trimmed)) {
+      try {
+        const u = new URL(trimmed);
+        const p = u.pathname.replace(/\/+$/, '');
+        return (u.origin.toLowerCase() + (p ? p.toLowerCase() : '')).slice(0, LIMITS.assignmentKeyMax);
+      } catch (_) {
+        return trimmed.toLowerCase().slice(0, LIMITS.assignmentKeyMax);
+      }
+    }
+    if (trimmed.startsWith('/')) {
+      const noQuery = trimmed.split(/[?#]/)[0];
+      const clean = noQuery === '/' ? '/' : noQuery.replace(/\/+$/, '') || '/';
+      return clean.toLowerCase().slice(0, LIMITS.assignmentKeyMax);
+    }
+    return trimmed.replace(/\s+/g, ' ').toLowerCase().slice(0, LIMITS.assignmentKeyMax);
+  }
+
+  function pageKey(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!/^https?:\/\//i.test(trimmed)) return '';
+    try {
+      const u = new URL(trimmed);
+      const p = u.pathname.replace(/\/+$/, '');
+      return (u.origin.toLowerCase() + (p ? p.toLowerCase() : '')).slice(0, LIMITS.assignmentKeyMax);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+  function sanitizeAssignments(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(raw)) {
+      if (count >= LIMITS.maxAssignments) break;
+      const key = normalizeTargetKey(rawKey);
+      if (!key || UNSAFE_KEYS.has(key) || typeof rawVal !== 'string') continue;
+      const msg = rawVal.trim().slice(0, LIMITS.customMessageMax);
+      if (!msg) continue;
+      const candidate = { ...out, [key]: msg };
+      if (utf8Bytes(JSON.stringify(candidate)) > LIMITS.assignmentsJsonMaxBytes) continue;
+      if (!hasOwn(out, key)) count++;
+      out[key] = msg;
+    }
+    return out;
+  }
+
   function sanitize(raw) {
-    const out = { ...DEFAULTS };
+    const out = { ...DEFAULTS, assignments: {} };
     if (!raw || typeof raw !== 'object') return out;
     if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
     out.everyMin = clampInt(raw.everyMin, LIMITS.everyMinMin, LIMITS.everyMinMax, DEFAULTS.everyMin);
     out.windowHours = clampInt(raw.windowHours, LIMITS.windowHoursMin, LIMITS.windowHoursMax, DEFAULTS.windowHours);
     if (typeof raw.customMessage === 'string') out.customMessage = raw.customMessage.trim().slice(0, LIMITS.customMessageMax);
+    if (raw.assignments && typeof raw.assignments === 'object' && !Array.isArray(raw.assignments)) {
+      out.assignments = sanitizeAssignments(raw.assignments);
+    }
     return out;
   }
 
   function storageDefaults() {
     return toStorage(DEFAULTS);
+  }
+
+  function pickBestMatch(candidates) {
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => (b.key.length - a.key.length) || a.key.localeCompare(b.key));
+    return candidates[0];
+  }
+
+  // Resolve the highest-precedence per-assistant assignment for { url, title }.
+  // Precedence: exact normalized URL > path-boundary URL prefix > path/URL match > title match.
+  function resolveAssignment(settings, options) {
+    const s = sanitize(settings);
+    const entries = Object.entries(s.assignments);
+    if (!entries.length) return null;
+    const opts = options || {};
+    const url = typeof opts.url === 'string' ? opts.url.trim() : '';
+    const title = typeof opts.title === 'string' ? opts.title.trim() : '';
+    if (!url && !title) return null;
+    const pk = pageKey(url);
+    const hrefLower = url.toLowerCase();
+    const titleLower = title.toLowerCase();
+    let pathname = '';
+    if (pk) {
+      try {
+        const p = new URL(url).pathname.replace(/\/+$/, '');
+        pathname = (p || '/').toLowerCase();
+      } catch (_) {}
+    }
+
+    const tier1 = [];
+    const tier2 = [];
+    const tier3 = [];
+    const tier4 = [];
+    for (const [key, msg] of entries) {
+      const isUrl = /^https?:\/\//.test(key);
+      const isPath = key.startsWith('/');
+      if (pk && key === pk) {
+        tier1.push({ key, message: msg });
+      } else if (pk && isUrl && pk.startsWith(key + '/')) {
+        tier2.push({ key, message: msg });
+      } else if (isPath && pathname && (pathname === key || (key === '/' ? true : pathname.startsWith(key + '/')))) {
+        tier3.push({ key, message: msg });
+      } else if (!isUrl && !isPath && hrefLower && hrefLower.includes(key)) {
+        tier3.push({ key, message: msg });
+      } else if (!isUrl && !isPath && titleLower && titleLower.includes(key)) {
+        tier4.push({ key, message: msg });
+      }
+    }
+    return pickBestMatch(tier1) || pickBestMatch(tier2) || pickBestMatch(tier3) || pickBestMatch(tier4);
+  }
+
+  function applyPlaceholders(template, windowHours, span, workers) {
+    return template
+      .replace(/\{hours\}/g, String(windowHours))
+      .replace(/\{span\}/g, span)
+      .replace(/\{workers\}/g, workers > 0 ? String(workers) : '');
   }
 
   function message(settings, options) {
@@ -45,11 +176,10 @@ const NudgeMode = (() => {
     const opts = options || {};
     const rawWorkers = Number(opts.workers);
     const workers = Number.isFinite(rawWorkers) && rawWorkers > 0 ? clampInt(rawWorkers, 1, 64, 0) : 0;
-    if (s.customMessage) {
-      return s.customMessage
-        .replace(/\{hours\}/g, String(s.windowHours))
-        .replace(/\{span\}/g, span)
-        .replace(/\{workers\}/g, workers > 0 ? String(workers) : '');
+    const matched = resolveAssignment(s, opts);
+    const template = (matched && matched.message) || s.customMessage;
+    if (template) {
+      return applyPlaceholders(template, s.windowHours, span, workers);
     }
     if (workers > 0) {
       return 'Look at your last ' + span + ' of asks and keep working until goals are truly complete. The main worker should not do work; delegate to ' + workers + ' internal workers. Do not stop.';
@@ -74,6 +204,7 @@ const NudgeMode = (() => {
       everyMin: r[KEYS.everyMin],
       windowHours: r[KEYS.windowHours],
       customMessage: r[KEYS.customMessage],
+      assignments: r[KEYS.assignments],
     });
   }
 
@@ -84,7 +215,20 @@ const NudgeMode = (() => {
       [KEYS.everyMin]: s.everyMin,
       [KEYS.windowHours]: s.windowHours,
       [KEYS.customMessage]: s.customMessage,
+      [KEYS.assignments]: s.assignments,
     };
+  }
+
+  function sanitizeLastAtMap(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    const entries = Object.entries(raw)
+      .map(([k, v]) => [normalizeTargetKey(k), Number(v)])
+      .filter(([k, v]) => k && !UNSAFE_KEYS.has(k) && Number.isFinite(v) && v > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, LIMITS.maxLastAtKeys);
+    for (const [k, v] of entries) out[k] = v;
+    return out;
   }
 
   const DEFAULT_COMPOSER_SELECTORS = ['div[contenteditable="true"]', 'textarea'];
@@ -217,57 +361,100 @@ const NudgeMode = (() => {
     return { ok: false, reason: 'send not confirmed' };
   }
 
-  // Content-script mount. options: { marker, composerSelectors, sendButtonSelectors }
+  // Content-script mount. options: { marker, composerSelectors, sendButtonSelectors, workers }
   function attachContentScript(options) {
     const opts = options || {};
-    const marker = opts.marker || 'auto-approve';
     const hasChrome = typeof chrome !== 'undefined' && chrome.storage;
     if (!hasChrome) return null;
     const store = chrome.storage;
-    let settings = { ...DEFAULTS };
+    let settings = sanitize(DEFAULTS);
     let lastAt = 0;
+    let lastAtByKey = {};
+    let loaded = false;
     let timer = null;
+
+    function currentContext() {
+      const url = (typeof window !== 'undefined' && window.location && typeof window.location.href === 'string')
+        ? window.location.href
+        : (typeof opts.url === 'string' ? opts.url : '');
+      const title = (typeof opts.getTitle === 'function' ? String(opts.getTitle() || '') : '')
+        || ((typeof document !== 'undefined' && typeof document.title === 'string') ? document.title : '')
+        || (typeof opts.title === 'string' ? opts.title : '');
+      return { ...opts, url, title };
+    }
+
+    function activePageKey(ctx) {
+      if (typeof opts.getTargetKey === 'function') {
+        const customKey = normalizeTargetKey(opts.getTargetKey(ctx));
+        if (customKey) return customKey;
+      }
+      return pageKey(ctx && ctx.url);
+    }
+
+    function readLastAt(pk) {
+      if (pk) return (hasOwn(lastAtByKey, pk) ? Number(lastAtByKey[pk]) : 0) || 0;
+      return lastAt;
+    }
+
+    function writeLastAt(pk, ts) {
+      lastAt = ts;
+      const patch = { [KEYS.lastAt]: ts };
+      if (pk && !UNSAFE_KEYS.has(pk)) {
+        lastAtByKey = sanitizeLastAtMap({ ...lastAtByKey, [pk]: ts });
+        patch[KEYS.lastAtByKey] = lastAtByKey;
+      }
+      try { store.local.set(patch); } catch (_) {}
+    }
+
     function check() {
-      if (!lastAt) {
-        // First run: start the clock now instead of firing immediately when nudge is enabled.
-        lastAt = Date.now();
-        try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
+      if (!loaded) return;
+      const ctx = currentContext();
+      const pk = activePageKey(ctx);
+      if (opts.requireAssignment && !resolveAssignment(settings, ctx)) return;
+      const currentLast = readLastAt(pk);
+      if (!currentLast) {
+        // First run for this assistant/page: start the clock now instead of firing immediately.
+        writeLastAt(pk, Date.now());
         return;
       }
-      if (due(settings, lastAt, Date.now())) {
-        lastAt = Date.now();
-        try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
+      if (due(settings, currentLast, Date.now())) {
+        writeLastAt(pk, Date.now());
         // No visible toast: the sent message itself (in the chat) is the feedback.
-        Promise.resolve(sendMessage(opts, message(settings, opts))).catch(() => {});
+        Promise.resolve(sendMessage(ctx, message(settings, ctx))).catch(() => {});
       }
     }
 
     Promise.all([
       store[STORAGE_AREA].get(storageDefaults()),
-      store.local.get({ [KEYS.lastAt]: 0 }),
+      store.local.get({ [KEYS.lastAt]: 0, [KEYS.lastAtByKey]: {} }),
     ]).then(([rawSettings, rawLocal]) => {
       settings = fromStorage(rawSettings);
       lastAt = Number(rawLocal && rawLocal[KEYS.lastAt]) || 0;
+      lastAtByKey = sanitizeLastAtMap(rawLocal && rawLocal[KEYS.lastAtByKey]);
+      loaded = true;
       check();
-    }).catch(() => {});
+    }).catch(() => { loaded = true; });
     if (store.onChanged && store.onChanged.addListener) {
       store.onChanged.addListener((ch, area) => {
-        if (area === STORAGE_AREA && (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage])) {
+        if (area === STORAGE_AREA && (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage] || ch[KEYS.assignments])) {
           const wasEnabled = settings.enabled;
           const next = { ...settings };
           if (ch[KEYS.enabled]) next.enabled = ch[KEYS.enabled].newValue;
           if (ch[KEYS.everyMin]) next.everyMin = ch[KEYS.everyMin].newValue;
           if (ch[KEYS.windowHours]) next.windowHours = ch[KEYS.windowHours].newValue;
           if (ch[KEYS.customMessage]) next.customMessage = ch[KEYS.customMessage].newValue;
+          if (ch[KEYS.assignments]) next.assignments = ch[KEYS.assignments].newValue;
           settings = sanitize(next);
           // Re-enabling starts a fresh interval instead of firing right away.
-          if (!wasEnabled && settings.enabled) {
-            lastAt = Date.now();
-            try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
+          if (loaded && !wasEnabled && settings.enabled) {
+            writeLastAt(activePageKey(currentContext()), Date.now());
           }
           check();
         }
-        if (area === 'local' && ch[KEYS.lastAt]) lastAt = Number(ch[KEYS.lastAt].newValue) || 0;
+        if (area === 'local') {
+          if (ch[KEYS.lastAt]) lastAt = Number(ch[KEYS.lastAt].newValue) || 0;
+          if (ch[KEYS.lastAtByKey]) lastAtByKey = sanitizeLastAtMap(ch[KEYS.lastAtByKey].newValue);
+        }
       });
     }
     timer = setInterval(check, CHECK_MS);
@@ -276,12 +463,19 @@ const NudgeMode = (() => {
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       onMessage = (msg, sender, sendResponse) => {
         if (!msg || msg.type !== SEND_NOW_TYPE) return undefined;
-        if (typeof msg.customMessage === 'string') {
-          settings = sanitize({ ...settings, customMessage: msg.customMessage });
+        const patch = { ...settings };
+        if (typeof msg.customMessage === 'string') patch.customMessage = msg.customMessage;
+        if (msg.assignments && typeof msg.assignments === 'object' && !Array.isArray(msg.assignments)) {
+          patch.assignments = msg.assignments;
         }
-        lastAt = Date.now();
-        try { store.local.set({ [KEYS.lastAt]: lastAt }); } catch (_) {}
-        Promise.resolve(sendMessage(opts, message(settings, opts))).then((result) => {
+        settings = sanitize(patch);
+        const ctx = currentContext();
+        if (opts.requireAssignment && !resolveAssignment(settings, ctx)) {
+          sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
+          return true;
+        }
+        writeLastAt(activePageKey(ctx), Date.now());
+        Promise.resolve(sendMessage(ctx, message(settings, ctx))).then((result) => {
           sendResponse({ ok: !!result.ok, method: result.method || null, reason: result.reason || null });
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;
@@ -295,7 +489,10 @@ const NudgeMode = (() => {
     return { stop, check };
   }
 
-  // Popup controls: #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours, #nudgeCustomMessage. No-op if absent.
+  // Popup controls: #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours, #nudgeCustomMessage,
+  // plus per-assistant assignment controls (#nudgeAssignmentKey, #nudgeAssignmentMessage,
+  // #nudgeAssignmentSave, #nudgeAssignmentClear, #nudgeAssignmentStatus, #nudgeAssignmentList,
+  // #nudgeAssignmentsJson, #nudgeAssignmentsImport, #nudgeAssignmentsExport). No-op if absent.
   function attachPopup() {
     if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage) return;
     const $ = (id) => document.getElementById(id);
@@ -304,14 +501,98 @@ const NudgeMode = (() => {
     const every = $('nudgeEveryMin');
     const hours = $('nudgeWindowHours');
     const custom = $('nudgeCustomMessage');
-    function render(s) {
-      enabled.checked = !!s.enabled;
-      if (every) every.value = String(s.everyMin);
-      if (hours) hours.value = String(s.windowHours);
-      if (custom && custom.value !== s.customMessage) custom.value = s.customMessage;
+    const assignKey = $('nudgeAssignmentKey');
+    const assignMsg = $('nudgeAssignmentMessage');
+    const assignSave = $('nudgeAssignmentSave');
+    const assignClear = $('nudgeAssignmentClear');
+    const assignStatus = $('nudgeAssignmentStatus');
+    const assignList = $('nudgeAssignmentList');
+    const assignJson = $('nudgeAssignmentsJson');
+    const assignImport = $('nudgeAssignmentsImport');
+    const assignExport = $('nudgeAssignmentsExport');
+
+    let state = sanitize(DEFAULTS);
+    let activeTab = { url: '', title: '' };
+    let keyTouched = false;
+    let customTimer = null;
+    let assignTimer = null;
+
+    const setAssignStatus = (text) => { if (assignStatus) assignStatus.textContent = text; };
+
+    function renderAssignmentList() {
+      if (!assignList || typeof document.createElement !== 'function') return;
+      assignList.textContent = '';
+      const entries = Object.entries(state.assignments);
+      if (!entries.length) {
+        assignList.textContent = 'No per-assistant assignments saved.';
+        return;
+      }
+      const header = document.createElement('div');
+      header.textContent = 'Saved assignments (' + entries.length + '):';
+      assignList.appendChild(header);
+      for (const [key, msg] of entries) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:4px;margin-top:2px';
+        const pick = document.createElement('button');
+        pick.type = 'button';
+        pick.textContent = key.length > 36 ? '...' + key.slice(-33) : key;
+        pick.title = key + '\n' + msg;
+        pick.style.cssText = 'flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;padding:2px 4px';
+        pick.addEventListener('click', () => {
+          if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; saveAssignment(false); }
+          keyTouched = true;
+          if (assignKey) assignKey.value = key;
+          if (assignMsg) assignMsg.value = msg;
+          setAssignStatus('Editing ' + key);
+        });
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = 'Remove assignment for ' + key;
+        del.style.cssText = 'font-size:11px;padding:2px 6px';
+        del.addEventListener('click', () => removeAssignment(key));
+        row.appendChild(pick);
+        row.appendChild(del);
+        assignList.appendChild(row);
+      }
     }
+
+    function syncAssignmentFieldsFromState() {
+      if (!assignKey || !assignMsg) return;
+      if (!keyTouched) {
+        const matched = resolveAssignment(state, activeTab);
+        const suggested = (matched && matched.key) || pageKey(activeTab.url) || '';
+        if (suggested && assignKey.value !== suggested) assignKey.value = suggested;
+      }
+      const k = normalizeTargetKey(assignKey.value);
+      const saved = (k && hasOwn(state.assignments, k) && state.assignments[k]) || '';
+      if (assignMsg.value !== saved) assignMsg.value = saved;
+    }
+
+    function render(s) {
+      state = sanitize(s);
+      enabled.checked = !!state.enabled;
+      if (every) every.value = String(state.everyMin);
+      if (hours) hours.value = String(state.windowHours);
+      if (custom && custom.value !== state.customMessage) custom.value = state.customMessage;
+      syncAssignmentFieldsFromState();
+      renderAssignmentList();
+    }
+
     const load = () => chrome.storage[STORAGE_AREA].get(storageDefaults(), (raw) => render(fromStorage(raw)));
     load();
+
+    if (typeof chrome !== 'undefined' && chrome.tabs && chrome.tabs.query) {
+      try {
+        chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+          const tab = tabs && tabs[0];
+          if (!tab) return;
+          activeTab = { url: tab.url || '', title: tab.title || '' };
+          syncAssignmentFieldsFromState();
+        });
+      } catch (_) {}
+    }
+
     enabled.addEventListener('change', () => chrome.storage[STORAGE_AREA].set({ [KEYS.enabled]: enabled.checked }));
     if (every) every.addEventListener('change', () => {
       const s = sanitize({ everyMin: Number(every.value) });
@@ -323,24 +604,134 @@ const NudgeMode = (() => {
       hours.value = String(s.windowHours);
       chrome.storage[STORAGE_AREA].set({ [KEYS.windowHours]: s.windowHours });
     });
+
     const saveCustom = () => {
       if (!custom) return;
       const s = sanitize({ customMessage: custom.value });
       if (custom.value !== s.customMessage) custom.value = s.customMessage;
+      state.customMessage = s.customMessage;
       chrome.storage[STORAGE_AREA].set({ [KEYS.customMessage]: s.customMessage });
     };
-    if (custom) custom.addEventListener('change', saveCustom);
+    if (custom) {
+      custom.addEventListener('change', saveCustom);
+      custom.addEventListener('blur', saveCustom);
+      custom.addEventListener('input', () => {
+        if (customTimer) clearTimeout(customTimer);
+        customTimer = setTimeout(() => { customTimer = null; saveCustom(); }, 250);
+      });
+    }
+
+    function saveAssignment(explicit) {
+      if (!assignKey || !assignMsg) return state.assignments;
+      const key = normalizeTargetKey(assignKey.value);
+      const val = String(assignMsg.value || '').trim().slice(0, LIMITS.customMessageMax);
+      if (!key) {
+        if (explicit) setAssignStatus('Enter an assistant URL, /path, or name first.');
+        return state.assignments;
+      }
+      if (assignKey.value !== key) assignKey.value = key;
+      const nextMap = { ...state.assignments };
+      if (val) {
+        nextMap[key] = val;
+      } else {
+        delete nextMap[key];
+      }
+      const sanitized = sanitizeAssignments(nextMap);
+      if (val && !(key in sanitized)) {
+        setAssignStatus('Could not save: sync storage limit (' + LIMITS.assignmentsJsonMaxBytes + ' B / ' + LIMITS.maxAssignments + ' entries).');
+        return state.assignments;
+      }
+      state.assignments = sanitized;
+      chrome.storage[STORAGE_AREA].set({ [KEYS.assignments]: sanitized });
+      renderAssignmentList();
+      if (explicit) setAssignStatus(val ? 'Saved for ' + key : 'Removed ' + key);
+      return sanitized;
+    }
+
+    function removeAssignment(targetKey) {
+      const key = normalizeTargetKey(targetKey || (assignKey && assignKey.value) || '');
+      if (!key) return;
+      const nextMap = { ...state.assignments };
+      delete nextMap[key];
+      state.assignments = sanitizeAssignments(nextMap);
+      if (assignKey && normalizeTargetKey(assignKey.value) === key && assignMsg) assignMsg.value = '';
+      chrome.storage[STORAGE_AREA].set({ [KEYS.assignments]: state.assignments });
+      renderAssignmentList();
+      setAssignStatus('Removed ' + key);
+    }
+
+    if (assignKey) {
+      assignKey.addEventListener('input', () => {
+        if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; }
+        keyTouched = true;
+      });
+      assignKey.addEventListener('change', () => {
+        if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; }
+        keyTouched = true;
+        const k = normalizeTargetKey(assignKey.value);
+        if (k) assignKey.value = k;
+        if (assignMsg) assignMsg.value = (k && hasOwn(state.assignments, k) && state.assignments[k]) || '';
+      });
+    }
+    if (assignMsg) {
+      assignMsg.addEventListener('change', () => saveAssignment(false));
+      assignMsg.addEventListener('blur', () => saveAssignment(false));
+      assignMsg.addEventListener('input', () => {
+        if (assignTimer) clearTimeout(assignTimer);
+        assignTimer = setTimeout(() => { assignTimer = null; saveAssignment(false); }, 250);
+      });
+    }
+    if (assignSave) assignSave.addEventListener('click', () => saveAssignment(true));
+    if (assignClear) assignClear.addEventListener('click', () => removeAssignment());
+
+    if (assignExport && assignJson) {
+      assignExport.addEventListener('click', () => {
+        assignJson.value = JSON.stringify(state.assignments, null, 2);
+        setAssignStatus('Loaded ' + Object.keys(state.assignments).length + ' assignment(s) as JSON.');
+      });
+    }
+    if (assignImport && assignJson) {
+      assignImport.addEventListener('click', () => {
+        const raw = String(assignJson.value || '').trim();
+        if (!raw) { setAssignStatus('Paste a JSON object of { "target": "message" } assignments.'); return; }
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch (_) { setAssignStatus('Invalid JSON.'); return; }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          setAssignStatus('JSON must be an object mapping target URL/name to message.');
+          return;
+        }
+        const merged = { ...state.assignments };
+        for (const [k, v] of Object.entries(parsed)) {
+          const nk = normalizeTargetKey(k);
+          if (!nk) continue;
+          if (typeof v === 'string' && v.trim()) merged[nk] = v;
+          else delete merged[nk];
+        }
+        const sanitized = sanitizeAssignments(merged);
+        state.assignments = sanitized;
+        chrome.storage[STORAGE_AREA].set({ [KEYS.assignments]: sanitized });
+        syncAssignmentFieldsFromState();
+        renderAssignmentList();
+        setAssignStatus('Imported. ' + Object.keys(sanitized).length + ' assignment(s) saved.');
+      });
+    }
+
     chrome.storage.onChanged.addListener((ch, area) => {
       if (area !== STORAGE_AREA) return;
-      if (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage]) load();
+      if (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage] || ch[KEYS.assignments]) load();
     });
+
     const sendNow = $('nudgeSendNow');
     const sendStatus = $('nudgeSendStatus');
     if (sendNow) {
       sendNow.addEventListener('click', () => {
-        const payload = { type: SEND_NOW_TYPE };
-        if (custom) payload.customMessage = sanitize({ customMessage: custom.value }).customMessage;
+        if (customTimer) { clearTimeout(customTimer); customTimer = null; }
+        if (assignTimer) { clearTimeout(assignTimer); assignTimer = null; }
         saveCustom();
+        const currentAssignments = saveAssignment(false);
+        const payload = { type: SEND_NOW_TYPE };
+        if (custom) payload.customMessage = state.customMessage;
+        if (assignKey && assignMsg) payload.assignments = currentAssignments || {};
         if (sendStatus) sendStatus.textContent = 'Sending...';
         const setStatus = (text) => { if (sendStatus) sendStatus.textContent = text; };
         if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.query) { setStatus('No tab access.'); return; }
@@ -361,7 +752,27 @@ const NudgeMode = (() => {
     }
   }
 
-  return { DEFAULTS, LIMITS, KEYS, STORAGE_AREA, SEND_NOW_TYPE, DEFAULT_COMPOSER_SELECTORS, DEFAULT_SEND_SELECTORS, sanitize, message, due, fromStorage, toStorage, sendMessage, attachContentScript, attachPopup };
+  return {
+    DEFAULTS,
+    LIMITS,
+    KEYS,
+    STORAGE_AREA,
+    SEND_NOW_TYPE,
+    DEFAULT_COMPOSER_SELECTORS,
+    DEFAULT_SEND_SELECTORS,
+    normalizeTargetKey,
+    pageKey,
+    sanitizeAssignments,
+    resolveAssignment,
+    sanitize,
+    message,
+    due,
+    fromStorage,
+    toStorage,
+    sendMessage,
+    attachContentScript,
+    attachPopup,
+  };
 })();
 
 if (typeof globalThis !== 'undefined') globalThis.NudgeMode = NudgeMode;

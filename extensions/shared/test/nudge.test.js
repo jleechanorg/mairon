@@ -13,10 +13,66 @@ const SRC = fs.readFileSync(path.join(SHARED_DIR, 'nudge-mode.js'), 'utf8');
 
 const N = require(path.join(SHARED_DIR, 'nudge-mode.js'));
 
-test('defaults: optional (off), every 20 minutes, last 4 hours, blank custom message', () => {
-  assert.deepEqual(N.DEFAULTS, { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
-  assert.deepEqual(N.sanitize({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
-  assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
+test('defaults: optional (off), every 20 minutes, last 4 hours, blank custom message and empty assignments', () => {
+  assert.deepEqual(N.DEFAULTS, { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
+  assert.deepEqual(N.sanitize({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
+  assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
+});
+
+test('per-assistant assignments normalize keys, enforce precedence and quota, and support placeholders', () => {
+  assert.equal(N.pageKey('https://gemini.google.com/u/1/agent?pageId=none'), 'https://gemini.google.com/u/1/agent');
+  assert.equal(N.pageKey('https://chatgpt.com/dots/home/'), 'https://chatgpt.com/dots/home');
+  assert.equal(N.normalizeTargetKey(' /u/1/agent/?foo=1 '), '/u/1/agent');
+  assert.equal(N.normalizeTargetKey('  Dot  Secondary '), 'dot secondary');
+
+  const settings = {
+    windowHours: 4,
+    customMessage: 'Fallback custom ({span})',
+    assignments: {
+      'https://gemini.google.com/u/1/agent?pageId=none': 'G1 Auto Battler ({hours}h)',
+      'https://gemini.google.com/agent': 'G2 Backend Offline ({hours}h)',
+      '/dots/dot-alpha': 'Dot A ({workers}w)',
+      'review queue': 'Title match task',
+    },
+  };
+  // Exact normalized URL beats prefix/path/fallback; query strings are ignored.
+  assert.equal(
+    N.message(settings, { url: 'https://gemini.google.com/u/1/agent?pageId=none&tab=1' }),
+    'G1 Auto Battler (4h)',
+  );
+  // Path boundary: /agent matches /agent and /agent/subtask, not /u/1/agent or /agent2.
+  assert.equal(
+    N.message(settings, { url: 'https://gemini.google.com/agent/task-9' }),
+    'G2 Backend Offline (4h)',
+  );
+  assert.equal(
+    N.message(settings, { url: 'https://gemini.google.com/agent2' }),
+    'Fallback custom (4 hours)',
+  );
+  // Path prefix with workers placeholder.
+  assert.equal(
+    N.message(settings, { url: 'https://chatgpt.com/dots/dot-alpha/thread-1', workers: 6 }),
+    'Dot A (6w)',
+  );
+  // Title fallback for non-URL/non-path keys.
+  assert.equal(
+    N.message(settings, { url: 'https://claude.ai/chat/abc', title: 'Stage 5 Review Queue' }),
+    'Title match task',
+  );
+  // Unmatched page falls back to global customMessage.
+  assert.equal(
+    N.message(settings, { url: 'https://claude.ai/chat/abc', title: 'Other' }),
+    'Fallback custom (4 hours)',
+  );
+  // Prototype keys are rejected safely.
+  const protoAttempt = Object.assign(Object.create(null), { __proto__: 'bad', constructor: 'bad', prototype: 'bad', 'valid-key': 'good' });
+  assert.deepEqual(N.sanitizeAssignments(protoAttempt), { 'valid-key': 'good' });
+  // Quota guard keeps serialized assignments safely under Chrome sync 8192-byte item limit.
+  const huge = {};
+  for (let i = 0; i < 10; i++) huge['https://example.com/a/' + i] = 'x'.repeat(1500);
+  const clamped = N.sanitizeAssignments(huge);
+  assert.ok(Object.keys(clamped).length >= 3 && Object.keys(clamped).length <= 5);
+  assert.ok(Buffer.byteLength(JSON.stringify(clamped), 'utf8') <= N.LIMITS.assignmentsJsonMaxBytes);
 });
 
 test('customMessage overrides default, supports placeholders, trims and clamps', () => {
@@ -61,10 +117,17 @@ test('due: disabled never fires; enabled fires after everyMin minutes since last
 });
 
 test('fromStorage/toStorage round-trip the sync keys', () => {
-  const stored = N.toStorage({ enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge' });
-  assert.deepEqual(stored, { nudgeEnabled: true, nudgeEveryMin: 30, nudgeWindowHours: 6, nudgeCustomMessage: 'Custom nudge' });
-  assert.deepEqual(N.fromStorage(stored), { enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge' });
-  assert.deepEqual(N.fromStorage({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
+  const assignments = { 'https://gemini.google.com/u/1/agent': 'G1 task' };
+  const stored = N.toStorage({ enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge', assignments });
+  assert.deepEqual(stored, {
+    nudgeEnabled: true,
+    nudgeEveryMin: 30,
+    nudgeWindowHours: 6,
+    nudgeCustomMessage: 'Custom nudge',
+    nudgeAssignments: assignments,
+  });
+  assert.deepEqual(N.fromStorage(stored), { enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge', assignments });
+  assert.deepEqual(N.fromStorage({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
 });
 
 test('keys used by content and popup are shared constants', () => {
@@ -72,7 +135,9 @@ test('keys used by content and popup are shared constants', () => {
   assert.equal(N.KEYS.everyMin, 'nudgeEveryMin');
   assert.equal(N.KEYS.windowHours, 'nudgeWindowHours');
   assert.equal(N.KEYS.customMessage, 'nudgeCustomMessage');
+  assert.equal(N.KEYS.assignments, 'nudgeAssignments');
   assert.equal(N.KEYS.lastAt, 'nudgeLastAt');
+  assert.equal(N.KEYS.lastAtByKey, 'nudgeLastAtByKey');
   assert.equal(N.STORAGE_AREA, 'sync');
 });
 
@@ -86,7 +151,21 @@ test('all four extensions ship identical nudge.js in their content scripts and p
     assert.ok(scripts.includes('nudge.js'), ext + ' content script loads nudge.js');
     const popup = fs.readFileSync(path.join(extDir, ext, 'popup.html'), 'utf8');
     assert.ok(popup.includes('<script src="nudge.js"></script>'), ext + ' popup loads nudge.js');
-    for (const id of ['nudgeEnabled', 'nudgeEveryMin', 'nudgeWindowHours', 'nudgeCustomMessage']) {
+    for (const id of [
+      'nudgeEnabled',
+      'nudgeEveryMin',
+      'nudgeWindowHours',
+      'nudgeCustomMessage',
+      'nudgeAssignmentKey',
+      'nudgeAssignmentMessage',
+      'nudgeAssignmentSave',
+      'nudgeAssignmentClear',
+      'nudgeAssignmentStatus',
+      'nudgeAssignmentList',
+      'nudgeAssignmentsJson',
+      'nudgeAssignmentsImport',
+      'nudgeAssignmentsExport',
+    ]) {
       assert.ok(popup.includes('id="' + id + '"'), ext + ' popup has #' + id);
     }
   }
@@ -188,10 +267,195 @@ test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync
   els.nudgeCustomMessage.value = '  Prioritize P0 alerts  '; els.nudgeCustomMessage.listeners.change();
   assert.equal(syncStore.nudgeCustomMessage, 'Prioritize P0 alerts');
   assert.equal(els.nudgeCustomMessage.value, 'Prioritize P0 alerts');
-  // Send now button messages the active tab with the nudge-now type + current customMessage and reports the result.
+  // Send now button messages the active tab with the nudge-now type + current customMessage + assignments and reports the result.
   els.nudgeSendNow.listeners.click();
-  assert.deepEqual(JSON.parse(JSON.stringify(sentMessage)), { tabId: 42, msg: { type: 'nudge-now', customMessage: 'Prioritize P0 alerts' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(sentMessage)), { tabId: 42, msg: { type: 'nudge-now', customMessage: 'Prioritize P0 alerts', assignments: {} } });
   assert.equal(els.nudgeSendStatus.textContent, 'Sent (Send button).');
+});
+
+test('attachPopup manages per-assistant assignments, JSON import/export, and sends assignments on Send now', () => {
+  const els = {};
+  const mkEl = (id) => {
+    const node = {
+      id,
+      checked: false,
+      value: '',
+      textContent: '',
+      style: {},
+      children: [],
+      listeners: {},
+      addEventListener(t, f) { this.listeners[t] = f; },
+      appendChild(c) { this.children.push(c); },
+    };
+    if (id) els[id] = node;
+    return node;
+  };
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: 'Global default', nudgeAssignments: {} };
+  const listeners = [];
+  const syncApi = {
+    get(d, cb) { cb({ ...d, ...syncStore }); },
+    set(o) {
+      const ch = {};
+      for (const k of Object.keys(o)) { ch[k] = { oldValue: syncStore[k], newValue: o[k] }; syncStore[k] = o[k]; }
+      for (const l of listeners) l(ch, 'sync');
+    },
+  };
+  let sentMessage = null;
+  const chrome = {
+    runtime: { lastError: null },
+    tabs: {
+      query: (q, cb) => cb([{ id: 77, url: 'https://gemini.google.com/u/1/agent?pageId=none', title: 'Gemini' }]),
+      sendMessage: (tabId, msg, cb) => { sentMessage = { tabId, msg }; cb({ ok: true, method: 'button' }); },
+    },
+    storage: { sync: syncApi, local: { get: (d, cb) => cb({ ...d }), set: () => {} }, onChanged: { addListener: (f) => listeners.push(f) } },
+  };
+  const document = { getElementById: (id) => els[id] || mkEl(id), createElement: () => mkEl(''), querySelectorAll: () => [] };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, { module: mod, exports: mod.exports, globalThis: {}, chrome, document, URL, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {} });
+  mod.exports.attachPopup();
+  assert.equal(els.nudgeAssignmentKey.value, 'https://gemini.google.com/u/1/agent');
+  els.nudgeAssignmentMessage.value = '  Keep 5 active Auto Battler tasks  ';
+  els.nudgeAssignmentSave.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(syncStore.nudgeAssignments)), { 'https://gemini.google.com/u/1/agent': 'Keep 5 active Auto Battler tasks' });
+  // Export & import a second assistant assignment.
+  els.nudgeAssignmentsExport.listeners.click();
+  assert.match(els.nudgeAssignmentsJson.value, /gemini\.google\.com\/u\/1\/agent/);
+  els.nudgeAssignmentsJson.value = JSON.stringify({ 'https://gemini.google.com/agent?pageId=none': 'G2 offline regression queue' });
+  els.nudgeAssignmentsImport.listeners.click();
+  assert.equal(syncStore.nudgeAssignments['https://gemini.google.com/u/1/agent'], 'Keep 5 active Auto Battler tasks');
+  assert.equal(syncStore.nudgeAssignments['https://gemini.google.com/agent'], 'G2 offline regression queue');
+  // Send now passes assignments map so the content script resolves the active tab's assignment immediately.
+  els.nudgeSendNow.listeners.click();
+  assert.equal(sentMessage.tabId, 77);
+  assert.equal(sentMessage.msg.type, 'nudge-now');
+  assert.equal(sentMessage.msg.assignments['https://gemini.google.com/u/1/agent'], 'Keep 5 active Auto Battler tasks');
+  // Remove clears the active assignment cleanly, and Send now passes updated assignments (never stale deleted key).
+  els.nudgeAssignmentClear.listeners.click();
+  assert.equal(syncStore.nudgeAssignments['https://gemini.google.com/u/1/agent'], undefined);
+  assert.equal(syncStore.nudgeAssignments['https://gemini.google.com/agent'], 'G2 offline regression queue');
+  // Also test removing the final remaining assignment and clicking Send now -> sends empty assignments: {}.
+  els.nudgeAssignmentKey.value = 'https://gemini.google.com/agent';
+  els.nudgeAssignmentClear.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(syncStore.nudgeAssignments)), {});
+  els.nudgeSendNow.listeners.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(sentMessage.msg.assignments)), {});
+  // Invalid JSON import reports error cleanly without clobbering state.
+  els.nudgeAssignmentsJson.value = '{not valid';
+  els.nudgeAssignmentsImport.listeners.click();
+  assert.equal(els.nudgeAssignmentStatus.textContent, 'Invalid JSON.');
+});
+
+test('content runtime ignores premature check() before initial storage hydration and supports requireAssignment', async () => {
+  let resolveLocal;
+  const localStore = { nudgeLastAtByKey: { 'https://gemini.google.com/agent': 123456 } };
+  const setCalls = [];
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 10, nudgeWindowHours: 4, nudgeCustomMessage: 'Global', nudgeAssignments: { instinct: 'Check Instinct queue' } };
+  const comp = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [], click() { comp.textContent = ''; } };
+  const document = { title: 'WhatsApp', documentElement: { querySelectorAll: () => [], appendChild() {} }, getElementById: () => null, querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [comp] : String(sel).includes('Send') ? [sendBtn] : []) };
+  const win = { location: { href: 'https://web.whatsapp.com/' } };
+  let activeChat = 'Personal Friend';
+  let onMessage = null;
+  const chrome = {
+    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    storage: {
+      sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
+      local: { get: (d) => new Promise((r) => { resolveLocal = () => r({ ...d, ...localStore }); }), set: (o) => { setCalls.push(o); Object.assign(localStore, o); } },
+      onChanged: { addListener: () => {} },
+    },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: mod, exports: mod.exports, globalThis: {}, chrome, document, window: win, URL, Date, Number, Math, Promise, Object, Array, Buffer, setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+  });
+  const handle = mod.exports.attachContentScript({
+    marker: 'whatsapp-nudger',
+    requireAssignment: true,
+    getTitle: () => activeChat,
+    getTargetKey: (ctx) => ctx.title,
+  });
+  // Calling check() before initial storage hydration must NOT clobber nudgeLastAtByKey.
+  handle.check();
+  assert.equal(setCalls.length, 0);
+  resolveLocal();
+  await new Promise((r) => setTimeout(r, 10));
+  // With requireAssignment=true and activeChat="Personal Friend", Send now refuses safely.
+  const refused = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(refused.ok, false);
+  assert.match(refused.reason, /no matching assignment/i);
+  // Switching activeChat to "Instinct" matches the assignment and sends.
+  activeChat = 'Instinct';
+  const ok = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  assert.equal(ok.ok, true);
+  // Existing G2 timestamp in nudgeLastAtByKey was preserved, never wiped.
+  assert.equal(localStore.nudgeLastAtByKey['https://gemini.google.com/agent'], 123456);
+  handle.stop();
+});
+
+test('content runtime uses per-assistant assignments across SPA navigation and keeps per-assistant clocks independent', async () => {
+  const listeners = [];
+  const syncStore = {
+    nudgeEnabled: true,
+    nudgeEveryMin: 10,
+    nudgeWindowHours: 4,
+    nudgeCustomMessage: 'Global fallback',
+    nudgeAssignments: {
+      'https://gemini.google.com/u/1/agent': 'G1 assignment',
+      'https://gemini.google.com/agent': 'G2 assignment',
+    },
+  };
+  const localStore = {};
+  const sentTexts = [];
+  const comp = { tagName: 'DIV', isConnected: true, textContent: '', innerText: '', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  const sendBtn = {
+    tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => null, getBoundingClientRect: () => ({ width: 10, height: 10 }), querySelectorAll: () => [],
+    click() { sentTexts.push(comp.textContent); comp.textContent = ''; },
+  };
+  const document = {
+    title: 'Gemini',
+    documentElement: { querySelectorAll: () => [], appendChild() {} },
+    getElementById: () => null,
+    querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [comp] : String(sel).includes('Send') ? [sendBtn] : []),
+  };
+  const win = { location: { href: 'https://gemini.google.com/u/1/agent?pageId=none' } };
+  let tick = null;
+  let fakeNow = 2_000_000;
+  const FakeDate = { now: () => fakeNow };
+  const chrome = {
+    storage: {
+      sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); } },
+      local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(localStore, o) },
+      onChanged: { addListener: (f) => listeners.push(f) },
+    },
+  };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: mod, exports: mod.exports, globalThis: {}, chrome, document, window: win, URL, Date: FakeDate,
+    Number, Math, Promise, Object, Array, Buffer, setTimeout, clearTimeout, setInterval: (f) => { tick = f; return 1; }, clearInterval: () => {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: function Event(t) { this.type = t; }, InputEvent: function InputEvent(t) { this.type = t; }, KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+  });
+  const handle = mod.exports.attachContentScript({ marker: 'gemini-agent-auto-approve' });
+  await new Promise((r) => setTimeout(r, 0));
+  // First check starts G1 clock only.
+  assert.equal(sentTexts.length, 0);
+  // Advance 10 min -> G1 fires its assignment.
+  fakeNow += 10 * 60 * 1000;
+  tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(sentTexts, ['G1 assignment']);
+  // SPA navigate to G2: starts G2 clock without clobbering G1, then fires G2 assignment after 10 min.
+  win.location.href = 'https://gemini.google.com/agent?pageId=none';
+  tick();
+  assert.equal(sentTexts.length, 1);
+  fakeNow += 10 * 60 * 1000;
+  tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(sentTexts, ['G1 assignment', 'G2 assignment']);
+  assert.ok(localStore.nudgeLastAtByKey['https://gemini.google.com/u/1/agent'] < localStore.nudgeLastAtByKey['https://gemini.google.com/agent']);
+  handle.stop();
 });
 
 test('content runtime answers the nudge-now message by sending and replying with the result', async () => {

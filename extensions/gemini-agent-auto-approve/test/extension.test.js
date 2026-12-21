@@ -469,12 +469,13 @@ test("unit: approves remote computer network-access Allow card while holding pay
   const body = { parentElement: null, innerText: "", textContent: "", querySelectorAll: () => [safeDeny, safeAllow, payDeny, payAllow] };
   safeCard.parentElement = body;
   payCard.parentElement = body;
+  const docListeners = {};
   const doc = {
     documentElement: { appendChild: () => {}, getElementById: () => null },
     getElementById: () => null,
     createElement: () => ({ id: "", style: {}, dataset: {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, isConnected: true }),
     querySelectorAll: (sel) => (sel.includes("button") ? [safeDeny, safeAllow, payDeny, payAllow] : []),
-    addEventListener: () => {},
+    addEventListener: (t, fn) => { docListeners[t] = fn; },
     removeEventListener: () => {},
   };
   const win = {
@@ -519,6 +520,9 @@ test("unit: approves remote computer network-access Allow card while holding pay
   vm.runInNewContext(contentSrc, ctx);
   assert.deepEqual(clicked, [safeAllow], "must click Allow on safe network-access card and hold payment card");
   assert.equal(payCard.getAttribute("data-gemini-agent-auto-approve"), "held");
+  // Regression guard: onUserActivity must never throw ReferenceError: isBadgeNode is not defined.
+  assert.equal(typeof docListeners.pointerdown, "function", "registers pointerdown listener");
+  assert.doesNotThrow(() => docListeners.pointerdown({ isTrusted: true, target: safeAllow }));
 });
 
 test("browser: approves remote computer network-access Allow card while holding payment cards", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {

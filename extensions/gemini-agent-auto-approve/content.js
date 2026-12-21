@@ -152,7 +152,7 @@
 
   function onUserActivity(e) {
     if (e && e.isTrusted === false) return;
-    if (e && isBadgeNode(e.target)) return;
+    if (e && isBadgeNodeFallback(e.target)) return;
     lastUserActivity = Date.now();
   }
 

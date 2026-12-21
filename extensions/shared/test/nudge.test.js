@@ -677,3 +677,124 @@ test('sendMessage: writes the composer, clicks the send button, and never overwr
   assert.equal(r.ok, true); assert.equal(r.method, 'button'); assert.equal(btn2.clicked, true);
   delete global.document; delete global.getComputedStyle;
 });
+
+test('sendMessage: ProseMirror contenteditable places caret, verifies execCommand actually inserted text, and falls back to <p> + beforeinput/input/change', async () => {
+  const M = require(path.join(SHARED_DIR, 'nudge-mode.js'));
+  const events = [];
+  const p = { tagName: 'P', textContent: '' };
+  let sendBtn = null;
+  const comp = {
+    tagName: 'DIV',
+    isConnected: true,
+    get textContent() { return p.textContent; },
+    set textContent(v) { p.textContent = v; },
+    get innerText() { return p.textContent; },
+    getBoundingClientRect: () => ({ width: 200, height: 40 }),
+    getAttribute: (k) => (k === 'role' ? 'textbox' : null),
+    querySelector: (sel) => (sel === 'p' ? p : null),
+    querySelectorAll: () => [],
+    focus() { events.push('focus'); },
+    dispatchEvent(e) {
+      events.push(e.type);
+      if (e.type === 'input' && comp.textContent.trim().length > 0 && sendBtn) {
+        setTimeout(() => {
+          sendBtn.disabled = false;
+          sendBtn.ariaDisabled = null;
+        }, 120);
+      }
+    },
+  };
+  sendBtn = {
+    tagName: 'BUTTON',
+    isConnected: true,
+    disabled: true,
+    ariaDisabled: 'true',
+    getAttribute(k) { return k === 'aria-disabled' ? this.ariaDisabled : (k === 'aria-label' ? 'Send' : null); },
+    getBoundingClientRect: () => ({ width: 60, height: 24 }),
+    querySelectorAll: () => [],
+    click() { sendBtn.clicked = true; sendBtn.sentText = p.textContent; p.textContent = ''; },
+  };
+  const rangeCalls = [];
+  const selCalls = [];
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevCS = global.getComputedStyle;
+  try {
+    global.window = {
+      getSelection: () => ({
+        removeAllRanges: () => selCalls.push('removeAllRanges'),
+        addRange: (r) => selCalls.push(['addRange', r]),
+      }),
+    };
+    global.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+    // Case 1: execCommand returns true WITHOUT mutating DOM (the live ChatGPT Dot bug).
+    global.document = {
+      documentElement: { querySelectorAll: () => [] },
+      querySelectorAll: (sel) => (sel.includes('contenteditable') ? [comp] : sel.includes('Send') ? [sendBtn] : []),
+      createRange: () => ({
+        selectNodeContents: (el) => rangeCalls.push(['selectNodeContents', el]),
+        collapse: (toStart) => rangeCalls.push(['collapse', toStart]),
+      }),
+      execCommand: () => { events.push('execCommand:noop'); return true; },
+    };
+    const r1 = await M.sendMessage({}, 'Keep pushing Dot');
+    assert.equal(r1.ok, true);
+    assert.equal(r1.method, 'button');
+    assert.equal(sendBtn.clicked, true);
+    assert.equal(sendBtn.sentText, 'Keep pushing Dot');
+    assert.equal(p.textContent, '');
+    assert.deepEqual(rangeCalls, [['selectNodeContents', comp], ['collapse', false]]);
+    assert.equal(selCalls[0], 'removeAllRanges');
+    assert.equal(selCalls[1][0], 'addRange');
+    assert.ok(events.includes('execCommand:noop'));
+    assert.ok(events.includes('beforeinput'));
+    assert.ok(events.includes('input'));
+    assert.ok(events.includes('change'));
+
+    // Case 2: execCommand returns true AND actually populates <p> -> no fallback double-dispatch.
+    events.length = 0;
+    sendBtn.clicked = false;
+    sendBtn.sentText = '';
+    sendBtn.disabled = true;
+    sendBtn.ariaDisabled = 'true';
+    global.document.execCommand = (cmd, ui, val) => {
+      events.push('execCommand:real');
+      p.textContent = val;
+      setTimeout(() => { sendBtn.disabled = false; sendBtn.ariaDisabled = null; }, 120);
+      return true;
+    };
+    const r2 = await M.sendMessage({}, 'Real insert works');
+    assert.equal(r2.ok, true);
+    assert.equal(r2.method, 'button');
+    assert.equal(sendBtn.sentText, 'Real insert works');
+    assert.ok(events.includes('execCommand:real'));
+    assert.ok(!events.includes('beforeinput'), 'must not run fallback when execCommand actually inserted text');
+    assert.ok(!events.includes('change'), 'must not run fallback when execCommand actually inserted text');
+  } finally {
+    if (prevWin === undefined) delete global.window; else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCS === undefined) delete global.getComputedStyle; else global.getComputedStyle = prevCS;
+  }
+});
+
+test('attachPopup Send now surfaces exact failure reasons from content script', () => {
+  for (const reason of ['no composer', 'composer draft', 'send not confirmed']) {
+    const els = {};
+    const el = (id) => (els[id] = els[id] || { id, checked: false, value: '', textContent: '', listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
+    const chrome = {
+      runtime: { lastError: null },
+      tabs: { query: (q, cb) => cb([{ id: 9 }]), sendMessage: (tabId, msg, cb) => cb({ ok: false, reason }) },
+      storage: {
+        sync: { get: (d, cb) => cb({ ...d }), set: () => {} },
+        local: { get: (d, cb) => cb({ ...d }), set: () => {} },
+        onChanged: { addListener: () => {} },
+      },
+    };
+    const document = { getElementById: el, querySelectorAll: () => [] };
+    const mod = { exports: {} };
+    vm.runInNewContext(SRC, { module: mod, exports: mod.exports, globalThis: {}, chrome, document, setInterval: () => 1, clearInterval: () => {} });
+    mod.exports.attachPopup();
+    els.nudgeSendNow.listeners.click();
+    assert.equal(els.nudgeSendStatus.textContent, 'Not sent: ' + reason);
+  }
+});

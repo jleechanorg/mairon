@@ -350,3 +350,41 @@ test("browser: nudge mode is off by default and sends nothing", { skip: noBrowse
     assert.deepEqual(await evaluate("window.__sent ? window.__sent.slice() : []"), []);
   });
 });
+
+test("browser: nudge inserts into ProseMirror composer and clicks Send once enabled after input", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+    .replace("<body>", '<body><div class="ProseMirror" role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"><p><br class="ProseMirror-trailingBreak"></p></div><button id="send" type="button" aria-label="Send" aria-disabled="true" disabled style="min-width:60px;min-height:24px">Send</button>' +
+      '<script>window.__sent=[];window.__events=[];' +
+      'const __c=document.getElementById("composer"),__b=document.getElementById("send");' +
+      'for(const t of ["beforeinput","input","change"])__c.addEventListener(t,()=>{window.__events.push(t);if(t==="input"&&(__c.innerText||__c.textContent).trim().length>0){setTimeout(()=>{__b.disabled=false;__b.removeAttribute("aria-disabled");},150);}});' +
+      '__b.addEventListener("click",()=>{window.__sent.push((__c.innerText||__c.textContent).trim());__c.innerHTML="<p><br class=\\"ProseMirror-trailingBreak\\"></p>";__b.disabled=true;__b.setAttribute("aria-disabled","true");});' +
+      '</script>');
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(3000);
+    const sent = await evaluate("window.__sent.slice()");
+    assert.equal(sent.length, 1, "message sent into ProseMirror composer");
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to 6 internal workers\. Do not stop\./);
+    assert.equal(await evaluate("window.__store.local.nudgeSentCount"), 1, "sent counter incremented");
+    assert.equal(await evaluate("(document.getElementById('composer').innerText || '').trim()"), "", "composer cleared after send");
+  });
+});
+
+test("browser: nudge falls back when execCommand returns true without populating ProseMirror", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+    .replace("<body>", '<body><div class="ProseMirror" role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"><p><br class="ProseMirror-trailingBreak"></p></div><button id="send" type="button" aria-label="Send" aria-disabled="true" disabled style="min-width:60px;min-height:24px">Send</button>' +
+      '<script>window.__sent=[];window.__events=[];window.__execCalls=0;' +
+      'document.execCommand=()=>{window.__execCalls++;return true;};' +
+      'const __c=document.getElementById("composer"),__b=document.getElementById("send");' +
+      'for(const t of ["beforeinput","input","change"])__c.addEventListener(t,()=>{window.__events.push(t);if(t==="input"&&(__c.innerText||__c.textContent).trim().length>0){setTimeout(()=>{__b.disabled=false;__b.removeAttribute("aria-disabled");},150);}});' +
+      '__b.addEventListener("click",()=>{window.__sent.push((__c.innerText||__c.textContent).trim());__c.innerHTML="<p><br class=\\"ProseMirror-trailingBreak\\"></p>";__b.disabled=true;__b.setAttribute("aria-disabled","true");});' +
+      '</script>');
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(3000);
+    const s = await evaluate("({ sent: window.__sent.slice(), events: window.__events.slice(), execCalls: window.__execCalls, count: window.__store.local.nudgeSentCount })");
+    assert.ok(s.execCalls >= 1, "execCommand attempted");
+    assert.ok(s.events.includes("beforeinput") && s.events.includes("input") && s.events.includes("change"), "fallback dispatched beforeinput, input, change: " + JSON.stringify(s.events));
+    assert.equal(s.sent.length, 1, "message sent via ProseMirror fallback");
+    assert.match(s.sent[0], /last 4 hours of asks/);
+    assert.equal(s.count, 1, "sent counter incremented");
+  });
+});

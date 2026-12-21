@@ -289,11 +289,32 @@ const NudgeMode = (() => {
     }
     return null;
   }
+  function placeCaretAtEnd(el) {
+    try {
+      if (typeof window === 'undefined' || typeof window.getSelection !== 'function' || typeof document.createRange !== 'function') return;
+      const sel = window.getSelection();
+      if (!sel || typeof sel.removeAllRanges !== 'function' || typeof sel.addRange !== 'function') return;
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (_) {}
+  }
+  function dispatchComposerEvent(el, type, Ctor, init) {
+    try {
+      const evt = typeof Ctor === 'function' ? new Ctor(type, init) : { type, ...(init || {}) };
+      el.dispatchEvent(evt);
+    } catch (_) {
+      try { el.dispatchEvent({ type, ...(init || {}) }); } catch (__) {}
+    }
+  }
   function setComposerText(el, text) {
     el.focus();
     const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
-    // Prefer a real edit command: React-based chat composers only enable Send for trusted
-    // text insertion (execCommand), not for a plain value/textContent write.
+    const expected = String(text || '').replace(/\s+/g, ' ').trim();
+    // Prefer a real edit command: React/ProseMirror chat composers only enable Send for
+    // real text insertion (execCommand), not for a plain value/textContent write.
     try {
       if (isField) {
         const prev = el.value;
@@ -307,8 +328,14 @@ const NudgeMode = (() => {
             }
           }
         }
-      } else if (typeof document.execCommand === 'function') {
-        if (document.execCommand('insertText', false, text)) return;
+      } else {
+        placeCaretAtEnd(el);
+        if (typeof document.execCommand === 'function') {
+          if (document.execCommand('insertText', false, text)) {
+            const after = composerText(el);
+            if (after.length > 0 && (!expected || after.includes(expected))) return;
+          }
+        }
       }
     } catch (_) { /* fall back to direct write below */ }
     if (isField) {
@@ -319,15 +346,14 @@ const NudgeMode = (() => {
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return;
     }
-    el.textContent = text;
-    try {
-      const evt = typeof InputEvent === 'function'
-        ? new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
-        : new Event('input', { bubbles: true });
-      el.dispatchEvent(evt);
-    } catch (_) {
-      el.dispatchEvent({ type: 'input', bubbles: true });
-    }
+    const p = el.querySelector && el.querySelector('p');
+    if (p) p.textContent = text;
+    else el.textContent = text;
+    const inputCtor = typeof InputEvent === 'function' ? InputEvent : (typeof Event === 'function' ? Event : null);
+    const eventCtor = typeof Event === 'function' ? Event : null;
+    dispatchComposerEvent(el, 'beforeinput', inputCtor, { bubbles: true, cancelable: true, inputType: 'insertText', data: text });
+    dispatchComposerEvent(el, 'input', inputCtor, { bubbles: true, inputType: 'insertText', data: text });
+    dispatchComposerEvent(el, 'change', eventCtor, { bubbles: true });
   }
   // Find the chat composer, type the nudge text into it, and send it.
   // Returns { ok, method, reason }.
@@ -348,7 +374,7 @@ const NudgeMode = (() => {
   // it on a later render tick). Poll briefly before falling back to an Enter keypress.
   function whenSendEnabled(options, timeoutMs) {
     return new Promise((resolve) => {
-      const deadline = Date.now() + (timeoutMs || 1500);
+      const deadline = Date.now() + (timeoutMs || 3500);
       const probe = () => {
         const btn = firstVisible(options.sendButtonSelectors || DEFAULT_SEND_SELECTORS);
         if (btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true') return resolve(btn);
@@ -382,7 +408,7 @@ const NudgeMode = (() => {
     if (composerText(composer)) return { ok: false, reason: 'composer draft' };
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
     // Try the Send button first (it may be disabled for a tick after the input event).
-    const button = await whenSendEnabled(opts, 2500);
+    const button = await whenSendEnabled(opts, 3500);
     if (button) {
       try { button.click(); } catch (e) { /* fall through to Enter */ }
       if (await whenComposerEmpty(composer, 3000)) return { ok: true, method: 'button' };

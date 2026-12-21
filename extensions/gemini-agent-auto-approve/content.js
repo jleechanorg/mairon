@@ -65,12 +65,26 @@
   };
   const disabled = (b) => Boolean(b.disabled || b.getAttribute("aria-disabled") === "true");
 
+  const APPROVAL_CARD_RE = /turn on network access|enable network access|network access for remote computer|needs your approval|allow access|permission|confirm action/i;
+
+  function hasButtonLabel(el, match) {
+    return [...el.querySelectorAll('button, [role="button"]')].some((b) => match(label(b).toLowerCase()));
+  }
+
   function cardFor(btn) {
     let c = btn;
     for (let i = 0; i < 12 && c.parentElement; i++) {
       c = c.parentElement;
       const t = c.innerText || "";
       if (/flagged as potentially unsafe/i.test(t) && /Run Command/i.test(t)) return c;
+      if (
+        t.length <= 2000 &&
+        APPROVAL_CARD_RE.test(t) &&
+        hasButtonLabel(c, (l) => l === "allow") &&
+        hasButtonLabel(c, (l) => l === "don't allow" || l === "don’t allow" || l === "deny")
+      ) {
+        return c;
+      }
     }
     return null;
   }

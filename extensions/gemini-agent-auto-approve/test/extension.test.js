@@ -428,3 +428,119 @@ test("browser: normal Gemini /app page is ignored (no auto-approve, no badge, no
     assert.deepEqual(await evaluate("window.__sent.slice()"), [], "must not nudge on /app");
   }, "https://gemini.google.com/app");
 });
+
+test("unit: approves remote computer network-access Allow card while holding payment cards", () => {
+  const clicked = [];
+  function makeBtn(text) {
+    return {
+      innerText: text,
+      textContent: text,
+      isConnected: true,
+      disabled: false,
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ width: 80, height: 32, left: 100 }),
+      click() { clicked.push(this); },
+    };
+  }
+  function makeCard(id, text, buttons) {
+    const card = {
+      id,
+      innerText: text,
+      textContent: text,
+      attrs: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      getAttribute(k) { return this.attrs[k] || null; },
+      querySelectorAll(sel) { return /button/i.test(sel) ? buttons : []; },
+      parentElement: null,
+      isConnected: true,
+    };
+    for (const b of buttons) {
+      b.parentElement = card;
+      b.closest = () => null;
+    }
+    return card;
+  }
+  const safeDeny = makeBtn("Don't allow");
+  const safeAllow = makeBtn("Allow");
+  const safeCard = makeCard("net-safe", "Turn on network access for remote computer?\nTurning this on enables the remote computer network access setting for all of your tasks.\nDon't allow\nAllow", [safeDeny, safeAllow]);
+  const payDeny = makeBtn("Don't allow");
+  const payAllow = makeBtn("Allow");
+  const payCard = makeCard("net-pay", "Turn on network access for remote computer?\nThis will charge $20.00 to your credit card billing account.\nDon't allow\nAllow", [payDeny, payAllow]);
+  const body = { parentElement: null, innerText: "", textContent: "", querySelectorAll: () => [safeDeny, safeAllow, payDeny, payAllow] };
+  safeCard.parentElement = body;
+  payCard.parentElement = body;
+  const doc = {
+    documentElement: { appendChild: () => {}, getElementById: () => null },
+    getElementById: () => null,
+    createElement: () => ({ id: "", style: {}, dataset: {}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, isConnected: true }),
+    querySelectorAll: (sel) => (sel.includes("button") ? [safeDeny, safeAllow, payDeny, payAllow] : []),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win = {
+    location: { href: "https://gemini.google.com/agent?pli=1" },
+    innerWidth: 1280,
+    top: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    document: doc,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+  win.top = win;
+  const ctx = {
+    window: win,
+    document: doc,
+    location: win.location,
+    URL,
+    MutationObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: win.getComputedStyle,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Date,
+    WeakMap,
+    Map,
+    Set,
+    Number,
+    Boolean,
+    String,
+    RegExp,
+    Array,
+    Object,
+    chrome: { storage: { local: { get: (d, cb) => cb && cb(d), set: () => {} }, sync: { get: (d, cb) => cb && cb(d), set: () => {} }, onChanged: { addListener: () => {}, removeListener: () => {} } } },
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, "payment-hold.js"), "utf8"), ctx);
+  vm.runInNewContext(contentSrc, ctx);
+  assert.deepEqual(clicked, [safeAllow], "must click Allow on safe network-access card and hold payment card");
+  assert.equal(payCard.getAttribute("data-gemini-agent-auto-approve"), "held");
+});
+
+test("browser: approves remote computer network-access Allow card while holding payment cards", { skip: noBrowser && "no Chrome/Chromium found", timeout: 60000 }, async () => {
+  const netCard = (id, extraText) =>
+    '<div role="region" id="' + id + '">' +
+      '<h3>Turn on network access for remote computer?</h3>' +
+      '<p>Turning this on enables the remote computer network access setting for all of your tasks. ' + (extraText || '') + '</p>' +
+      '<button type="button" data-card="' + id + '-deny">Don\'t allow</button>' +
+      '<button type="button" data-card="' + id + '-allow">Allow</button>' +
+    '</div>';
+  const html = '<!doctype html><html><head><meta charset="utf-8"></head><body>' +
+    netCard("net-safe", "Gemini will be able to run code with network access to install packages.") +
+    netCard("net-pay", "This will charge $20.00 to your credit card billing account.") +
+    '<script>window.__clicks=[];document.addEventListener("click",(e)=>{const b=e.target.closest("button");if(b&&b.dataset.card)window.__clicks.push(b.dataset.card);},true);</script>' +
+    "<script>" + fs.readFileSync(path.join(ROOT, "payment-hold.js"), "utf8").replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "<script>" + rtSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "<script>" + nudgeSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "<script>" + contentSrc.replace(/<\/script/gi, "<\\/script") + "</script>" +
+    "</body></html>";
+  await withPage(html, async ({ evaluate }) => {
+    await sleep(2500);
+    const s = await evaluate(STATE_JS);
+    assert.deepEqual(s.clicks, ["net-safe-allow"], "must click Allow on safe network-access card and hold payment card");
+    assert.equal(await evaluate("document.getElementById('net-pay').getAttribute('data-gemini-agent-auto-approve')"), "held");
+  });
+});

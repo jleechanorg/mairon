@@ -22,5 +22,20 @@ You are an autonomous cloud coding/review assistant (Dot, Gemini Agent, Duet, or
 - Keep `AGENTS.md` as the single source of truth (`CLAUDE.md` and `GEMINI.md` symlinked to it).
 - Use `br` (never `bd`) for beads; keep `jleechanorg/mairon` changes in `mairon`, never `jleechan-skills`.
 
+## Gemini Agent Registry & Capability Parity
+| ID | Account | Aside Binding | Agent URL |
+|---|---|---|---|
+| **G1** | `jleechan@gmail.com` | `u0` (primary) / `u2` (`/u/1/`) | `https://gemini.google.com/agent` (`u0`) · `https://gemini.google.com/u/1/agent?pageId=none` (`u2`) |
+| **G2** | `jleechantest@gmail.com` | `u2` (`883c7689-c4c3-4e5d-83b8-f31bf791d018`) | `https://gemini.google.com/agent?pageId=none` |
+| **G3** | `jleechantest2@gmail.com` | `u4` (`b8d4f441-a110-401f-aaca-c5df4864faa3`, `Jeff 2`) | `https://gemini.google.com/agent?pli=1` |
+
+Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens printed):
+- `gh auth status` (GitHub CLI read/push/PR; use device-code login if unauthenticated)
+- `gcloud auth list` + `gcloud config get-value project` (`worldarchitecture-ai`)
+- `bq ls --project_id=worldarchitecture-ai` (BigQuery read/query)
+- `gcloud firestore databases list --project=worldarchitecture-ai` (Firestore access)
+- `gcloud run services list --region=us-central1 --limit=3 --project=worldarchitecture-ai` (Cloud Run)
+- Tailscale HTTPS `POST /exec` doors (`MAC_DOOR_URL`/`UBUNTU_DOOR_URL`, if configured in private storage)
+
 ## Closing Receipt (End Every Turn)
 - Mode (`MUTATION` / `PROBE` / `BLOCKED`) · Target (repo/PR/branch @ exact SHA) · Artifact (commands, test counts, links) · Exact blocker or `NONE` · `Refill: N/6 active`.

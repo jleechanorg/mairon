@@ -23,7 +23,9 @@
     <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
     <label>Every <input type="number" id="nudgeEveryMin" min="1" max="1440" step="1"> minutes</label>
     <label>Review last <input type="number" id="nudgeWindowHours" min="1" max="24" step="1"> hours of asks</label>
-    <div class="muted">Sends "Look at your last X hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Do not stop." into the chat once per interval.</div>
+    <label for="nudgeCustomMessage">Custom message (optional)</label>
+    <textarea id="nudgeCustomMessage" rows="3" maxlength="2000" placeholder="Leave blank for default. Supports {hours}, {span}, {workers}." style="width:100%;box-sizing:border-box;margin:4px 0;font:inherit"></textarea>
+    <div class="muted">When blank, sends "Look at your last X hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Do not stop." into the chat once per interval.</div>
     <button id="nudgeSendNow" type="button">Send now</button>
     <div id="nudgeSendStatus" class="muted"></div>
   </fieldset>

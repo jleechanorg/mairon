@@ -6,12 +6,13 @@
 // the goals are truly complete.
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
-  const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4 };
-  const LIMITS = { everyMinMin: 1, everyMinMax: 1440, windowHoursMin: 1, windowHoursMax: 24 };
+  const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' };
+  const LIMITS = { everyMinMin: 1, everyMinMax: 1440, windowHoursMin: 1, windowHoursMax: 24, customMessageMax: 2000 };
   const KEYS = {
     enabled: 'nudgeEnabled',
     everyMin: 'nudgeEveryMin',
     windowHours: 'nudgeWindowHours',
+    customMessage: 'nudgeCustomMessage',
     lastAt: 'nudgeLastAt',
   };
   const STORAGE_AREA = 'sync';
@@ -30,7 +31,12 @@ const NudgeMode = (() => {
     if (typeof raw.enabled === 'boolean') out.enabled = raw.enabled;
     out.everyMin = clampInt(raw.everyMin, LIMITS.everyMinMin, LIMITS.everyMinMax, DEFAULTS.everyMin);
     out.windowHours = clampInt(raw.windowHours, LIMITS.windowHoursMin, LIMITS.windowHoursMax, DEFAULTS.windowHours);
+    if (typeof raw.customMessage === 'string') out.customMessage = raw.customMessage.trim().slice(0, LIMITS.customMessageMax);
     return out;
+  }
+
+  function storageDefaults() {
+    return toStorage(DEFAULTS);
   }
 
   function message(settings, options) {
@@ -39,6 +45,12 @@ const NudgeMode = (() => {
     const opts = options || {};
     const rawWorkers = Number(opts.workers);
     const workers = Number.isFinite(rawWorkers) && rawWorkers > 0 ? clampInt(rawWorkers, 1, 64, 0) : 0;
+    if (s.customMessage) {
+      return s.customMessage
+        .replace(/\{hours\}/g, String(s.windowHours))
+        .replace(/\{span\}/g, span)
+        .replace(/\{workers\}/g, workers > 0 ? String(workers) : '');
+    }
     if (workers > 0) {
       return 'Look at your last ' + span + ' of asks and keep working until goals are truly complete. The main worker should not do work; delegate to ' + workers + ' internal workers. Do not stop.';
     }
@@ -57,12 +69,22 @@ const NudgeMode = (() => {
 
   function fromStorage(raw) {
     const r = raw || {};
-    return sanitize({ enabled: r[KEYS.enabled], everyMin: r[KEYS.everyMin], windowHours: r[KEYS.windowHours] });
+    return sanitize({
+      enabled: r[KEYS.enabled],
+      everyMin: r[KEYS.everyMin],
+      windowHours: r[KEYS.windowHours],
+      customMessage: r[KEYS.customMessage],
+    });
   }
 
   function toStorage(settings) {
     const s = sanitize(settings);
-    return { [KEYS.enabled]: s.enabled, [KEYS.everyMin]: s.everyMin, [KEYS.windowHours]: s.windowHours };
+    return {
+      [KEYS.enabled]: s.enabled,
+      [KEYS.everyMin]: s.everyMin,
+      [KEYS.windowHours]: s.windowHours,
+      [KEYS.customMessage]: s.customMessage,
+    };
   }
 
   const DEFAULT_COMPOSER_SELECTORS = ['div[contenteditable="true"]', 'textarea'];
@@ -221,7 +243,7 @@ const NudgeMode = (() => {
     }
 
     Promise.all([
-      store[STORAGE_AREA].get({ [KEYS.enabled]: DEFAULTS.enabled, [KEYS.everyMin]: DEFAULTS.everyMin, [KEYS.windowHours]: DEFAULTS.windowHours }),
+      store[STORAGE_AREA].get(storageDefaults()),
       store.local.get({ [KEYS.lastAt]: 0 }),
     ]).then(([rawSettings, rawLocal]) => {
       settings = fromStorage(rawSettings);
@@ -230,12 +252,13 @@ const NudgeMode = (() => {
     }).catch(() => {});
     if (store.onChanged && store.onChanged.addListener) {
       store.onChanged.addListener((ch, area) => {
-        if (area === STORAGE_AREA && (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours])) {
+        if (area === STORAGE_AREA && (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage])) {
           const wasEnabled = settings.enabled;
           const next = { ...settings };
           if (ch[KEYS.enabled]) next.enabled = ch[KEYS.enabled].newValue;
           if (ch[KEYS.everyMin]) next.everyMin = ch[KEYS.everyMin].newValue;
           if (ch[KEYS.windowHours]) next.windowHours = ch[KEYS.windowHours].newValue;
+          if (ch[KEYS.customMessage]) next.customMessage = ch[KEYS.customMessage].newValue;
           settings = sanitize(next);
           // Re-enabling starts a fresh interval instead of firing right away.
           if (!wasEnabled && settings.enabled) {
@@ -269,7 +292,7 @@ const NudgeMode = (() => {
     return { stop, check };
   }
 
-  // Popup controls: #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours. No-op if the elements are absent.
+  // Popup controls: #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours, #nudgeCustomMessage. No-op if absent.
   function attachPopup() {
     if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage) return;
     const $ = (id) => document.getElementById(id);
@@ -277,12 +300,14 @@ const NudgeMode = (() => {
     if (!enabled) return;
     const every = $('nudgeEveryMin');
     const hours = $('nudgeWindowHours');
+    const custom = $('nudgeCustomMessage');
     function render(s) {
       enabled.checked = !!s.enabled;
       if (every) every.value = String(s.everyMin);
       if (hours) hours.value = String(s.windowHours);
+      if (custom && custom.value !== s.customMessage) custom.value = s.customMessage;
     }
-    const load = () => chrome.storage[STORAGE_AREA].get({ [KEYS.enabled]: DEFAULTS.enabled, [KEYS.everyMin]: DEFAULTS.everyMin, [KEYS.windowHours]: DEFAULTS.windowHours }, (raw) => render(fromStorage(raw)));
+    const load = () => chrome.storage[STORAGE_AREA].get(storageDefaults(), (raw) => render(fromStorage(raw)));
     load();
     enabled.addEventListener('change', () => chrome.storage[STORAGE_AREA].set({ [KEYS.enabled]: enabled.checked }));
     if (every) every.addEventListener('change', () => {
@@ -295,14 +320,22 @@ const NudgeMode = (() => {
       hours.value = String(s.windowHours);
       chrome.storage[STORAGE_AREA].set({ [KEYS.windowHours]: s.windowHours });
     });
+    const saveCustom = () => {
+      if (!custom) return;
+      const s = sanitize({ customMessage: custom.value });
+      if (custom.value !== s.customMessage) custom.value = s.customMessage;
+      chrome.storage[STORAGE_AREA].set({ [KEYS.customMessage]: s.customMessage });
+    };
+    if (custom) custom.addEventListener('change', saveCustom);
     chrome.storage.onChanged.addListener((ch, area) => {
       if (area !== STORAGE_AREA) return;
-      if (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours]) load();
+      if (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage]) load();
     });
     const sendNow = $('nudgeSendNow');
     const sendStatus = $('nudgeSendStatus');
     if (sendNow) {
       sendNow.addEventListener('click', () => {
+        saveCustom();
         if (sendStatus) sendStatus.textContent = 'Sending...';
         const setStatus = (text) => { if (sendStatus) sendStatus.textContent = text; };
         if (typeof chrome === 'undefined' || !chrome.tabs || !chrome.tabs.query) { setStatus('No tab access.'); return; }

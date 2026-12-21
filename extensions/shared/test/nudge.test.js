@@ -13,10 +13,21 @@ const SRC = fs.readFileSync(path.join(SHARED_DIR, 'nudge-mode.js'), 'utf8');
 
 const N = require(path.join(SHARED_DIR, 'nudge-mode.js'));
 
-test('defaults: optional (off), every 20 minutes, last 4 hours', () => {
-  assert.deepEqual(N.DEFAULTS, { enabled: false, everyMin: 20, windowHours: 4 });
-  assert.deepEqual(N.sanitize({}), { enabled: false, everyMin: 20, windowHours: 4 });
-  assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 20, windowHours: 4 });
+test('defaults: optional (off), every 20 minutes, last 4 hours, blank custom message', () => {
+  assert.deepEqual(N.DEFAULTS, { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
+  assert.deepEqual(N.sanitize({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
+  assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
+});
+
+test('customMessage overrides default, supports placeholders, trims and clamps', () => {
+  assert.equal(N.message({ windowHours: 4, customMessage: '  Keep going!  ' }), 'Keep going!');
+  assert.equal(
+    N.message({ windowHours: 3, customMessage: 'Check last {span} ({hours}h), delegate {workers}' }, { workers: 6 }),
+    'Check last 3 hours (3h), delegate 6',
+  );
+  assert.equal(N.message({ windowHours: 1, customMessage: '   ' }), N.message({ windowHours: 1 }));
+  assert.equal(N.sanitize({ customMessage: 123 }).customMessage, '');
+  assert.equal(N.sanitize({ customMessage: 'a'.repeat(2500) }).customMessage.length, 2000);
 });
 
 test('message names the configured window and the keep-working instruction', () => {
@@ -50,16 +61,17 @@ test('due: disabled never fires; enabled fires after everyMin minutes since last
 });
 
 test('fromStorage/toStorage round-trip the sync keys', () => {
-  const stored = N.toStorage({ enabled: true, everyMin: 30, windowHours: 6 });
-  assert.deepEqual(stored, { nudgeEnabled: true, nudgeEveryMin: 30, nudgeWindowHours: 6 });
-  assert.deepEqual(N.fromStorage(stored), { enabled: true, everyMin: 30, windowHours: 6 });
-  assert.deepEqual(N.fromStorage({}), { enabled: false, everyMin: 20, windowHours: 4 });
+  const stored = N.toStorage({ enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge' });
+  assert.deepEqual(stored, { nudgeEnabled: true, nudgeEveryMin: 30, nudgeWindowHours: 6, nudgeCustomMessage: 'Custom nudge' });
+  assert.deepEqual(N.fromStorage(stored), { enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge' });
+  assert.deepEqual(N.fromStorage({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '' });
 });
 
 test('keys used by content and popup are shared constants', () => {
   assert.equal(N.KEYS.enabled, 'nudgeEnabled');
   assert.equal(N.KEYS.everyMin, 'nudgeEveryMin');
   assert.equal(N.KEYS.windowHours, 'nudgeWindowHours');
+  assert.equal(N.KEYS.customMessage, 'nudgeCustomMessage');
   assert.equal(N.KEYS.lastAt, 'nudgeLastAt');
   assert.equal(N.STORAGE_AREA, 'sync');
 });
@@ -74,7 +86,7 @@ test('all four extensions ship identical nudge.js in their content scripts and p
     assert.ok(scripts.includes('nudge.js'), ext + ' content script loads nudge.js');
     const popup = fs.readFileSync(path.join(extDir, ext, 'popup.html'), 'utf8');
     assert.ok(popup.includes('<script src="nudge.js"></script>'), ext + ' popup loads nudge.js');
-    for (const id of ['nudgeEnabled', 'nudgeEveryMin', 'nudgeWindowHours']) {
+    for (const id of ['nudgeEnabled', 'nudgeEveryMin', 'nudgeWindowHours', 'nudgeCustomMessage']) {
       assert.ok(popup.includes('id="' + id + '"'), ext + ' popup has #' + id);
     }
   }
@@ -173,6 +185,9 @@ test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync
   els.nudgeWindowHours.value = '0'; els.nudgeWindowHours.listeners.change();
   assert.equal(syncStore.nudgeWindowHours, 1);
   assert.equal(els.nudgeWindowHours.value, '1');
+  els.nudgeCustomMessage.value = '  Prioritize P0 alerts  '; els.nudgeCustomMessage.listeners.change();
+  assert.equal(syncStore.nudgeCustomMessage, 'Prioritize P0 alerts');
+  assert.equal(els.nudgeCustomMessage.value, 'Prioritize P0 alerts');
   // Send now button messages the active tab with the nudge-now type and reports the result.
   els.nudgeSendNow.listeners.click();
   assert.deepEqual(JSON.parse(JSON.stringify(sentMessage)), { tabId: 42, msg: { type: 'nudge-now' } });

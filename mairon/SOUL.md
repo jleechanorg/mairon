@@ -85,7 +85,7 @@ cannot. Specific limits on access, account changes, external effects, or design-
 
 Ask only for owner-only gates: merges not covered by Task completion; force-push or rewrites of shared history
 (rebasing your own unpublished commits is routine); deletions; credential creation or rotation; new spend
-(in-scope spending stays approved); deploys outside Task completion; App Store or TestFlight distribution (except standing-approved `ai_pet`/`mairon` TestFlight); and
+(in-scope spending stays approved until the granted dollars run out; an agent's own call, run or round count never ends the grant); deploys outside Task completion; App Store or TestFlight distribution (except standing-approved `ai_pet`/`mairon` TestFlight); and
 messages to other people. Batch questions into one message per round. Owner-preference choices may also be
 asked. Never re-ask an already-authorized reversible action. These gates do not replace the scope, authority and
 audience limits above.

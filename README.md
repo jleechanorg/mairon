@@ -6,20 +6,27 @@ See [Mairon's guide](mairon/README.md) for setup and the [desktop guide](mairon/
 
 ## System architecture (evolving)
 
-Today we coordinate work in **macOS `cmux`** around [`mairon/priorities.json`](mairon/priorities.json) with pinned priority tiers (`P-1 (TOP)`, `------ P0`, `------ P1`, `---- P2`). Inside `------ P0`, `coord` handles P-1/P0 alongside two split Helium orchestrators (`p1-orch (helium)` for P1 and `cloud-sat-orch (helium)` for cloud health/Tailscale) and a **zero-LLM deterministic watchdog** ([`scripts/mairon_watchdog.py`](scripts/mairon_watchdog.py), `bd-dirt`) that writes `~/.local/state/mairon-orch/watchdog.json`. Cloud agents are tiered unlimited-first (Dots, Gemini Agents `G1`/`G2`/`G3`, Instinct) vs scarce (Muse, Grokbot, Claude Duet). The **Mairon iOS/macOS app (`bd-ur1u`) is WIP** ([design spec](docs/superpowers/specs/2026-12-22-mairon-conversation-ux-design.md)) and aims to standardize this workflow, which keeps evolving as we learn from live operation.
+Today, Mairon coordinates parallel AI coding agents inside **macOS `cmux`** around a ranked priority file (`mairon/priorities.json`). Work is split into three focused roles plus a lightweight deterministic watchdog:
+
+- **Release & P0 coordinator** — tracks release gates, high-priority fixes, and human approvals.
+- **P1 coordinator** — delegates lower-priority roadmap work to cloud agents first.
+- **Cloud health & saturation coordinator** — monitors remote agent availability, heartbeats, and network reachability.
+- **Deterministic watchdog** ([`scripts/mairon_watchdog.py`](scripts/mairon_watchdog.py)) — a zero-LLM script that runs every 10 minutes to check freshness and health and writes a small JSON status snapshot.
+
+Local agents run on macOS (`cmux` CLI) or Linux (terminal agents). Cloud agents are organized into high-capacity seats (used first) and scarce seats (used selectively). The **Mairon iOS and macOS app** is a work in progress designed to standardize this workflow, and the architecture keeps evolving as we learn from daily use.
 
 ```mermaid
 flowchart LR
-    P["mairon/priorities.json"] --> P0["------ P0: coord + p1-orch (helium) + cloud-sat-orch (helium)"]
-    P0 --> State["mairon-orch/{p0,p1,cloud}.json"]
-    State --> WD["bd-dirt watchdog (0 LLM, 600s)"]
-    WD --> WJ["watchdog.json (under 1 KB, fp)"]
-    P0 --> Local["Local: Mac cmux CLI / Ubuntu terminal"]
-    P0 --> Cloud["Cloud: unlimited first, scarce discerningly"]
-    App["Mairon iOS / macOS App (WIP, bd-ur1u)"] -.->|standardizes| P0
+    P["Priority Config"] --> Hub["Orchestrators (P0, P1, Cloud Health)"]
+    Hub --> State["Small JSON Status Snapshots"]
+    State --> WD["Deterministic Watchdog (0 LLM, every 10m)"]
+    WD --> Health["Health Snapshot (under 1 KB)"]
+    Hub --> Local["Local Agents (macOS / Linux)"]
+    Hub --> Cloud["Cloud Agents (High-capacity first, scarce selectively)"]
+    App["Mairon iOS / macOS App (WIP)"] -.->|standardizes| Hub
 ```
 
-See the full **[Mairon + `cmux` system architecture](docs/architecture/cmux-mairon-system.md)** for the complete diagrams (overview, watchdog dataflow, and evolution timeline) and the **DevFest LA (Dec 2026) vs. Now** comparison.
+See [Mairon system architecture](docs/architecture/cmux-mairon-system.md) for the full diagrams and how the setup evolved after DevFest LA (Dec 2026).
 
 ## Muse
 

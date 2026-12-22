@@ -133,7 +133,7 @@ From [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py) (commit `f
 ## 3. Evolution: DevFest LA vs. December 22, 2026
 
 Sources verified directly for this comparison:
-- **DevFest LA Google Slides ("Develop at Idea velocity: DevFest LA"):** [Google Slides deck](https://docs.google.com/presentation/d/151yFjsYhnloF7QbJBN0UZ31gsZFzPzSSSwMPir2Jeb4/edit) — revision `N71d6mg65LobFw`, last modified Dec 13, 2026 (`2026-12-13T20:01:30Z`), 26 slides (20 talk slides + 6 appendix slides), cross-checked against local roadmap notes (`~/roadmap/devfest-la-deck-review-2026-12-11.md`, `~/roadmap/devfest-la-speaker-notes-2026-12-12.md`, and `~/roadmap/2026-12-12-devfest-la-audience-reviews.md`).
+- **DevFest LA presentation ("Develop at Idea velocity: DevFest LA"):** 26 slides (20 talk slides + 6 appendix slides), last modified Dec 13, 2026, cross-checked against speaker notes and audience reviews (internal deck; not publicly linked here).
 - **Mairon repository history (`origin/main`):** 252 commits from `3aac4ef` (Dec 18, 2026 standalone import) through `f95ebe1` (Dec 22, 2026 `bd-dirt` watchdog).
 
 ```mermaid
@@ -156,7 +156,7 @@ flowchart LR
 | **Assistant routing & quotas** | "Any assistant can take any task — no fixed roles" (slide 10), checking quota manually across Instinct, ChatGPT Dot, Muse, and Claude Duet. | Explicit `cloud_agent_tiers` in `priorities.json`: **unlimited first** (Dots `jlc-wa`/`TestDot`/`jlc-mini`, Gemini Agents `G1`/`G2`/`G3`, Instinct) vs **scarce** (Muse, Grokbot, Claude Duet); local `cmux` CLIs reserved for hardware/sim/dirty worktrees. |
 | **Workers & hosts** | Claude Code, OpenAI Codex, and Cursor CLI in separate directories (slide 11); Dec 12 speaker notes backup slide 28 (earlier 29-slide PDF) notes Mac for Xcode and GPU hosts for specialized work. | Explicit local vs cloud split in [`AGENTS.md`](../../AGENTS.md): macOS `cmux` CLI agents for Apple/sim/browser work and Ubuntu terminal agents (`jeff-ubuntu`, no `cmux`) for heavy headless builds. |
 | **Delivery & evidence discipline** | 6-step loop (Quick Plan -> Async AI Drive -> AI Evidence Review -> Human Evidence Review -> AI Code Review -> Human Merge; slide 12) and portable skills (slide 17). | Unchanged evidence-first bar, now codified per repo: PRs + Stage 5 on WorldAI repos vs **direct-to-`origin/main`** on `mairon`, `ai_pet`, and `worldai_2d` with cold independent subagent review (`AGENTS.md`). |
-| **Standardized app UX** | Not yet in the deck. | [`bd-ur1u` spec](../superpowers/specs/2026-12-22-mairon-conversation-ux-design.md) (*Proposed — WIP*) designs unified route-scoped chat for Instinct and verified `cmux` surfaces on iOS/macOS, plus `bd-7q7u` (async cloud + local agent network design in `~/roadmap`). |
+| **Standardized app UX** | Not yet in the deck. | [`bd-ur1u` spec](../superpowers/specs/2026-12-22-mairon-conversation-ux-design.md) (*Proposed — WIP*) designs unified route-scoped chat for Instinct and verified `cmux` surfaces on iOS/macOS, plus `bd-7q7u` (async cloud + local agent network design). |
 
 ## What is still evolving
 

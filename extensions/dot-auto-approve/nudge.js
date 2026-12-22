@@ -132,7 +132,8 @@ const NudgeMode = (() => {
     const opts = options || {};
     const url = typeof opts.url === 'string' ? opts.url.trim() : '';
     const title = typeof opts.title === 'string' ? opts.title.trim() : '';
-    if (!url && !title) return null;
+    const targetKey = normalizeTargetKey(opts.targetKey);
+    if (!url && !title && !targetKey) return null;
     const pk = pageKey(url);
     const hrefLower = url.toLowerCase();
     const titleLower = title.toLowerCase();
@@ -151,7 +152,7 @@ const NudgeMode = (() => {
     for (const [key, msg] of entries) {
       const isUrl = /^https?:\/\//.test(key);
       const isPath = key.startsWith('/');
-      if (pk && key === pk) {
+      if ((pk && key === pk) || (targetKey && key === targetKey)) {
         tier1.push({ key, message: msg });
       } else if (pk && isUrl && pk.startsWith(key + '/')) {
         tier2.push({ key, message: msg });
@@ -491,7 +492,7 @@ const NudgeMode = (() => {
       const ctx = currentContext();
       if (!urlAllowed(ctx)) return;
       const pk = activePageKey(ctx);
-      if (opts.requireAssignment && !resolveAssignment(settings, ctx)) return;
+      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk })) return;
       const currentLast = readLastAt(pk);
       if (!currentLast) {
         // First run for this assistant/page: start the clock now instead of firing immediately.
@@ -501,7 +502,7 @@ const NudgeMode = (() => {
       if (due(settings, currentLast, Date.now())) {
         writeLastAt(pk, Date.now());
         // No visible toast: the sent message itself (in the chat) is the feedback.
-        Promise.resolve(sendMessage(ctx, message(settings, ctx))).then((result) => {
+        Promise.resolve(sendMessage(ctx, message(settings, { ...ctx, targetKey: pk }))).then((result) => {
           if (result && result.ok) return recordSent(pk);
         }).catch(() => {});
       }
@@ -557,12 +558,12 @@ const NudgeMode = (() => {
           patch.assignments = msg.assignments;
         }
         settings = sanitize(patch);
-        if (opts.requireAssignment && !resolveAssignment(settings, ctx)) {
+        const pk = activePageKey(ctx);
+        if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk })) {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }
-        const pk = activePageKey(ctx);
-        Promise.resolve(sendMessage(ctx, message(settings, ctx))).then((result) => {
+        Promise.resolve(sendMessage(ctx, message(settings, { ...ctx, targetKey: pk }))).then((result) => {
           const ok = !!(result && result.ok);
           const reply = () => sendResponse({ ok, method: (result && result.method) || null, reason: (result && result.reason) || null });
           if (ok) {
@@ -624,8 +625,11 @@ const NudgeMode = (() => {
       const raw = normalizeTargetKey((assignKey && assignKey.value) || '');
       if (!raw) return '';
       if (hasOwn(sentByKey, raw)) return raw;
-      const prefixed = normalizeTargetKey('whatsapp:' + raw);
-      return (prefixed && hasOwn(sentByKey, prefixed)) ? prefixed : '';
+      for (const prefix of ['whatsapp:', 'telegram:']) {
+        const prefixed = normalizeTargetKey(prefix + raw);
+        if (prefixed && hasOwn(sentByKey, prefixed)) return prefixed;
+      }
+      return '';
     }
 
     function renderSentCount() {

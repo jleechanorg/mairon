@@ -937,3 +937,42 @@ test('content runtime enforces isAllowedUrl on check() and nudge-now across SPA 
   assert.deepEqual(sentTexts, ['Go']);
   handle.stop();
 });
+
+test('resolveAssignment matches prefixed targetKey keys (telegram:/whatsapp:) and popup activeSentKey shows telegram: per-chat counts', async () => {
+  const s = N.sanitize({
+    enabled: true,
+    everyMin: 20,
+    windowHours: 4,
+    assignments: {
+      'telegram:instinct': 'Check Instinct',
+      'whatsapp:instinct whatsapp': 'Check WA',
+    },
+  });
+  assert.equal(N.resolveAssignment(s, { url: '', title: 'Instinct', targetKey: 'telegram:instinct' })?.message, 'Check Instinct');
+  assert.equal(N.resolveAssignment(s, { url: '', title: 'Instinct WhatsApp', targetKey: 'whatsapp:instinct whatsapp' })?.message, 'Check WA');
+  assert.equal(N.resolveAssignment(s, { url: '', title: 'Paul Olhaut', targetKey: 'telegram:paul olhaut' }), null);
+
+  // Popup activeSentKey should find telegram:instinct in storage.local.nudgeSentByKey when assignKey is "instinct".
+  const els = {};
+  const mkEl = (id) => (els[id] = els[id] || { id, checked: false, value: '', textContent: '', style: {}, children: [], addEventListener() {}, appendChild(c) { this.children.push(c); } });
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeAssignments: { instinct: 'Check Instinct' } };
+  const localStore = { nudgeSentCount: 3, nudgeSentByKey: { 'telegram:instinct': 2 } };
+  const popupChrome = {
+    tabs: { query: (_q, cb) => cb([{ id: 1, url: 'https://web.telegram.org/k/#@instinct_telegram_bot', title: 'Telegram Web' }]) },
+    storage: {
+      sync: { get: (d, cb) => cb({ ...d, ...syncStore }), set: (o) => Object.assign(syncStore, o) },
+      local: { get: (d, cb) => cb({ ...d, ...localStore }), set: (o) => Object.assign(localStore, o) },
+      onChanged: { addListener() {} },
+    },
+  };
+  const popupMod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: popupMod, exports: popupMod.exports, globalThis: {}, chrome: popupChrome,
+    document: { getElementById: mkEl, createElement: () => mkEl(''), querySelectorAll: () => [] },
+    URL, Date, Number, Math, Promise, Object, Array, Buffer, setTimeout, clearTimeout,
+  });
+  mkEl('nudgeAssignmentKey').value = 'instinct';
+  popupMod.exports.attachPopup({ skipUrlPrefill: true });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 3 (2 here)');
+});

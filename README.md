@@ -26,7 +26,7 @@ flowchart LR
     App["Mairon iOS / macOS App (WIP)"] -.->|standardizes| Hub
 ```
 
-See [Mairon system architecture](docs/architecture/cmux-mairon-system.md) for the full diagrams and how the setup evolved after DevFest LA (Dec 2026).
+See [Mairon system architecture](docs/architecture/cmux-mairon-system.md) (and the interactive [color-coded HTML diagram](docs/architecture/cmux-mairon-system.html)) for the full diagrams and how the setup evolved after DevFest LA (Dec 2026).
 
 ## Muse
 

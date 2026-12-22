@@ -1,6 +1,6 @@
 # Mairon + `cmux` System Architecture
 
-> **Living document (snapshot: December 22, 2026).** This architecture is actively evolving as we learn from live operation. The **Mairon iOS/macOS app (`bd-ur1u`) is WIP** and designed to standardize the daily operator workflow described below—it does not replace `cmux` today.
+> **Living document (snapshot: December 22, 2026).** This architecture is actively evolving as we learn from live operation. The **Mairon iOS/macOS app (`bd-ur1u`) is WIP** and designed to standardize the daily operator workflow described below—it does not replace `cmux` today. For a standalone visual view, open the [interactive color-coded HTML system diagram](cmux-mairon-system.html).
 
 ## How we operate right now
 
@@ -165,4 +165,4 @@ flowchart LR
 - **Orchestrator & watchdog automation:** `launchd/org.mairon.watchdog.plist` currently emits change notifications to stdout (`--notify-on-change`); wiring opt-in `--notify-cmux`, refining seat health probes, and replacing repeated Python/shell checks with deterministic Rust CLIs remain ongoing work.
 - **Expect drift:** Re-verify live `cmux` workspace names, `mairon/priorities.json`, and `scripts/mairon_watchdog.py` whenever making claims about current topology.
 
-See also: [Root README](../../README.md) · [Mairon App Guide](../../mairon/README.md) · [`mairon/SOUL.md`](../../mairon/SOUL.md) · [`AGENTS.md`](../../AGENTS.md).
+See also: [Interactive HTML System Diagram](cmux-mairon-system.html) · [Root README](../../README.md) · [Mairon App Guide](../../mairon/README.md) · [`mairon/SOUL.md`](../../mairon/SOUL.md) · [`AGENTS.md`](../../AGENTS.md).

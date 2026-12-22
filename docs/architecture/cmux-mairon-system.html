@@ -1,0 +1,1754 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mairon + cmux System Architecture — Dec 22, 2026</title>
+<style>
+  :root {
+    /* Anchored to DevFest LA deck ("Develop at Idea velocity: DevFest LA", Dec 2026) */
+    --canvas: #F6F4EE;
+    --card: #FDFCF9;
+    --card-pure: #FFFFFF;
+    --rule: #D9D4C8;
+    --rule-strong: #C9C1B4;
+    --ink: #1A1714;
+    --ink-2: #201B18;
+    --body: #4A443D;
+    --muted: #62594F;
+    --subtle: #786F64;
+
+    /* Zone palettes: harmonious, accessible (>= 4.5:1 text contrast on tint) */
+    --pm1-ink: #6D1D14;
+    --pm1-border: #A83824;
+    --pm1-bg: #FBECE8;
+    --pm1-badge: #8C2617;
+
+    --p0-ink: #7F2D0F;
+    --p0-border: #C9683A;
+    --p0-bg: #FDEFE0;
+    --p0-badge: #A13914;
+
+    --p1-ink: #0C467A;
+    --p1-border: #1C6EB5;
+    --p1-bg: #EAF2FA;
+    --p1-badge: #0F538F;
+
+    --cloud-ink: #124C3F;
+    --cloud-border: #165D4C;
+    --cloud-bg: #E7F2EE;
+    --cloud-badge: #165D4C;
+
+    --wd-ink: #273742;
+    --wd-border: #4D6575;
+    --wd-bg: #ECF1F4;
+    --wd-badge: #354C5C;
+
+    --fleet-ink: #4A3820;
+    --fleet-border: #A99374;
+    --fleet-bg: #F4EDE2;
+    --fleet-badge: #6C512D;
+
+    --scarce-ink: #722D16;
+    --scarce-bg: #F5E0CE;
+    --scarce-border: #C98253;
+
+    --wip-ink: #49386B;
+    --wip-border: #6E589A;
+    --wip-bg: #F3EFF9;
+    --wip-badge: #594482;
+
+    --font-serif: "Instrument Serif", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+    --font-sans: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+
+    --radius: 10px;
+    --radius-lg: 14px;
+    --shadow-card: 0 1px 2px rgba(26, 23, 20, 0.04);
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--canvas);
+    color: var(--ink-2);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.42;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  .page {
+    max-width: 1420px;
+    margin: 0 auto;
+    padding: 28px 42px 36px;
+  }
+
+  /* Editorial Header (matching DevFest LA slide hierarchy) */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px 16px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--p0-badge);
+    margin-bottom: 10px;
+  }
+  .topbar .date-tag {
+    color: var(--muted);
+  }
+
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(260px, 0.85fr);
+    gap: 24px;
+    align-items: end;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .hero h1 {
+    font-family: var(--font-serif);
+    font-weight: 400;
+    font-size: clamp(31px, 3.6vw, 48px);
+    line-height: 1.05;
+    letter-spacing: -0.015em;
+    margin: 0;
+    color: var(--ink);
+  }
+  .hero h1 .mono-inline {
+    font-family: var(--font-mono);
+    font-size: 0.68em;
+    font-weight: 500;
+    color: var(--p0-badge);
+    letter-spacing: -0.02em;
+    vertical-align: 0.04em;
+  }
+
+  .hero-thesis {
+    margin: 0;
+    font-size: 15.5px;
+    line-height: 1.34;
+    font-weight: 600;
+    color: var(--cloud-ink);
+    border-left: 3px solid var(--cloud-border);
+    padding-left: 14px;
+  }
+  .hero-thesis span {
+    display: block;
+    margin-top: 4px;
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  /* Filter Toolbar */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 0 18px;
+  }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    align-items: center;
+  }
+
+  .filter-label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--subtle);
+    margin-right: 4px;
+  }
+
+  .filter-btn {
+    appearance: none;
+    background: var(--card-pure);
+    border: 1px solid var(--rule-strong);
+    color: var(--body);
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  .filter-btn:hover {
+    border-color: var(--ink-2);
+    color: var(--ink);
+  }
+  .filter-btn:focus-visible {
+    outline: 2px solid var(--p0-badge);
+    outline-offset: 2px;
+  }
+  .filter-btn .swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .filter-btn[aria-pressed="true"] {
+    background: var(--ink-2);
+    border-color: var(--ink-2);
+    color: #FFFFFF;
+  }
+  .filter-btn[data-filter="p0"][aria-pressed="true"] {
+    background: var(--p0-badge);
+    border-color: var(--p0-badge);
+  }
+  .filter-btn[data-filter="p1"][aria-pressed="true"] {
+    background: var(--p1-badge);
+    border-color: var(--p1-badge);
+  }
+  .filter-btn[data-filter="cloud"][aria-pressed="true"] {
+    background: var(--cloud-badge);
+    border-color: var(--cloud-badge);
+  }
+  .filter-btn[data-filter="watchdog"][aria-pressed="true"] {
+    background: var(--wd-badge);
+    border-color: var(--wd-badge);
+  }
+
+  .toolbar-hint {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--subtle);
+    letter-spacing: 0.03em;
+  }
+
+  /* Diagram Stage with SVG Overlay (above cards, pointer-events: none) */
+  .diagram-stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 40px;
+    padding-right: 0;
+  }
+
+  #connector-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    overflow: visible;
+    z-index: 6;
+  }
+
+  .row {
+    position: relative;
+    z-index: 3;
+    display: grid;
+    gap: 20px;
+  }
+
+  .row-top {
+    grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.38fr) minmax(0, 1.12fr);
+    align-items: stretch;
+  }
+
+  .row-hub {
+    grid-template-columns: minmax(220px, 0.72fr) minmax(0, 2.28fr);
+    gap: 56px;
+    align-items: stretch;
+  }
+
+  .row-lanes {
+    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1.1fr) minmax(0, 0.92fr);
+    align-items: stretch;
+  }
+
+  .row-fleet {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr);
+    align-items: stretch;
+  }
+
+  .row-watchdog {
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.35fr) minmax(0, 0.95fr);
+    gap: 52px;
+    align-items: stretch;
+  }
+
+  /* Base Card & Zone Frame */
+  .node, .zone {
+    background: var(--card);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    padding: 13px 15px;
+    box-shadow: var(--shadow-card);
+    transition: opacity 180ms ease, filter 180ms ease, box-shadow 180ms ease;
+    position: relative;
+    min-width: 0;
+  }
+
+  .zone {
+    border-radius: var(--radius-lg);
+    padding: 13px 14px 14px;
+  }
+
+  .node:hover {
+    box-shadow: 0 3px 10px rgba(26, 23, 20, 0.08);
+  }
+
+  .zone-header, .node-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin-bottom: 5px;
+  }
+
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .tag {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .node-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+    margin: 0 0 3px;
+  }
+
+  .zone-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: -0.005em;
+    margin: 0;
+  }
+
+  .node-id {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted);
+    margin-bottom: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .node-desc {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--body);
+    margin: 0;
+  }
+
+  code {
+    overflow-wrap: anywhere;
+  }
+
+  /* Inner sub-grids */
+  .hub-inner {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    margin-top: 10px;
+  }
+
+  .chip-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 9px;
+  }
+
+  .chip {
+    background: var(--card-pure);
+    border: 1px solid var(--rule);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--ink-2);
+  }
+  .chip strong { font-weight: 650; }
+  .chip code {
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    color: var(--muted);
+  }
+  .chip.hold { border-style: dashed; }
+
+  .mini-stack {
+    display: grid;
+    gap: 8px;
+    margin-top: 10px;
+  }
+
+  .mini-card {
+    background: var(--card-pure);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: 9px 11px;
+    min-width: 0;
+  }
+  .mini-card .mc-top {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 3px 6px;
+    margin-bottom: 3px;
+  }
+  .mini-card .mc-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .mini-card .mc-mono {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .mini-card p {
+    margin: 0;
+    font-size: 11px;
+    color: var(--body);
+    line-height: 1.38;
+  }
+
+  /* Theme variants */
+  .theme-neutral {
+    background: var(--card-pure);
+    border-color: var(--rule-strong);
+    border-top: 3px solid var(--ink-2);
+  }
+  .theme-neutral .eyebrow { color: var(--muted); }
+  .theme-neutral .tag { background: #EFECE5; color: var(--ink-2); }
+
+  .theme-pm1 {
+    background: var(--pm1-bg);
+    border: 1.5px solid var(--pm1-border);
+  }
+  .theme-pm1 .eyebrow, .theme-pm1 .zone-title, .theme-pm1 .node-title { color: var(--pm1-ink); }
+  .theme-pm1 .tag { background: var(--pm1-badge); color: #FFFFFF; }
+  .theme-pm1 .mini-card { border-color: rgba(168, 56, 36, 0.32); }
+
+  .theme-p0 {
+    background: var(--p0-bg);
+    border: 1.5px solid var(--p0-border);
+  }
+  .theme-p0 .eyebrow, .theme-p0 .zone-title { color: var(--p0-ink); }
+  .theme-p0 .tag { background: var(--p0-badge); color: #FFFFFF; }
+  .theme-p0 .chip { border-color: rgba(201, 104, 58, 0.36); }
+  .theme-p0 .chip code { color: var(--p0-ink); }
+
+  .theme-p0-card {
+    background: var(--card-pure);
+    border: 1.5px solid var(--p0-border);
+  }
+  .theme-p0-card .eyebrow { color: var(--p0-badge); }
+  .theme-p0-card .tag { background: var(--p0-bg); color: var(--p0-ink); border: 1px solid var(--p0-border); }
+
+  .theme-p1 {
+    background: var(--p1-bg);
+    border: 1.5px solid var(--p1-border);
+  }
+  .theme-p1 .eyebrow, .theme-p1 .zone-title { color: var(--p1-ink); }
+  .theme-p1 .tag { background: var(--p1-badge); color: #FFFFFF; }
+  .theme-p1 .chip { border-color: rgba(28, 110, 181, 0.32); }
+  .theme-p1 .chip code { color: var(--p1-ink); }
+
+  .theme-p1-card {
+    background: var(--card-pure);
+    border: 1.5px solid var(--p1-border);
+  }
+  .theme-p1-card .eyebrow { color: var(--p1-badge); }
+  .theme-p1-card .tag { background: var(--p1-bg); color: var(--p1-ink); border: 1px solid var(--p1-border); }
+
+  .theme-cloud {
+    background: var(--cloud-bg);
+    border: 1.5px solid var(--cloud-border);
+  }
+  .theme-cloud .eyebrow, .theme-cloud .zone-title { color: var(--cloud-ink); }
+  .theme-cloud .tag { background: var(--cloud-badge); color: #FFFFFF; }
+  .theme-cloud .mini-card { border-color: rgba(22, 93, 76, 0.28); }
+
+  .theme-cloud-card {
+    background: var(--card-pure);
+    border: 1.5px solid var(--cloud-border);
+  }
+  .theme-cloud-card .eyebrow { color: var(--cloud-badge); }
+  .theme-cloud-card .tag { background: var(--cloud-bg); color: var(--cloud-ink); border: 1px solid var(--cloud-border); }
+
+  .theme-wd {
+    background: var(--wd-bg);
+    border: 1.5px solid var(--wd-border);
+  }
+  .theme-wd .eyebrow, .theme-wd .zone-title, .theme-wd .node-title { color: var(--wd-ink); }
+  .theme-wd .tag { background: var(--wd-badge); color: #FFFFFF; }
+  .theme-wd .mini-card { border-color: rgba(77, 101, 117, 0.32); }
+
+  .theme-fleet {
+    background: var(--fleet-bg);
+    border: 1.5px solid var(--fleet-border);
+  }
+  .theme-fleet .eyebrow, .theme-fleet .zone-title { color: var(--fleet-ink); }
+  .theme-fleet .tag { background: var(--fleet-badge); color: #FFFFFF; }
+
+  .theme-wip {
+    background: var(--wip-bg);
+    border: 1.8px dashed var(--wip-border);
+  }
+  .theme-wip .eyebrow, .theme-wip .node-title { color: var(--wip-ink); }
+  .theme-wip .tag { background: var(--wip-badge); color: #FFFFFF; }
+
+  .fleet-cols {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 10px;
+  }
+
+  .tier-pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .pill-unlimited { background: var(--cloud-bg); color: var(--cloud-ink); border: 1px solid var(--cloud-border); }
+  .pill-scarce { background: var(--scarce-bg); color: var(--scarce-ink); border: 1px solid var(--scarce-border); }
+  .pill-local { background: #EFECE5; color: var(--fleet-ink); border: 1px solid var(--fleet-border); }
+
+  /* Watchdog threshold strip */
+  .wd-checks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .wd-pill {
+    font-family: var(--font-mono);
+    font-size: 9.6px;
+    background: var(--card-pure);
+    border: 1px solid rgba(77, 101, 117, 0.35);
+    color: var(--wd-ink);
+    padding: 2.5px 6.5px;
+    border-radius: 5px;
+  }
+
+  /* Delivery Callout Bar (echoes LAPyramid.png burnt-sienna bar) */
+  .delivery-bar {
+    position: relative;
+    z-index: 3;
+    background: #8C4220;
+    color: #FFFFFF;
+    border-radius: var(--radius);
+    padding: 12px 18px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px 14px;
+    font-size: 12px;
+    margin-top: -12px;
+  }
+  .delivery-bar strong { font-weight: 700; letter-spacing: 0.01em; }
+  .delivery-bar .delivery-routes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    font-family: var(--font-mono);
+    font-size: 10.4px;
+    color: #FDEFE0;
+  }
+  .delivery-bar .delivery-routes span::before {
+    content: "→ ";
+    color: #F4C4A4;
+  }
+
+  /* Filter dimming state */
+  .is-dimmed {
+    opacity: 0.22 !important;
+    filter: grayscale(0.45);
+  }
+  .svg-dimmed {
+    opacity: 0.1 !important;
+  }
+
+  /* Mobile inline flow indicator */
+  .mobile-flow-note {
+    display: none;
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    color: var(--subtle);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0 2px;
+  }
+
+  /* Legend Box (echoes devfestArchitectureBackup.png bottom-left BOXES + ARROWS) */
+  .legend-band {
+    margin-top: 24px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .legend-card {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 13px 16px;
+  }
+  .legend-title {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--subtle);
+    margin: 0 0 10px;
+  }
+  .legend-boxes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px 16px;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.2px;
+    color: var(--body);
+    white-space: nowrap;
+  }
+  .legend-item code {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--wip-ink);
+  }
+  .box-swatch {
+    width: 16px;
+    height: 11px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+  .legend-arrows {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+  }
+  .arrow-sample {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11.2px;
+    color: var(--body);
+  }
+  .arrow-sample svg {
+    width: 34px;
+    height: 10px;
+    flex-shrink: 0;
+  }
+
+  /* Section Divider */
+  .section-block {
+    margin-top: 34px;
+    padding-top: 22px;
+    border-top: 1px solid var(--rule);
+  }
+  .section-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px 12px;
+    margin-bottom: 16px;
+  }
+  .section-head h2 {
+    font-family: var(--font-serif);
+    font-weight: 400;
+    font-size: clamp(24px, 2.4vw, 32px);
+    line-height: 1.08;
+    margin: 4px 0 0;
+    color: var(--ink);
+  }
+  .section-head .sub {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--muted);
+    letter-spacing: 0.05em;
+  }
+
+  /* Evolution Milestone Strip (echoes LALoop.png circular numbered nodes) */
+  .evo-strip {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .evo-step {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 11px 12px;
+    min-width: 0;
+  }
+  .evo-step.is-next {
+    background: var(--wip-bg);
+    border: 1.5px dashed var(--wip-border);
+  }
+  .evo-step-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .evo-circle {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1.5px solid var(--p0-border);
+    background: var(--card-pure);
+    color: var(--p0-badge);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .evo-step.is-next .evo-circle {
+    border-color: var(--wip-border);
+    border-style: dashed;
+    color: var(--wip-ink);
+  }
+  .evo-date {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .evo-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+    margin: 0 0 3px;
+  }
+  .evo-desc {
+    font-size: 10.8px;
+    color: var(--body);
+    margin: 0;
+    line-height: 1.35;
+  }
+
+  /* Then vs Now Table */
+  .evo-table-wrap {
+    background: var(--card);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+  }
+  table.evo-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11.8px;
+  }
+  .evo-table thead th {
+    text-align: left;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    padding: 11px 14px;
+    border-bottom: 1.5px solid var(--rule-strong);
+    color: var(--muted);
+    background: #F1EDE4;
+  }
+  .evo-table thead th.col-then { color: var(--fleet-ink); }
+  .evo-table thead th.col-now { color: var(--p0-ink); }
+  .evo-table tbody td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+    line-height: 1.42;
+    color: var(--body);
+  }
+  .evo-table tbody tr:last-child td { border-bottom: none; }
+  .evo-table tbody td.dim {
+    font-weight: 700;
+    color: var(--ink);
+    width: 185px;
+  }
+  .evo-table code {
+    font-family: var(--font-mono);
+    font-size: 10.4px;
+    background: #EFECE5;
+    padding: 1px 4px;
+    border-radius: 3px;
+    color: var(--ink-2);
+  }
+
+  /* Hover Detail Inspector */
+  .inspector {
+    position: fixed;
+    bottom: 16px;
+    right: 20px;
+    max-width: 360px;
+    background: var(--ink-2);
+    color: #F6F4EE;
+    border-radius: 10px;
+    padding: 11px 14px;
+    font-size: 11.5px;
+    line-height: 1.4;
+    box-shadow: 0 8px 28px rgba(26, 23, 20, 0.25);
+    z-index: 50;
+    opacity: 0;
+    transform: translateY(8px);
+    pointer-events: none;
+    transition: opacity 150ms ease, transform 150ms ease;
+  }
+  .inspector.show {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .inspector .ins-tag {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: #F4C4A4;
+    margin-bottom: 3px;
+  }
+  .inspector .ins-title {
+    font-weight: 700;
+    font-size: 12.5px;
+    margin-bottom: 4px;
+    color: #FFFFFF;
+  }
+
+  /* Footer */
+  .footer {
+    margin-top: 26px;
+    padding-top: 12px;
+    border-top: 1px solid var(--rule);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 8px 14px;
+    font-family: var(--font-mono);
+    font-size: 9.8px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--subtle);
+  }
+
+  /* SVG Connector Labels */
+  .conn-label-bg {
+    fill: var(--canvas);
+    stroke: var(--rule);
+    stroke-width: 0.9;
+  }
+  .conn-label-text {
+    font-family: var(--font-mono);
+    font-size: 8.6px;
+    font-weight: 600;
+    fill: var(--ink-2);
+    letter-spacing: 0.02em;
+  }
+
+  /* Responsive */
+  @media (max-width: 1100px) {
+    .page { padding: 22px 20px 30px; }
+    .hero { grid-template-columns: 1fr; align-items: start; gap: 14px; }
+    .row-top, .row-hub, .row-lanes, .row-watchdog, .row-fleet { grid-template-columns: 1fr; gap: 14px; }
+    .hub-inner, .fleet-cols { grid-template-columns: 1fr; }
+    .legend-band { grid-template-columns: 1fr; }
+    .evo-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .diagram-stage { gap: 14px; }
+    .delivery-bar { margin-top: 0; }
+    #connector-layer { display: none; }
+    .mobile-flow-note { display: block; }
+  }
+
+  @media (max-width: 680px) {
+    .page { padding: 16px 14px 26px; }
+    .evo-strip { grid-template-columns: 1fr; }
+    .legend-boxes, .legend-arrows { grid-template-columns: 1fr; }
+    .legend-item { white-space: normal; }
+    .inspector { left: 14px; right: 14px; max-width: none; }
+    .delivery-bar .delivery-routes { gap: 6px; }
+    .toolbar-hint { display: none; }
+
+    /* Mobile stacked table cards — zero horizontal overflow */
+    .evo-table thead { display: none; }
+    .evo-table, .evo-table tbody, .evo-table tr, .evo-table td { display: block; width: 100%; }
+    .evo-table tbody tr {
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--rule);
+    }
+    .evo-table tbody tr:last-child { border-bottom: none; }
+    .evo-table tbody td {
+      padding: 4px 0;
+      border-bottom: none;
+      width: 100% !important;
+    }
+    .evo-table tbody td.dim {
+      font-size: 12.5px;
+      padding-bottom: 5px;
+      color: var(--p0-ink);
+    }
+    .evo-table tbody td[data-label]::before {
+      content: attr(data-label);
+      display: block;
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--subtle);
+      margin-bottom: 2px;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <!-- Editorial Header -->
+  <div class="topbar">
+    <span>Architecture &nbsp;—&nbsp; Live System Snapshot</span>
+    <span class="date-tag">Dec 22, 2026 &nbsp;·&nbsp; Living Document</span>
+  </div>
+
+  <header class="hero">
+    <h1>Mairon + <span class="mono-inline">cmux</span> System Architecture</h1>
+    <p class="hero-thesis">
+      Three split orchestrators drive priority work. A zero-LLM watchdog checks health every 10 minutes.
+      <span>Snapshot of active macOS <code style="font-family:var(--font-mono);font-size:10.5px;">cmux</code> topology — the Mairon iOS/macOS app (bd-ur1u) is WIP and constantly evolving.</span>
+    </p>
+  </header>
+
+  <!-- Tier Filter Bar -->
+  <nav class="toolbar" aria-label="Architecture tier filter">
+    <div class="filters">
+      <span class="filter-label">Filter:</span>
+      <button type="button" class="filter-btn" data-filter="all" aria-pressed="true">
+        <span class="swatch" style="background:#201B18"></span>All
+      </button>
+      <button type="button" class="filter-btn" data-filter="p0" aria-pressed="false">
+        <span class="swatch" style="background:#C9683A"></span>P-1 &amp; P0
+      </button>
+      <button type="button" class="filter-btn" data-filter="p1" aria-pressed="false">
+        <span class="swatch" style="background:#1C6EB5"></span>P1
+      </button>
+      <button type="button" class="filter-btn" data-filter="cloud" aria-pressed="false">
+        <span class="swatch" style="background:#165D4C"></span>Cloud &amp; Health
+      </button>
+      <button type="button" class="filter-btn" data-filter="watchdog" aria-pressed="false">
+        <span class="swatch" style="background:#4D6575"></span>Zero-LLM Watchdog
+      </button>
+    </div>
+    <span class="toolbar-hint">Hover any card for details · Dashed border = WIP</span>
+  </nav>
+
+  <!-- Main Diagram Stage -->
+  <main class="diagram-stage" id="diagram-stage">
+    <svg id="connector-layer" aria-hidden="true"></svg>
+
+    <!-- ROW 1: Operator, Source of Truth, WIP Future App -->
+    <div class="row row-top">
+      <article class="node theme-neutral" id="n-operator" data-tiers="p0 p1 cloud watchdog"
+               data-detail-tag="Human Owner"
+               data-detail-title="Operator (Jeffrey)"
+               data-detail-body="Sets ranked priorities, reviews recorded gameplay/UI evidence, and holds explicit approval gates for Production deploys and Payments Prod enablement.">
+        <div class="node-header">
+          <span class="eyebrow">Human Owner</span>
+          <span class="tag">Approvals</span>
+        </div>
+        <h3 class="node-title">Operator (Jeffrey)</h3>
+        <div class="node-id">macOS cmux · Escalations via Instinct</div>
+        <p class="node-desc">Directs P-1 release gates, watches video evidence on merge holds, and receives only decisions an LLM cannot resolve.</p>
+      </article>
+
+      <article class="node theme-neutral" id="n-config" data-tiers="p0 p1 cloud"
+               data-detail-tag="Policy &amp; Ranking"
+               data-detail-title="mairon/priorities.json"
+               data-detail-body="Single ranked list of 12 priorities, explicit holds, delivery modes (PR vs direct-to-main), and cloud_agent_tiers (unlimited-first vs scarce).">
+        <div class="node-header">
+          <span class="eyebrow">Ranked Source of Truth</span>
+          <span class="tag">12 Priorities</span>
+        </div>
+        <h3 class="node-title">mairon/priorities.json</h3>
+        <div class="node-id">mairon/SOUL.md · AGENTS.md (CLAUDE/GEMINI symlinked)</div>
+        <p class="node-desc">Encodes active P0–P1 ranking, merge/deploy holds, <code>cloud_agent_tiers</code>, and repo delivery rules (PR vs direct-to-<code>origin/main</code>).</p>
+      </article>
+
+      <article class="node theme-wip" id="n-wip-app" data-tiers="p1"
+               data-detail-tag="WIP · Constantly Evolving"
+               data-detail-title="Mairon iOS / macOS App (bd-ur1u)"
+               data-detail-body="Design proposal only — does not replace cmux today. Aims to put a durable, route-scoped chat &amp; decision UI in front of Instinct and named cmux surfaces (gated on MAI-004 policy decision).">
+        <div class="node-header">
+          <span class="eyebrow">Future Target · Design Only</span>
+          <span class="tag">WIP · Evolving</span>
+        </div>
+        <h3 class="node-title">Mairon iOS / macOS App (bd-ur1u)</h3>
+        <div class="node-id">Paired relay + ledger · cloud-assistants-only</div>
+        <p class="node-desc">Unified route-scoped chat for Instinct and verified <code>cmux</code> surfaces. Constantly evolving; gated on fixtures &amp; policy approval.</p>
+      </article>
+    </div>
+
+    <div class="mobile-flow-note">↓ Dispatches into pinned cmux tiers</div>
+
+    <!-- ROW 2: P-1 Release Gate + ------ P0 Orchestrator Hub -->
+    <div class="row row-hub">
+      <section class="zone theme-pm1" id="n-pm1" data-tiers="p0"
+               data-detail-tag="P-1 (TOP) · Release"
+               data-detail-title="P-1 Release Gate"
+               data-detail-body="Top pinned workspace for urgent release readiness. Staging proof happens first; Production deploy and Payments Prod sales remain strictly human-gated.">
+        <div class="zone-header">
+          <span class="eyebrow">P-1 (TOP) · Release</span>
+          <span class="tag">Human Gate</span>
+        </div>
+        <h3 class="node-title">Release Gate (<code>release</code>)</h3>
+        <div class="node-id">Staging Proof → Prod Approval</div>
+        <div class="mini-stack">
+          <div class="mini-card">
+            <div class="mc-top">
+              <span class="mc-title">Staging Verification</span>
+              <span class="mc-mono">REQUIRED</span>
+            </div>
+            <p>Live staging proof required before any Production promotion request.</p>
+          </div>
+          <div class="mini-card">
+            <div class="mc-top">
+              <span class="mc-title">Prod Deploy &amp; Billing</span>
+              <span class="mc-mono">GATED</span>
+            </div>
+            <p>No Prod deploy and Payments Prod sales stay <strong>OFF</strong> without explicit approval.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="zone theme-p0" id="z-hub" data-tiers="p0 p1 cloud"
+               data-detail-tag="macOS cmux Hub"
+               data-detail-title="Workspace: ------ P0"
+               data-detail-body="Coordination hub split into three focused LLM surfaces so expensive primary reasoning is never burned on polling or seat health checks.">
+        <div class="zone-header">
+          <span class="eyebrow">Pinned cmux Hub · Workspace: ------ P0</span>
+          <span class="tag">3 Split Orchestrators</span>
+        </div>
+        <div class="hub-inner">
+          <article class="node theme-p0-card" id="n-coord" data-tiers="p0"
+                   data-detail-tag="P0 Coordinator"
+                   data-detail-title="coord (surface:1000500207)"
+                   data-detail-body="Primary coordinator for P-1 release, P0 core products, holds, and human escalations. Writes ~/.local/state/mairon-orch/p0.json.">
+            <div class="node-header">
+              <span class="eyebrow">P-1 / P0 Primary</span>
+              <span class="tag">p0.json</span>
+            </div>
+            <h3 class="node-title">coord</h3>
+            <div class="node-id">surface:1000500207</div>
+            <p class="node-desc">Owns P-1 release gate, P0 fixes, holds, and human escalations. Protects scarce CLI quota.</p>
+          </article>
+
+          <article class="node theme-p1-card" id="n-p1-orch" data-tiers="p1"
+                   data-detail-tag="P1 Orchestrator"
+                   data-detail-title="p1-orch (helium) — surface:1000500288"
+                   data-detail-body="Split Helium LLM orchestrator driving P1 backlog items and unlimited-first cloud dispatches. Writes ~/.local/state/mairon-orch/p1.json.">
+            <div class="node-header">
+              <span class="eyebrow">P1 Orchestrator</span>
+              <span class="tag">p1.json</span>
+            </div>
+            <h3 class="node-title">p1-orch (helium)</h3>
+            <div class="node-id">surface:1000500288</div>
+            <p class="node-desc">Drives P1 workstreams and dispatches cloud-first agents (PlayAlong, Mairon UX, RPG, rest).</p>
+          </article>
+
+          <article class="node theme-cloud-card" id="n-cloud-orch" data-tiers="cloud"
+                   data-detail-tag="Cloud Saturation &amp; Health"
+                   data-detail-title="cloud-sat-orch (helium) — surface:1000500289"
+                   data-detail-body="Split Helium LLM orchestrator tracking cloud seat availability, heartbeats, Gemini activity, and Tailscale reachability. Writes ~/.local/state/mairon-orch/cloud.json.">
+            <div class="node-header">
+              <span class="eyebrow">Cloud Saturation</span>
+              <span class="tag">cloud.json</span>
+            </div>
+            <h3 class="node-title">cloud-sat-orch (helium)</h3>
+            <div class="node-id">surface:1000500289</div>
+            <p class="node-desc">Monitors seat health, approval window, heartbeats, and Tailscale reachability across cloud fleet.</p>
+          </article>
+        </div>
+      </section>
+    </div>
+
+    <div class="mobile-flow-note">↓ Routes to active priority lanes &amp; health probes</div>
+
+    <!-- ROW 3: Active P0, P1, and Cloud Health Zones -->
+    <div class="row row-lanes">
+      <section class="zone theme-p0" id="z-p0-lanes" data-tiers="p0"
+               data-detail-tag="P0 Active Lanes"
+               data-detail-title="P0 Core Products &amp; Reliability"
+               data-detail-body="Top-ranked user-facing fixes and core product tracks spanning WorldAI repos (PR + Stage 5) and AI Pet / Auto Battler (direct-to-main).">
+        <div class="zone-header">
+          <span class="eyebrow">P0 Core Products</span>
+          <span class="tag">Ranks 1–7</span>
+        </div>
+        <h3 class="zone-title">Active P0 Workstreams</h3>
+        <div class="chip-grid">
+          <div class="chip"><strong>bd-1tca</strong> / <code>wa#12949</code></div>
+          <div class="chip"><strong>bd-sfj9</strong></div>
+          <div class="chip hold"><strong>Portrait Flow</strong> <code>video hold</code></div>
+          <div class="chip"><strong>Signed-Out</strong> <code>fe#1242 · #1243</code></div>
+          <div class="chip"><strong>Living World</strong> <code>wa#12936</code></div>
+          <div class="chip hold"><strong>Dev Payments</strong> <code>Prod OFF</code></div>
+          <div class="chip"><strong>AI Pet</strong> <code>Winglet · main</code></div>
+          <div class="chip"><strong>Auto Battler</strong> <code>worldai_2d · main</code></div>
+        </div>
+      </section>
+
+      <section class="zone theme-p1" id="z-p1-lanes" data-tiers="p1"
+               data-detail-tag="P1 Active Lanes"
+               data-detail-title="P1 Orchestrated Backlog"
+               data-detail-body="Secondary workstreams dispatched cloud-first (unlimited tier) to preserve local CLI quota for hardware, simulator, and P0 work.">
+        <div class="zone-header">
+          <span class="eyebrow">P1 Backlog &amp; Platform</span>
+          <span class="tag">Ranks 8–12</span>
+        </div>
+        <h3 class="zone-title">Active P1 Workstreams</h3>
+        <div class="chip-grid">
+          <div class="chip hold"><strong>bd-ur1u</strong> <code>Mairon app · WIP</code></div>
+          <div class="chip"><strong>PlayAlong</strong> <code>cloud only</code></div>
+          <div class="chip"><strong>bd-7q7u</strong> <code>agent network</code></div>
+          <div class="chip"><strong>bd-mfm2</strong></div>
+          <div class="chip"><strong>bd-3or9</strong></div>
+          <div class="chip"><strong>bd-h91h</strong> <code>Malfoid / IsoRPG</code></div>
+          <div class="chip"><strong>bd-o32k</strong> <code>avatars</code></div>
+          <div class="chip"><strong>bd-bp0e</strong> <code>newsletter</code></div>
+          <div class="chip"><strong>bd-mhe0</strong> <code>long/short rest</code></div>
+          <div class="chip"><strong>bd-mcpp</strong> <code>skill hygiene</code></div>
+        </div>
+      </section>
+
+      <section class="zone theme-cloud" id="z-cloud-health" data-tiers="cloud watchdog"
+               data-detail-tag="Health &amp; Network Probes"
+               data-detail-title="Cloud Health, launchd &amp; Tailscale"
+               data-detail-body="Read-only local daemons and network status feeds checked by both cloud-sat-orch and the 0-LLM watchdog. No raw secrets or door URLs exposed.">
+        <div class="zone-header">
+          <span class="eyebrow">Health &amp; Network</span>
+          <span class="tag">Read-Only</span>
+        </div>
+        <h3 class="zone-title">Daemons, Probes &amp; Tailscale</h3>
+        <div class="mini-stack">
+          <div class="mini-card">
+            <div class="mc-top">
+              <span class="mc-title">launchd Services</span>
+              <span class="mc-mono">MACOS</span>
+            </div>
+            <p><code>org.jleechan.gemini-activity</code> &amp; <code>dot-door</code> job status.</p>
+          </div>
+          <div class="mini-card">
+            <div class="mc-top">
+              <span class="mc-title">Tailscale &amp; Babysit</span>
+              <span class="mc-mono">MESH · 1H</span>
+            </div>
+            <p><code>tailscale status --json</code> (BackendState / Online / Health) + <code>mairon-babysit</code> hourly stall check.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="mobile-flow-note">↓ Executes via Local &amp; Cloud agent fleets</div>
+
+    <!-- ROW 4: Local Agents vs Cloud Agents -->
+    <div class="row row-fleet">
+      <section class="zone theme-fleet" id="z-local-fleet" data-tiers="p0"
+               data-detail-tag="Local Execution"
+               data-detail-title="Local Agents (macOS + Ubuntu)"
+               data-detail-body="Reserved for hardware/Xcode/simulator, browser automation, dirty worktrees, and heavy headless builds when CLI quota permits.">
+        <div class="zone-header">
+          <span class="eyebrow">Local Agents</span>
+          <span class="tag">Hardware &amp; Heavy Builds</span>
+        </div>
+        <div class="fleet-cols">
+          <div class="mini-card">
+            <div class="mc-top">
+              <span class="mc-title">Mac <code>cmux</code> CLI</span>
+              <span class="tier-pill pill-local">macOS</span>
+            </div>
+            <p>Claude Code, Codex &amp; Gemini CLI. Xcode, iOS Simulator, browser automation &amp; dirty worktrees.</p>
+          </div>
+          <div class="mini-card">
+            <div class="mc-top">
+              <span class="mc-title">Ubuntu Terminal</span>
+              <span class="tier-pill pill-local">no cmux</span>
+            </div>
+            <p>Headless terminal agents (<code>jeff-ubuntu</code>) for heavy builds, parallel tests &amp; long-running jobs.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="zone theme-fleet" id="z-cloud-fleet" data-tiers="p0 p1 cloud"
+               data-detail-tag="Cloud Execution · Quota-Tiered"
+               data-detail-title="Cloud Agents (Unlimited-First vs Scarce)"
+               data-detail-body="cloud_agent_tiers in priorities.json routes bulk P1/P0 work to high-capacity unlimited seats first, saving scarce seats for selective judgment.">
+        <div class="zone-header">
+          <span class="eyebrow">Cloud Agents · Quota-Tiered</span>
+          <span class="tag">Unlimited First</span>
+        </div>
+        <div class="fleet-cols">
+          <div class="mini-card" style="border-color:rgba(22,93,76,0.42);">
+            <div class="mc-top">
+              <span class="mc-title">Use First (High Capacity)</span>
+              <span class="tier-pill pill-unlimited">Unlimited</span>
+            </div>
+            <p><strong>Dots</strong> (<code>jlc-wa</code>, <code>TestDot</code>, <code>jlc-mini</code>) · <strong>Gemini Agents</strong> (<code>G1</code>/<code>G2</code>/<code>G3</code>) · <strong>Instinct</strong> (bridge).</p>
+          </div>
+          <div class="mini-card" style="border-color:rgba(201,130,83,0.55); background:#FFF9F3;">
+            <div class="mc-top">
+              <span class="mc-title">Use Discerningly</span>
+              <span class="tier-pill pill-scarce">Scarce</span>
+            </div>
+            <p><strong>Muse</strong> (paused hold) · <strong>Grokbot</strong> (<code>Grok Main</code>) · <strong>Claude Duet</strong> (protected).</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- GitHub Delivery Callout Bar -->
+    <div class="delivery-bar" id="n-github" data-tiers="p0 p1">
+      <strong>GitHub Delivery &amp; Evidence Contract</strong>
+      <div class="delivery-routes">
+        <span><strong>WorldAI repos:</strong> PR + green CI + Stage 5 review</span>
+        <span><strong>mairon · ai_pet · worldai_2d:</strong> direct-to-<code>origin/main</code> + cold subagent review</span>
+      </div>
+    </div>
+
+    <div class="mobile-flow-note">↺ Monitored out-of-band by 0-LLM Watchdog</div>
+
+    <!-- ROW 5: Zero-LLM Deterministic Watchdog Foundation Band -->
+    <section class="zone theme-wd" id="z-watchdog" data-tiers="watchdog p0 p1 cloud"
+             data-detail-tag="Zero-LLM Deterministic Layer"
+             data-detail-title="scripts/mairon_watchdog.py (bd-dirt)"
+             data-detail-body="Scheduled via launchd every 600s (10 min). Performs zero LLM calls, never prints secrets/tokens/door URLs, never edits config.json, and writes an atomic &lt; 1 KB snapshot with SHA-256 alert fingerprint. Opt-in --notify-cmux nudges cloud-sat-orch / coord on fingerprint change.">
+      <div class="zone-header">
+        <span class="eyebrow">Zero-LLM Deterministic Layer · Out-of-Band Monitor</span>
+        <span class="tag">launchd · Every 10m (600s)</span>
+      </div>
+      <div class="row row-watchdog" style="margin-top:8px;">
+        <div class="mini-card" id="n-orch-state" data-tiers="watchdog p0 p1 cloud"
+             data-detail-tag="State Directory"
+             data-detail-title="~/.local/state/mairon-orch/"
+             data-detail-body="Compact JSON snapshots written by each split orchestrator so the watchdog can detect staleness without calling an LLM.">
+          <div class="mc-top">
+            <span class="mc-title">Orchestrator State Files</span>
+            <span class="mc-mono">READ-ONLY</span>
+          </div>
+          <p><code>~/.local/state/mairon-orch/{p0,p1,cloud}.json</code></p>
+          <div class="wd-checks">
+            <span class="wd-pill">p0.json &le; 60m</span>
+            <span class="wd-pill">p1.json &le; 60m</span>
+            <span class="wd-pill">cloud.json &le; 60m</span>
+          </div>
+        </div>
+
+        <div class="mini-card" id="n-watchdog-bin" data-tiers="watchdog"
+             data-detail-tag="Deterministic Script"
+             data-detail-title="scripts/mairon_watchdog.py (bd-dirt)"
+             data-detail-body="Checks Gemini approved_until (&lt;60m warn), receipts.jsonl (&gt;40m stale), orchestrator freshness (&gt;60m), Tailscale status, and launchd job presence.">
+          <div class="mc-top">
+            <span class="mc-title">scripts/mairon_watchdog.py (<code>bd-dirt</code>)</span>
+            <span class="mc-mono">0 LLM CALLS</span>
+          </div>
+          <p>Read-only probes · zero secrets printed · never edits <code>config.json</code> · no broad kills.</p>
+          <div class="wd-checks">
+            <span class="wd-pill">approval &lt; 60m warn</span>
+            <span class="wd-pill">receipt &gt; 40m stale</span>
+            <span class="wd-pill">Tailscale Running</span>
+            <span class="wd-pill">launchctl jobs</span>
+          </div>
+        </div>
+
+        <div class="mini-card" id="n-watchdog-out" data-tiers="watchdog cloud p0"
+             data-detail-tag="Atomic Output"
+             data-detail-title="watchdog.json (&lt; 1 KB)"
+             data-detail-body="Written atomically with a SHA-256 fingerprint of sorted alert codes. Emits stdout on change (--notify-on-change); sending cmux nudges to cloud-sat-orch / coord requires opt-in --notify-cmux.">
+          <div class="mc-top">
+            <span class="mc-title"><code>watchdog.json</code> &amp; Alerts</span>
+            <span class="mc-mono">&lt; 1 KB · SHA-256</span>
+          </div>
+          <p>Atomic snapshot + sorted-alert fingerprint <code>fp</code>. Default: <code>--notify-on-change</code> (stdout). Opt-in: <code>--notify-cmux</code> → Hub.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Boxes & Arrows Legend (mirroring DevFest backup architecture slide) -->
+  <section class="legend-band" aria-label="Color and connector legend">
+    <div class="legend-card">
+      <h4 class="legend-title">Boxes — Color-Coded Zones</h4>
+      <div class="legend-boxes">
+        <div class="legend-item"><span class="box-swatch" style="background:var(--pm1-bg);border:1.5px solid var(--pm1-border);"></span><span>P-1 Release Gate</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--p0-bg);border:1.5px solid var(--p0-border);"></span><span>P0 Coordinator &amp; Core</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--p1-bg);border:1.5px solid var(--p1-border);"></span><span>P1 Orchestrator &amp; Backlog</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--cloud-bg);border:1.5px solid var(--cloud-border);"></span><span>Cloud Health &amp; Tailscale</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--wd-bg);border:1.5px solid var(--wd-border);"></span><span>Zero-LLM Watchdog</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--fleet-bg);border:1.5px solid var(--fleet-border);"></span><span>Local &amp; Cloud Agent Fleet</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--wip-bg);border:1.5px dashed var(--wip-border);"></span><span>WIP Future Target (<code>bd-ur1u</code>)</span></div>
+      </div>
+    </div>
+    <div class="legend-card">
+      <h4 class="legend-title">Arrows — Flow Semantics</h4>
+      <div class="legend-arrows">
+        <div class="arrow-sample">
+          <svg viewBox="0 0 34 10"><line x1="1" y1="5" x2="27" y2="5" stroke="#8F3412" stroke-width="1.6"/><polygon points="26,2 33,5 26,8" fill="#8F3412"/></svg>
+          <span>Dispatch / control</span>
+        </div>
+        <div class="arrow-sample">
+          <svg viewBox="0 0 34 10"><line x1="1" y1="5" x2="27" y2="5" stroke="#165D4C" stroke-width="1.6" stroke-dasharray="2.5 2.5"/><polygon points="26,2 33,5 26,8" fill="#165D4C"/></svg>
+          <span>Read-only health probe</span>
+        </div>
+        <div class="arrow-sample">
+          <svg viewBox="0 0 34 10"><line x1="1" y1="5" x2="27" y2="5" stroke="#354C5C" stroke-width="2"/><polygon points="26,2 33,5 26,8" fill="#354C5C"/></svg>
+          <span>State / atomic write</span>
+        </div>
+        <div class="arrow-sample">
+          <svg viewBox="0 0 34 10"><line x1="1" y1="5" x2="27" y2="5" stroke="#6E589A" stroke-width="1.5" stroke-dasharray="5 3"/><polygon points="26,2 33,5 26,8" fill="#6E589A"/></svg>
+          <span>WIP / opt-in notify</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Then (DevFest LA) vs Now (Dec 22) Evolution Band -->
+  <section class="section-block" aria-labelledby="evo-heading">
+    <div class="section-head">
+      <div>
+        <span class="eyebrow" style="color:var(--p0-badge);">Evolution &nbsp;—&nbsp; DevFest LA to Live Operation</span>
+        <h2 id="evo-heading">Then (Dec 12–13) vs. Now (Dec 22, 2026)</h2>
+      </div>
+      <span class="sub">Source: DevFest LA presentation (26 slides, Dec 13) &amp; mairon origin/main history</span>
+    </div>
+
+    <!-- 6-step milestone strip echoing LALoop.png -->
+    <div class="evo-strip" aria-label="Evolution timeline">
+      <div class="evo-step">
+        <div class="evo-step-top"><span class="evo-circle">01</span><span class="evo-date">Dec 11–13</span></div>
+        <h3 class="evo-title">DevFest LA</h3>
+        <p class="evo-desc">Instinct &amp; Hermes dispatch, manual <code>cmux</code> inspection, 6-step evidence loop.</p>
+      </div>
+      <div class="evo-step">
+        <div class="evo-step-top"><span class="evo-circle">02</span><span class="evo-date">Dec 13</span></div>
+        <h3 class="evo-title">Registry Proposal</h3>
+        <p class="evo-desc">Early registry design concept separating operator UX from agent execution.</p>
+      </div>
+      <div class="evo-step">
+        <div class="evo-step-top"><span class="evo-circle">03</span><span class="evo-date">Dec 18</span></div>
+        <h3 class="evo-title">Standalone Import</h3>
+        <p class="evo-desc"><code>mairon</code> repo split out (<code>3aac4ef</code>), <code>AGENTS.md</code> / <code>SOUL.md</code> &amp; direct-to-main.</p>
+      </div>
+      <div class="evo-step">
+        <div class="evo-step-top"><span class="evo-circle">04</span><span class="evo-date">Dec 22 AM</span></div>
+        <h3 class="evo-title">Priorities &amp; UX Spec</h3>
+        <p class="evo-desc"><code>priorities.json</code> (<code>e483fde</code>) and <code>bd-ur1u</code> conversation UX spec (design only).</p>
+      </div>
+      <div class="evo-step">
+        <div class="evo-step-top"><span class="evo-circle">05</span><span class="evo-date">Dec 22 PM</span></div>
+        <h3 class="evo-title">Split + 0-LLM Guard</h3>
+        <p class="evo-desc"><code>cloud_agent_tiers</code>, 2-Helium split orchestrators &amp; <code>bd-dirt</code> watchdog (<code>f95ebe1</code>).</p>
+      </div>
+      <div class="evo-step is-next">
+        <div class="evo-step-top"><span class="evo-circle">06</span><span class="evo-date">Next · WIP</span></div>
+        <h3 class="evo-title">App + Agent Network</h3>
+        <p class="evo-desc"><code>bd-ur1u</code> Mairon iOS/macOS app UX &amp; <code>bd-7q7u</code> async cloud + local bus.</p>
+      </div>
+    </div>
+
+    <div class="evo-table-wrap">
+      <table class="evo-table">
+        <thead>
+          <tr>
+            <th>Dimension</th>
+            <th class="col-then">Then — DevFest LA (Dec 12–13, 2026)</th>
+            <th class="col-now">Now — Live Setup (Dec 22, 2026)</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="dim">Top-level dispatch</td>
+            <td data-label="Then — DevFest LA"><strong>Instinct</strong> assigned work and followed up (earlier Slack setup used Hermes); “one message starts the work.”</td>
+            <td data-label="Now — Dec 22"><strong>Split <code>------ P0</code> hub:</strong> <code>coord</code> (P-1/P0), <code>p1-orch (helium)</code> (P1), and <code>cloud-sat-orch (helium)</code> (health &amp; Tailscale), backed by <code>mairon/priorities.json</code>. Instinct stays an unlimited-tier bridge.</td>
+          </tr>
+          <tr>
+            <td class="dim"><code>cmux</code> role</td>
+            <td data-label="Then — DevFest LA">Human inspection terminal to see what coding agents are doing and which need a decision.</td>
+            <td data-label="Now — Dec 22">Pinned tier hierarchy (<code>P-1 (TOP)</code>, <code>------ P0</code>, <code>------ P1</code>, <code>---- P2</code>) with tab reuse, in-place CLI switching, and named surfaces.</td>
+          </tr>
+          <tr>
+            <td class="dim">Health monitoring</td>
+            <td data-label="Then — DevFest LA">Not depicted on the supervision pyramid or 6-step loop; humans and Instinct followed up directly.</td>
+            <td data-label="Now — Dec 22">Deterministic <strong>0-LLM watchdog</strong> (<code>scripts/mairon_watchdog.py</code>, <code>bd-dirt</code>) every 600s writing <code>&lt;1 KB</code> fingerprinted snapshots + hourly <code>mairon-babysit</code> loop.</td>
+          </tr>
+          <tr>
+            <td class="dim">Routing &amp; quotas</td>
+            <td data-label="Then — DevFest LA">“Any assistant can take any task — no fixed roles,” checking quota manually across assistants.</td>
+            <td data-label="Now — Dec 22">Explicit <code>cloud_agent_tiers</code>: <strong>unlimited first</strong> (Dots, Gemini <code>G1/G2/G3</code>, Instinct) vs <strong>scarce</strong> (Muse, Grokbot, Claude Duet).</td>
+          </tr>
+          <tr>
+            <td class="dim">Workers &amp; hosts</td>
+            <td data-label="Then — DevFest LA">Claude Code, OpenAI Codex &amp; Cursor CLI in separate directories; Mac for Xcode, GPU hosts for specialized work.</td>
+            <td data-label="Now — Dec 22">Codified split: macOS <code>cmux</code> CLI agents for Apple/sim/browser/dirty worktrees; Ubuntu terminal agents (no <code>cmux</code>) for heavy headless builds.</td>
+          </tr>
+          <tr>
+            <td class="dim">Delivery &amp; evidence</td>
+            <td data-label="Then — DevFest LA">6-step loop (Quick Plan → Async AI Drive → AI Evidence → Human Evidence → AI Code Review → Human Merge).</td>
+            <td data-label="Now — Dec 22">Same evidence-first bar, now per-repo: PRs + Stage 5 on WorldAI vs <strong>direct-to-<code>origin/main</code></strong> + cold subagent review on <code>mairon</code>, <code>ai_pet</code>, <code>worldai_2d</code>.</td>
+          </tr>
+          <tr>
+            <td class="dim">App UX (WIP)</td>
+            <td data-label="Then — DevFest LA">Not yet in the deck.</td>
+            <td data-label="Now — Dec 22"><code>bd-ur1u</code> proposes unified route-scoped chat on iOS/macOS (design only) + <code>bd-7q7u</code> async cloud/local agent network.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>Mairon + cmux System Architecture</span>
+    <span>Living Document &nbsp;·&nbsp; Expect Drift — Re-verify Live State</span>
+    <span>Self-Contained HTML &nbsp;·&nbsp; Zero External Dependencies</span>
+  </footer>
+</div>
+
+<!-- Hover Detail Inspector -->
+<aside class="inspector" id="inspector" role="status" aria-live="polite">
+  <div class="ins-tag" id="ins-tag"></div>
+  <div class="ins-title" id="ins-title"></div>
+  <div id="ins-body"></div>
+</aside>
+
+<script>
+(function () {
+  const stage = document.getElementById("diagram-stage");
+  const svg = document.getElementById("connector-layer");
+  const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
+  const tierItems = Array.from(stage.querySelectorAll("[data-tiers]"));
+
+  const COLOR = {
+    pm1: "#8C2617",
+    p0: "#A13914",
+    p1: "#1C6EB5",
+    cloud: "#165D4C",
+    wd: "#354C5C",
+    wip: "#6E589A",
+    ship: "#8C4220"
+  };
+
+  // Clean, non-crossing edges reflecting live runtime dataflow
+  const EDGES = [
+    // Row 1 -> Row 2
+    { from: "n-operator", to: "n-pm1", fromSide: "bottom", toSide: "top", color: COLOR.pm1, width: 1.5, label: "approves", tiers: ["p0"] },
+    { from: "n-config", to: "z-hub", fromSide: "bottom", toSide: "top", color: COLOR.p0, width: 1.6, label: "ranks · holds · tiers", tiers: ["p0", "p1", "cloud"] },
+    { from: "n-wip-app", to: "z-hub", fromSide: "bottom", toSide: "top", color: COLOR.wip, width: 1.5, dash: "5 3", label: "WIP route UX", tiers: ["p1"] },
+    // Row 2 horizontal: Hub <-> P-1 Release Gate (clear 56px gap, never crosses cards)
+    { from: "z-hub", to: "n-pm1", fromSide: "left", toSide: "right", color: COLOR.pm1, width: 1.6, label: "gate", labelOffsetY: -12, tiers: ["p0"] },
+    // Row 2 -> Row 3 (each hub card drops straight to its matching zone)
+    { from: "z-hub", to: "z-p0-lanes", fromSide: "bottom", toSide: "top", color: COLOR.p0, width: 1.6, fromRatio: 0.19, label: "coord drives", tiers: ["p0"] },
+    { from: "z-hub", to: "z-p1-lanes", fromSide: "bottom", toSide: "top", color: COLOR.p1, width: 1.6, fromRatio: 0.50, label: "p1-orch", tiers: ["p1"] },
+    { from: "z-hub", to: "z-cloud-health", fromSide: "bottom", toSide: "top", color: COLOR.cloud, width: 1.5, dash: "2.5 2.5", fromRatio: 0.82, label: "probes", tiers: ["cloud"] },
+    // Row 3 -> Row 4 (execution fleets)
+    { from: "z-p0-lanes", to: "z-local-fleet", fromSide: "bottom", toSide: "top", color: COLOR.p0, width: 1.5, label: "hw / sim / dirty", tiers: ["p0"] },
+    { from: "z-p1-lanes", to: "z-cloud-fleet", fromSide: "bottom", toSide: "top", color: COLOR.p1, width: 1.6, label: "unlimited first", tiers: ["p1", "cloud"] },
+    { from: "z-cloud-health", to: "z-cloud-fleet", fromSide: "bottom", toSide: "top", color: COLOR.cloud, width: 1.5, dash: "2.5 2.5", label: "seat health", tiers: ["cloud"] },
+    // Row 4 -> Delivery bar
+    { from: "z-local-fleet", to: "n-github", fromSide: "bottom", toSide: "top", color: COLOR.ship, width: 1.6, label: "commits / PRs", tiers: ["p0"] },
+    { from: "z-cloud-fleet", to: "n-github", fromSide: "bottom", toSide: "top", color: COLOR.ship, width: 1.6, label: "commits / PRs", tiers: ["p0", "p1"] },
+    // Internal Row 5 Watchdog pipeline (clear 52px gaps)
+    { from: "n-orch-state", to: "n-watchdog-bin", fromSide: "right", toSide: "left", color: COLOR.wd, width: 1.8, label: "reads", labelOffsetY: -12, tiers: ["watchdog", "p0", "p1", "cloud"] },
+    { from: "n-watchdog-bin", to: "n-watchdog-out", fromSide: "right", toSide: "left", color: COLOR.wd, width: 1.9, label: "atomic", labelOffsetY: -12, tiers: ["watchdog"] }
+  ];
+
+  // Outer-margin orthogonal feedback bus: Watchdog -> Hub (opt-in --notify-cmux)
+  function drawFeedbackBus(stageRect) {
+    const outEl = document.getElementById("z-watchdog");
+    const hubEl = document.getElementById("z-hub");
+    if (!outEl || !hubEl) return;
+
+    const wr = outEl.getBoundingClientRect();
+    const hr = hubEl.getBoundingClientRect();
+    const xStart = wr.right - stageRect.left;
+    const yStart = wr.top - stageRect.top + wr.height * 0.5;
+    const xEnd = hr.right - stageRect.left;
+    const yEnd = hr.top - stageRect.top + hr.height * 0.5;
+    const railX = Math.max(xStart, xEnd) + 22;
+    const rad = 10;
+
+    const d = [
+      `M ${xStart} ${yStart}`,
+      `L ${railX - rad} ${yStart}`,
+      `Q ${railX} ${yStart} ${railX} ${yStart - rad}`,
+      `L ${railX} ${yEnd + rad}`,
+      `Q ${railX} ${yEnd} ${railX - rad} ${yEnd}`,
+      `L ${xEnd} ${yEnd}`
+    ].join(" ");
+
+    const g = svgEl("g", {});
+    const isMatch = activeFilter === "all" || activeFilter === "watchdog" || activeFilter === "cloud" || activeFilter === "p0";
+    if (!isMatch) g.classList.add("svg-dimmed");
+
+    g.appendChild(svgEl("path", {
+      d,
+      fill: "none",
+      stroke: COLOR.wip,
+      "stroke-width": 1.5,
+      "stroke-dasharray": "5 3",
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "marker-end": `url(#arrow-${COLOR.wip.replace("#", "")})`
+    }));
+
+    const midY = (yStart + yEnd) / 2;
+    const labelText = "opt-in --notify-cmux";
+    const lblW = labelText.length * 5.2 + 10;
+    const lbl = svgEl("g", { transform: `translate(${railX}, ${midY}) rotate(90)` });
+    lbl.appendChild(svgEl("rect", {
+      x: -lblW / 2,
+      y: -7.5,
+      width: lblW,
+      height: 15,
+      rx: 4,
+      class: "conn-label-bg"
+    }));
+    const t = svgEl("text", { x: 0, y: 3, "text-anchor": "middle", class: "conn-label-text" });
+    t.textContent = labelText;
+    lbl.appendChild(t);
+    g.appendChild(lbl);
+    svg.appendChild(g);
+  }
+
+  function anchor(rect, stageRect, side, ratio) {
+    const x = rect.left - stageRect.left;
+    const y = rect.top - stageRect.top;
+    const r = ratio ?? 0.5;
+    if (side === "top") return { x: x + rect.width * r, y };
+    if (side === "bottom") return { x: x + rect.width * r, y: y + rect.height };
+    if (side === "left") return { x, y: y + rect.height * r };
+    return { x: x + rect.width, y: y + rect.height * r };
+  }
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+    }
+    return el;
+  }
+
+  function spreadRatio(list, keyFn) {
+    const counts = {};
+    const idxs = {};
+    for (const item of list) {
+      const k = keyFn(item);
+      counts[k] = (counts[k] || 0) + 1;
+    }
+    return list.map((item) => {
+      const k = keyFn(item);
+      const total = counts[k];
+      const i = idxs[k] || 0;
+      idxs[k] = i + 1;
+      if (total === 1) return 0.5;
+      return 0.25 + (0.50 * i) / (total - 1);
+    });
+  }
+
+  let activeFilter = "all";
+
+  function drawConnectors() {
+    if (window.innerWidth <= 1100) {
+      svg.innerHTML = "";
+      return;
+    }
+    const stageRect = stage.getBoundingClientRect();
+    svg.setAttribute("viewBox", `0 0 ${stageRect.width} ${stageRect.height}`);
+    svg.setAttribute("width", String(stageRect.width));
+    svg.setAttribute("height", String(stageRect.height));
+    svg.innerHTML = "";
+
+    const defs = svgEl("defs", {});
+    const markerColors = Array.from(new Set([...EDGES.map((e) => e.color), COLOR.wip]));
+    for (const c of markerColors) {
+      const id = "arrow-" + c.replace("#", "");
+      const marker = svgEl("marker", {
+        id,
+        viewBox: "0 0 10 10",
+        refX: 8.5,
+        refY: 5,
+        markerWidth: 6,
+        markerHeight: 6,
+        orient: "auto-start-reverse"
+      });
+      marker.appendChild(svgEl("path", { d: "M 0 1.4 L 9 5 L 0 8.6 z", fill: c }));
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    const fromAuto = spreadRatio(EDGES, (e) => e.from + ":" + e.fromSide);
+    const toAuto = spreadRatio(EDGES, (e) => e.to + ":" + e.toSide);
+
+    EDGES.forEach((edge, i) => {
+      const fromEl = document.getElementById(edge.from);
+      const toEl = document.getElementById(edge.to);
+      if (!fromEl || !toEl) return;
+
+      const fr = fromEl.getBoundingClientRect();
+      const tr = toEl.getBoundingClientRect();
+      const p1 = anchor(fr, stageRect, edge.fromSide, edge.fromRatio ?? fromAuto[i]);
+      const p2 = anchor(tr, stageRect, edge.toSide, edge.toRatio ?? toAuto[i]);
+
+      let d = "";
+      let lx = (p1.x + p2.x) / 2;
+      let ly = (p1.y + p2.y) / 2 + (edge.labelOffsetY || 0);
+
+      if (edge.fromSide === "bottom" && edge.toSide === "top") {
+        const midY = p1.y + (p2.y - p1.y) * 0.5;
+        if (Math.abs(p1.x - p2.x) < 6) {
+          d = `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
+        } else {
+          const rad = Math.min(8, Math.abs(p2.x - p1.x) / 2, Math.abs(midY - p1.y), Math.abs(p2.y - midY));
+          const sx = p2.x > p1.x ? 1 : -1;
+          d = `M ${p1.x} ${p1.y} L ${p1.x} ${midY - rad} Q ${p1.x} ${midY} ${p1.x + sx * rad} ${midY} L ${p2.x - sx * rad} ${midY} Q ${p2.x} ${midY} ${p2.x} ${midY + rad} L ${p2.x} ${p2.y}`;
+        }
+        ly = midY + (edge.labelOffsetY || 0);
+      } else {
+        d = `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
+      }
+
+      const g = svgEl("g", {});
+      const isMatch = activeFilter === "all" || edge.tiers.includes(activeFilter);
+      if (!isMatch) g.classList.add("svg-dimmed");
+
+      g.appendChild(svgEl("path", {
+        d,
+        fill: "none",
+        stroke: edge.color,
+        "stroke-width": edge.width,
+        "stroke-linecap": "round",
+        "stroke-linejoin": "round",
+        "stroke-dasharray": edge.dash || null,
+        "marker-end": `url(#arrow-${edge.color.replace("#", "")})`
+      }));
+
+      if (edge.label) {
+        const padX = 5.5;
+        const estW = edge.label.length * 5.2 + padX * 2;
+        const h = 14.5;
+        g.appendChild(svgEl("rect", {
+          x: lx - estW / 2,
+          y: ly - h / 2,
+          width: estW,
+          height: h,
+          rx: 4,
+          class: "conn-label-bg"
+        }));
+        const txt = svgEl("text", {
+          x: lx,
+          y: ly + 3,
+          "text-anchor": "middle",
+          class: "conn-label-text"
+        });
+        txt.textContent = edge.label;
+        g.appendChild(txt);
+      }
+
+      svg.appendChild(g);
+    });
+
+    drawFeedbackBus(stageRect);
+  }
+
+  function applyFilter(filter) {
+    activeFilter = filter;
+    filterBtns.forEach((b) => {
+      b.setAttribute("aria-pressed", String(b.dataset.filter === filter));
+    });
+    tierItems.forEach((el) => {
+      const tiers = (el.dataset.tiers || "").split(/\s+/);
+      const match = filter === "all" || tiers.includes(filter);
+      el.classList.toggle("is-dimmed", !match);
+    });
+    drawConnectors();
+  }
+
+  filterBtns.forEach((btn) => {
+    btn.addEventListener("click", () => applyFilter(btn.dataset.filter));
+  });
+
+  // Hover detail inspector
+  const inspector = document.getElementById("inspector");
+  const insTag = document.getElementById("ins-tag");
+  const insTitle = document.getElementById("ins-title");
+  const insBody = document.getElementById("ins-body");
+  let hideTimer = null;
+
+  document.querySelectorAll("[data-detail-title]").forEach((el) => {
+    el.addEventListener("mouseenter", (e) => {
+      e.stopPropagation();
+      clearTimeout(hideTimer);
+      insTag.textContent = el.dataset.detailTag || "";
+      insTitle.textContent = el.dataset.detailTitle || "";
+      insBody.textContent = el.dataset.detailBody || "";
+      inspector.classList.add("show");
+    });
+    el.addEventListener("mouseleave", () => {
+      hideTimer = setTimeout(() => inspector.classList.remove("show"), 120);
+    });
+  });
+
+  let resizeRaf = 0;
+  function scheduleDraw() {
+    cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(drawConnectors);
+  }
+  window.addEventListener("resize", scheduleDraw);
+  window.addEventListener("load", scheduleDraw);
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(scheduleDraw).observe(stage);
+  }
+  scheduleDraw();
+})();
+</script>
+</body>
+</html>

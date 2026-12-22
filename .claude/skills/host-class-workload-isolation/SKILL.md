@@ -9,6 +9,7 @@ Summary in [SOUL.md](../../../mairon/SOUL.md). Full procedure below.
 
 ## Rule
 
+- **When available (measured CPU idle, never load average), route local agents and cloud agents to the Linux box (`jeff-ubuntu`) via `/lm`, `/linux-mirror`, or `/linux-remote`.** Do not saturate the Mac while Linux has headroom; when both are below `25%` idle (or `<10%` idle), stop starting new heavy lanes until one recovers.
 - Route heavy headless, game-engine (e.g. Godot), and compile/test-suite workloads to the configured **secondary Linux worker** over the configured Tailscale `POST /exec` gateway.
 - Keep the **primary desktop host** uncontended for Xcode builds, iOS Simulator, physical device checks, and browser automation (e.g. Aside profiles).
 - Never move these workloads to hosted GitHub Actions CI when the repository has turned that CI off. An exact-head pass on the designated host satisfies verification.

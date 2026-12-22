@@ -57,3 +57,4 @@ As repeated checks stabilize, replace ad-hoc shell/Python glue inside `jleechano
 - **Cloud fleet status & receipt checker** (Dots `X/6`, Gemini Agents `G1/G2/G3`, Instinct, Muse, owners mapping)
 - **Local CLI fleet & quota probe** (`codex`/`agy`/`claude` workspace `1000500033` parser with exact expiry timestamps and stale-banner detection)
 - **Compute routing / host selector** (`Mac` vs `Linux` vs `cmux Cloud` workload placement using live CPU idle, free Scratch budget, and hardware/OS requirements)
+- **Always show prod LOC delta on merge asks:** Whenever surfacing any PR for merge approval, ALWAYS compute and print `prod +A/-D (total +T/-U)` from `gh pr view --json files` first — never ask for `MERGE APPROVED` on a test/doc-only or `<=150` prod LOC PR without showing the exact delta.

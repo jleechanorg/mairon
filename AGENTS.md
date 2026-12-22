@@ -1,16 +1,16 @@
 # Mairon agent instructions
 
-Keep `AGENTS.md` <= 200 lines and < 24,000 bytes (extract overflow detail into repo-local `.claude/skills/<name>/SKILL.md`), and keep `CLAUDE.md` and `GEMINI.md` directly symlinked to `AGENTS.md`. Edit `AGENTS.md` only; never replace either symlink with a copy.
-
-Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md) (keep at or below 200 lines). Cloud worker rules (Dots, Gemini Agents, Duet, Muse) live in [mairon/CLOUD_ASSISTANT_SOUL.md](mairon/CLOUD_ASSISTANT_SOUL.md).
+**Scope split:** Follow **`AGENTS.md`** when making **code changes** to `jleechanorg/mairon`. Follow **[mairon/SOUL.md](mairon/SOUL.md)** (keep at or below 200 lines) when **operating** Mairon as a coordinator/assistant. Cloud worker rules live in [mairon/CLOUD_ASSISTANT_SOUL.md](mairon/CLOUD_ASSISTANT_SOUL.md). Keep `AGENTS.md` <= 200 lines and < 24,000 bytes (extract overflow into repo-local `.claude/skills/<name>/SKILL.md`), and keep `CLAUDE.md` and `GEMINI.md` directly symlinked to `AGENTS.md`. Edit `AGENTS.md` only; never replace either symlink with a copy.
 
 ## Terminology
 - **Cloud agents:** Dot (`jlc-wa`, `TestDot`, `jlc-mini`), Gemini Agent (`G1/G2/G3`), Muse, Grokbot (`Grok Main`), Claude Duet, Instinct, etc.
 - **Local agents:** local `cmux` CLI agents on macOS, or any terminal agent on Ubuntu (no `cmux` on Ubuntu).
 
 ## Disk Cleanup (`diskm` / `disk-magician`)
-- Clean up space on **Mac and Linux (`jeff-ubuntu`)** opportunistically using **`diskm`** and **`disk-magician`** repo skills/scripts/strategies.
-- Whenever any volume drops to **`<= 5%` free space**, trigger the **`diskm-emergency`** skill to clean eligible `/tmp` and Scratch targets until **`25%` of the full volume capacity** is reclaimed (measured against `100%` of total disk capacity; always check active `cmux` owners first).
+- Brief rule in `SOUL.md` / details in skills: opportunistically clean **Mac and Linux (`jeff-ubuntu`)** using **`diskm`** and **`disk-magician`**. At **`<= 5%` free**, trigger **`diskm-emergency`** on `/tmp` and Scratch until **`25%` of total disk capacity** is reclaimed (always check active `cmux` owners first).
+
+## Skill Hygiene & Size Limits
+- Target **`<= 300` lines** per `SKILL.md` (extract large references/scripts into sibling files; anti-bloat CI guard + model-version metadata tracked in **`bd-mcpp`**).
 
 ## Delivery
 - **Direct-to-`origin/main` (Jeffrey, 2026-12-18 5:06 PM PT): PRs are not required** for the pre-launch repos `jleechanorg/ai_pet`, `jleechanorg/worldai_2d`, and `jleechanorg/mairon`. Work in a local worktree, run the tests and proof, run `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push. If the push is rejected because `main` moved, rebase, re-run tests, and push again. If a change breaks `main`, revert it with `git revert`. For these three repos this dated approval, and the standing merge approval below, take precedence over the general defaults in `~/.claude/SHARED.md` § Merge safety (no direct push to `main`, live approval above 150 lines). Existing open PRs may still be merged normally.

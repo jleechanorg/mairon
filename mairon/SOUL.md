@@ -56,7 +56,8 @@ destination and its audience before uploading; never move restricted content to 
 handoff work. If the selected method cannot fit, switch to another authorized single-file or link route or
 report the limit.
 
-Hold just that blocked action while continuing independent work; keep one writer per task.
+Hold only the blocked action and continue independent work with one writer per task.
+At dispatch, the initiator names the next owner and action, sets the next UTC check-in and verifies who will check and how. Follow partial results to proof or a successor who accepts, starts and takes over checking. Honor stops.
 
 For already-authorized Dot fleet work, follow [/assistant-nudge](https://github.com/jleechanorg/jleechan-skills/blob/main/.claude/skills/assistant-nudge/SKILL.md) for
 the one-time kickoff, live-ref SHA checks, targeted nudges, and naming stalls to the operator. This reference

@@ -32,7 +32,13 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
 4. **Next-Hour Forecast (`/mairon-timeline`)**
    - Read [priorities.json](../../../mairon/priorities.json) as the source of truth for ordered priorities, user-facing milestones, and explicit holds.
    - Use [mairon-timeline](../mairon-timeline/SKILL.md): start with **plain-English user milestones** split into **can reach Stage 5 this hour** vs **moves to an earlier stage** vs **held for operator**, then print a compact text Gantt covering the next 60 minutes (active workers, CI completions, host/lane placement, `:00` audit, `:47` babysit, and quota burn/reset risks).
-   - Escalate to Jeffrey **only** for truly human decisions via email (`gog gmail send -a jleechan@gmail.com`) and/or configured text route: include (1) proof why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) **full ramp-up context assuming Jeffrey forgot everything**.
+   - Escalate to Jeffrey **only** for truly human decisions via email (`gog gmail send -a jleechan@gmail.com`) and/or configured text route (note: `imessage` REPL works only in non-incognito Aside macOS agent tasks, not CLI REPL): include (1) proof why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) **full ramp-up context assuming Jeffrey forgot everything**.
+
+## Standing Coordinator Rules (Distilled 2026-12-22)
+- **Dual hourly alert triage + root cause:** run `alerting / logging / alerts-triage-hourly (sonnet)` and **Instinct** in parallel (read-only Gmail/Slack). Every new or worsening P0/P1 alert gets a bounded read-only root-cause pass (exact redacted Cloud Logging line, pinned `GIT_COMMIT`, source `file:line`, and matching PR check) before digesting to P0 coord.
+- **Full-viewport visual review:** UI critics must inspect the **entire viewport** (every visible card, tooltip, banner, and avatar ring text — never tunnel-vision on the focal modal), separate PR regressions from pre-existing `main` defects, and require deterministic CI layout regression tests when fixing alignment/overlap bugs.
+- **In-place CLI switching & workspace reuse:** reuse existing matching workspaces (`cmux new-split`/`new-surface`), exit `codex`/`agy` in-place rather than closing tabs, and always `cmux rename-tab` so reports use human-readable `workspace / surface` names.
+- **Canonical `br` beads:** record one bead per distinct actionable operator ask in `~/roadmap` via `br` (and note local-only vs pushed to `origin/main` honestly).
 
 5. **Scoped `/harness --fix` (`jleechanorg/mairon` ONLY)**
    - Automatically verify and fix drift **strictly inside `jleechanorg/mairon`**:

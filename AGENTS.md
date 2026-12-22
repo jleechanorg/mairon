@@ -4,6 +4,10 @@ Keep `AGENTS.md` <= 200 lines and < 24,000 bytes (extract overflow detail into r
 
 Mairon's behavior rules live in [mairon/SOUL.md](mairon/SOUL.md) (keep at or below 200 lines). Cloud worker rules (Dots, Gemini Agents, Duet, Muse) live in [mairon/CLOUD_ASSISTANT_SOUL.md](mairon/CLOUD_ASSISTANT_SOUL.md).
 
+## Terminology
+- **Cloud agents:** Dot (`jlc-wa`, `TestDot`, `jlc-mini`), Gemini Agent (`G1/G2/G3`), Muse, Grokbot (`Grok Main`), Claude Duet, Instinct, etc.
+- **Local agents:** local `cmux` CLI agents on macOS, or any terminal agent on Ubuntu (no `cmux` on Ubuntu).
+
 ## Delivery
 - **Direct-to-`origin/main` (Jeffrey, 2026-12-18 5:06 PM PT): PRs are not required** for the pre-launch repos `jleechanorg/ai_pet`, `jleechanorg/worldai_2d`, and `jleechanorg/mairon`. Work in a local worktree, run the tests and proof, run `git pull --rebase origin main`, then fast-forward push directly to `origin/main`. Never force-push. If the push is rejected because `main` moved, rebase, re-run tests, and push again. If a change breaks `main`, revert it with `git revert`. For these three repos this dated approval, and the standing merge approval below, take precedence over the general defaults in `~/.claude/SHARED.md` § Merge safety (no direct push to `main`, live approval above 150 lines). Existing open PRs may still be merged normally.
 - Run the checks in `.github/workflows/standalone-checks.yml` (desktop/runtime tests and the iPhone simulator tests) before calling a change verified.

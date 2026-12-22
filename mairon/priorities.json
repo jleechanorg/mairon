@@ -2,6 +2,10 @@
   "schema_version": 1,
   "updated_at": "2026-12-22T11:44:00-08:00",
   "owner": "Jeffrey Lee-Chan",
+  "terminology": {
+    "cloud_agents": "Dot (jlc-wa, TestDot, jlc-mini), Gemini Agent (G1/G2/G3), Muse, Grokbot (Grok Main), Claude Duet, Instinct, etc.",
+    "local_agents": "Local cmux CLI agents on macOS, or any terminal agent on Ubuntu (no cmux on Ubuntu)."
+  },
   "coordinator_mandate": "Drive each priority to user-facing milestones. Escalate to Jeffrey ONLY for truly human decisions, with (1) proof/reasoning why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) full ramp-up context assuming Jeffrey forgot everything.",
   "escalation_channels": {
     "email": "gog gmail send -a jleechan@gmail.com --to jleechan@gmail.com (or via Instinct)",
@@ -99,6 +103,17 @@
       "user_milestone": "Finish /ironclad MVP criteria until /critic-loop passes on live app.",
       "active_items": ["jlc-wa + TestDot Round 7 (ee2a3c33, 115/115 Rust tests)"],
       "holds": ["NEVER open PRs — direct-to-main only", "Cloud assistant quota ONLY", "Muse paused until Dec 23 5:18 PM PT"]
+    },
+    {
+      "rank": 10,
+      "id": "agent-swarm-network",
+      "name": "Async Cloud + Local Agent Communication Network (P1)",
+      "repos": ["jleechanorg/mairon", "jleechanorg/roadmap"],
+      "delivery": "direct-to-main",
+      "quota_lane": "local-opus-design-cloud-build",
+      "user_milestone": "Lightweight async blackboard/event bus so cloud agents and local agents share compact facts, claims, and handoffs with low token burn and zero duplicate work.",
+      "active_items": ["bd-7q7u (prompt-audit / swarm-net-design (opus) -> ~/roadmap/sq-async-agent-swarm-network-2026-12-22.md)"],
+      "holds": ["Local Claude Opus designs; cloud agents build", "NEVER open PRs on mairon — direct-to-main only"]
     }
   ]
 }

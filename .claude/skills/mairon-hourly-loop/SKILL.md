@@ -14,7 +14,7 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
      - `surface:1000500265` (**`agy`**): run `/usage`, scroll to top, and **always report BOTH groups with reset/expiry times**:
        - `GEMINI MODELS` (weekly % + refresh, 5h % + refresh)
        - `CLAUDE AND GPT MODELS` (weekly % + refresh, 5h % + refresh — **do NOT spend unless the operator asks**)
-     - `surface:1000500266` (**`claude`**): check `/usage` and `/status` (report `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` blocker if `/usage` fails; never invent percentages).
+     - `surface:1000500266` (**`claude`**): read `https://claude.ai/settings/usage` via background Aside tab (`/browser` — never `focusTab`, verify focus unchanged, close tab after read) for exact weekly %, reset time, holiday 2x/free-reset expiry, and Duet credit (local `/usage` is blocked by `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`).
      - `surface:1000500267` (**`codex`**): run `/status` (weekly % + exact reset timestamp).
    - Also list any visible wall/expiry timestamps on active CLI or cloud seats (e.g., Muse, `misc_codex_backend`) and the current autonomous time-box deadline.
 

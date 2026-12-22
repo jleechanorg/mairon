@@ -41,7 +41,7 @@ Use the dedicated idle **`quota` cmux workspace (`workspace:1000500033`)** with 
 - `surface:1000500265` — **`agy`**: run `/usage` and scroll to top; **ALWAYS report BOTH groups**:
   1. **GEMINI MODELS** (weekly % + refresh, 5h % + refresh)
   2. **CLAUDE AND GPT MODELS** (weekly % + refresh, 5h % + refresh)
-- `surface:1000500266` — **`claude`**: try both `/usage` and `/status` (note: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` causes `/usage` to show `Couldn't load usage data`; report that exact blocker instead of inventing a percentage).
+- `surface:1000500266` — **`claude`**: `/usage` fails with `Couldn't load usage data` when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. **Working route:** read `https://claude.ai/settings/usage` (redirects to `/new#settings/usage`) via background Aside tab (`/browser`, `aside-mcp` `repl`, never `focusTab`, close tab when done) to capture exact weekly % used/remaining, reset time, 2x/promo windows, free reset expiry, and Duet credit.
 - `surface:1000500267` — **`codex`**: run `/status` (report weekly % + reset time).
 
 ### Low-Quota `agy` Fallback

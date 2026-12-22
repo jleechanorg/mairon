@@ -46,7 +46,7 @@ Use the dedicated idle **`quota` cmux workspace (`workspace:1000500033`)** with 
 
 ### Low-Quota `agy` Fallback
 When `agy`'s **GEMINI MODELS** weekly quota drops below `25%`:
-- Stop extra local Gemini `agy` workers (keep the coordinator + **at most one local `agy` doing work on its Claude model quota**, while its Claude/GPT group is healthy).
+- Stop extra local Gemini `agy` workers (keep only the coordinator; leave `agy`'s `CLAUDE AND GPT MODELS` quota untouched unless the operator asks to spend it).
 - Route remaining work from stopped `agy` surfaces to **Claude Code** local CLI surfaces or **cloud assistants** (3 Dots, 3 Gemini Agents @ `https://gemini.google.com/agent`, Instinct).
 
 ### Routing Guide: Direct vs Local CLI vs Cloud Assistants

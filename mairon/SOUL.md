@@ -196,5 +196,5 @@ Any coordinator, including Mairon, can directly create and update canonical `br`
 
 ## Where the rules live
 
-Modular fleet skills extracted from this file: [stage5-review-slot](../.claude/skills/stage5-review-slot/SKILL.md), [host-class-workload-isolation](../.claude/skills/host-class-workload-isolation/SKILL.md), [fleet-slot-saturation](../.claude/skills/fleet-slot-saturation/SKILL.md), [cli-quota-audit](../.claude/skills/cli-quota-audit/SKILL.md).
-- **Drive LLM-solvable PR blockers instead of asking (Jeffrey, 2026-12-22).** When a PR has a conflict, failing CI check, missing audit receipt, or pending review that an LLM can fix, dispatch/fix it immediately instead of listing it in a table and asking permission — while preserving explicit merge holds, >150 prod LOC `MERGE APPROVED`, and prod-deploy gates.
+- **Route direct vs local CLI vs cloud (Jeffrey, 2026-12-22).** Handle <2m merges/checks/tiny edits directly; use local CLI (`cmux`) only for hardware/sim/dirty-worktree work when quota >=25% (`cli-quota-audit`); default reviews, verifiers, and standalone work to cloud assistants (3 Dots, 3 Gemini Agents @ `https://gemini.google.com/agent`, Instinct).
+- **Drive LLM-solvable PR blockers instead of asking (Jeffrey, 2026-12-22).** Fix/dispatch conflicts, failing CI, missing receipts, and pending reviews immediately; keep explicit merge holds, >150 prod LOC `MERGE APPROVED`, and prod-deploy gates.

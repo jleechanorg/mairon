@@ -36,6 +36,16 @@ Thresholds:
 - **WALL (`0%` / `hit your usage limit`):** record exact reset time; do not poke the walled account until reset passes; route work to healthy CLI family or cloud assistants.
 - **UNVERIFIED:** state why (e.g. all surfaces active or UI-only command) — never invent a percentage.
 
+### Dedicated `quota` Workspace
+Keep one idle `quota` cmux workspace with three dedicated surfaces (`agy`, `claude`, `codex`) so you can probe every CLI family cleanly without interrupting active workers. For `agy`, scroll to the top of `/usage` to capture the **GEMINI MODELS** weekly/5h percentages (not only Claude/GPT).
+
+### Routing Guide: Direct vs Local CLI vs Cloud Assistants
+| Route | Use For | Avoid When |
+|---|---|---|
+| **Work directly (coordinator)** | Fast <2 min actions: merging green PRs, reading logs/CI, tiny 1–2 line fixes, triaging, steering owners | Long builds, multi-round test suites, or blocking coordination |
+| **Local CLI `cmux` surfaces** | Hardware/OS-bound tasks (macOS/Xcode/iOS sim), existing dirty local worktrees, fast local `git` + test loops | CLI family is `LOW` (`<25%`) or `WALL` |
+| **Cloud assistants** (3 Dots, 3 Gemini Agents @ `https://gemini.google.com/agent`, Instinct) | **Default for PR reviews** (`/advice-assistant`), independent `/critic-loop` verifiers, standalone repos (e.g. PlayAlong), conflict-free rebases | Needs local Mac hardware/simulators or collides with an active local worktree owner |
+
 ### 4. Combine with 4-Hour Audit
 When paired with a `mairon` audit, include all three lanes in one view:
 1. **Local CLI work** (recent `cmux` activity, commits, active Claude/Codex/`agy` surfaces).

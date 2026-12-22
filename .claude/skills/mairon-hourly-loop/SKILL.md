@@ -30,7 +30,9 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
    - Note which work belongs on **Mac**, **Linux (`jeff-ubuntu`)**, **cmux Cloud**, or **cloud assistants** (`direct vs local CLI vs cloud` rules in `cli-quota-audit`).
 
 4. **Next-Hour Forecast (`/mairon-timeline`)**
+   - Read [priorities.json](../../../mairon/priorities.json) as the source of truth for ordered priorities, user-facing milestones, and explicit holds.
    - Use [mairon-timeline](../mairon-timeline/SKILL.md): start with **plain-English user milestones** split into **can reach Stage 5 this hour** vs **moves to an earlier stage** vs **held for operator**, then print a compact text Gantt covering the next 60 minutes (active workers, CI completions, host/lane placement, `:00` audit, `:47` babysit, and quota burn/reset risks).
+   - Escalate to Jeffrey **only** for truly human decisions via email (`gog gmail send -a jleechan@gmail.com`) and/or configured text route: include (1) proof why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) **full ramp-up context assuming Jeffrey forgot everything**.
 
 5. **Scoped `/harness --fix` (`jleechanorg/mairon` ONLY)**
    - Automatically verify and fix drift **strictly inside `jleechanorg/mairon`**:

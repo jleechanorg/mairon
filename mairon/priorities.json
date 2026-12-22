@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-22T11:44:00-08:00",
+  "owner": "Jeffrey Lee-Chan",
+  "coordinator_mandate": "Drive each priority to user-facing milestones. Escalate to Jeffrey ONLY for truly human decisions, with (1) proof/reasoning why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) full ramp-up context assuming Jeffrey forgot everything.",
+  "escalation_channels": {
+    "email": "gog gmail send -a jleechan@gmail.com --to jleechan@gmail.com",
+    "sms_imessage": "verified via imessage skill (see SKILL.md)"
+  },
+  "priorities": [
+    {
+      "rank": 1,
+      "id": "worldai-top6-and-prod",
+      "name": "WorldAI Top 6 Bugs + Prod Reliability",
+      "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
+      "delivery": "pr",
+      "user_milestone": "Top 6 user-facing bugs fixed, merged, and proven on staging (then Prod approved by Jeffrey); recurring gemini-3.8-flash phase-1 JSON parse failures (10:52 offset 8945 + 11:27 offset 4389) root-caused & stopped.",
+      "active_items": ["wa#12894", "wa#12906", "fe#1352", "fe#1354", "dc6df63d/rev-nd6qlx", "bd-ptme (tip card)"],
+      "holds": ["No Prod deploy without explicit operator approval"]
+    },
+    {
+      "rank": 2,
+      "id": "portrait-flow",
+      "name": "Portrait Flow (Async + Same-Screen Edit)",
+      "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
+      "delivery": "pr",
+      "user_milestone": "Players can keep playing while portrait generates; starting a campaign finishes the portrait; editing uses the exact same screen as creation ('Change Photo' -> 'Upload Photo'); 4-scenario video + 3-persona /critic-loop pass.",
+      "active_items": ["wa#12915", "fe#1342", "fe#1351", "bd-292g", "bd-6yep"],
+      "holds": ["STRICT MERGE HOLD on wa#12915, fe#1342, fe#1351 until Jeffrey watches fresh video and approves"]
+    },
+    {
+      "rank": 3,
+      "id": "signed-out",
+      "name": "Signed-Out Experience",
+      "repos": ["jleechanorg/worldai_frontend"],
+      "delivery": "pr",
+      "user_milestone": "Signed-out users get clean landing/play/feedback flows with no broken retries or errors.",
+      "active_items": ["fe#1242", "fe#1243"],
+      "holds": ["Conditional MERGE APPROVED granted 2026-12-22 10:49 PT once /ponytail, /cs, green CI, and Stage 5 pass on exact head"]
+    },
+    {
+      "rank": 4,
+      "id": "living-world",
+      "name": "Living World",
+      "repos": ["jleechanorg/worldarchitect.ai"],
+      "delivery": "pr",
+      "user_milestone": "World state updates coherently and reliably across player turns (wa#12936 merged; awaiting Prod deploy).",
+      "active_items": ["wa#12936 (merged)"],
+      "holds": ["Prod deploy gated"]
+    },
+    {
+      "rank": 5,
+      "id": "payments",
+      "name": "Payments & Dev Billing",
+      "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
+      "delivery": "pr",
+      "user_milestone": "Payments & quota exemption work end-to-end on Dev (fe#1343/#1344 merged; wa#12938 open & 47/47 green).",
+      "active_items": ["wa#12938", "bd-7k9d"],
+      "holds": ["Payments PROD sales stay OFF until Jeffrey explicitly enables"]
+    },
+    {
+      "rank": 6,
+      "id": "ai-pet",
+      "name": "AI Pet (Winglet)",
+      "repos": ["jleechanorg/ai_pet"],
+      "delivery": "direct-to-main",
+      "user_milestone": "Stronger Winglet graphics approaches + distinct Donut vs Pino emotional/learning loop (3 critics approve).",
+      "active_items": ["ai-pet-blitz / aipet-graphics (opus)", "ai-pet-blitz / aipet-loop (opus)"],
+      "holds": ["NEVER open PRs — direct-to-main only"]
+    },
+    {
+      "rank": 7,
+      "id": "auto-battler",
+      "name": "Auto Battler (IsoBattler / IsoCore / IsoRPG)",
+      "repos": ["jleechanorg/worldai_2d"],
+      "delivery": "direct-to-main",
+      "user_milestone": "Heads match bodies, smooth animations, strong spell VFX, natural unit spawn placement, and BG3-style tactical pacing.",
+      "active_items": ["2d-blitz / 2d-graphics (opus)", "2d-blitz / 2d-gameplay (opus)"],
+      "holds": ["NEVER open PRs — direct-to-main only"]
+    }
+  ]
+}

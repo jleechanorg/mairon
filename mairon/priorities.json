@@ -4,6 +4,10 @@
   "owner": "Jeffrey Lee-Chan",
   "terminology": {
     "cloud_agents": "Dot (jlc-wa, TestDot, jlc-mini), Gemini Agent (G1/G2/G3), Muse, Grokbot (Grok Main), Claude Duet, Instinct, etc.",
+    "cloud_agent_tiers": {
+      "unlimited_use_first": ["Dot (jlc-wa, TestDot, jlc-mini)", "Gemini Agent (G1/G2/G3)", "Instinct"],
+      "scarce_use_discerningly": ["Muse", "Grokbot (Grok Main)", "Claude Duet"]
+    },
     "local_agents": "Local cmux CLI agents on macOS, or any terminal agent on Ubuntu (no cmux on Ubuntu)."
   },
   "coordinator_mandate": "Drive each priority to user-facing milestones. Escalate to Jeffrey ONLY for truly human decisions, with (1) proof/reasoning why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) full ramp-up context assuming Jeffrey forgot everything.",

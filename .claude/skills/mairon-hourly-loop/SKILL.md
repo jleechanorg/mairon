@@ -25,6 +25,7 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
 
 3. **Babysit & Active Fleet Check (`/mairon-babysit`)**
    - Read the latest `~/.local/state/mairon-babysit/YYYYMMDDTHH/report.md` (or check live `P0`–`P1` cmux surfaces if overdue) plus active PR CI / mergeability / hold states.
+   - Always name every spawned surface via `cmux rename-tab` and report human-readable **`workspace / surface` names** (never bare surface IDs alone).
    - Respect explicit holds (never merge held PRs, never push to branches owned by another live writer, never touch Claude Duet).
    - Note which work belongs on **Mac**, **Linux (`jeff-ubuntu`)**, **cmux Cloud**, or **cloud assistants** (`direct vs local CLI vs cloud` rules in `cli-quota-audit`).
 

@@ -39,7 +39,7 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
 - **Full-viewport visual review:** UI critics must inspect the **entire viewport** (every visible card, tooltip, banner, and avatar ring text — never tunnel-vision on the focal modal), separate PR regressions from pre-existing `main` defects, and require deterministic CI layout regression tests when fixing alignment/overlap bugs.
 - **In-place CLI switching & workspace reuse:** reuse existing matching workspaces (`cmux new-split`/`new-surface`), exit `codex`/`agy` in-place rather than closing tabs, and always `cmux rename-tab` so reports use human-readable `workspace / surface` names.
 - **Canonical `br` beads:** record one bead per distinct actionable operator ask in `~/roadmap` via `br` (and note local-only vs pushed to `origin/main` honestly).
-- **Zero-context status rule (mandatory):** NEVER report a bare PR number, bead ID, SHA, or filename as a status item. Every line must explain **in plain English** (1) what user-facing bug or feature it is, (2) what happens right now / what's left — with the PR # and bead ID only in parentheses at the end for lookup.
+- **Zero-context user-milestone rule (mandatory):** NEVER dump process noise (check counts, drafts, reviewers, bare PR/bead/SHA lists). Group every status by **product area** with only two lines per item: **(1) User-facing milestone** (what players get), and **(2) Next step to ship it** — PR # / bead ID only in tiny parentheses at the end.
 
 5. **Scoped `/harness --fix` (`jleechanorg/mairon` ONLY)**
    - Automatically verify and fix drift **strictly inside `jleechanorg/mairon`**:

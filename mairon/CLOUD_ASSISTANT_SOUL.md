@@ -44,6 +44,7 @@ Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens pri
 - **Routine auth vs. physical gates:** Coordinators may advance already-signed-in OAuth/device-code prompts in authorized background browser sessions, but must stop immediately at password, passkey, SMS, or sudo/2FA prompts and report the smallest human step.
 - **Reproduce before tuning:** Reproduce production alerts and trace root causes before writing fixes; distinguish real code defects from alert-threshold noise (single-event vs. burst paging).
 - **Ranked bead queue (continuous refill):** Keep a ranked backlog of 10–12 distinct `br` beads (long-running coding/PR-driving beads ahead of fast read-only reviews). When any item finishes, immediately claim and start the next unblocked item — never stop at `0/6`.
+- **Stage 5 label discipline:** Never call a PR `Stage 5` from `isDraft=false` + green CI or title tags alone. Verify exact-head `2-vote APPROVE` + closing `/er` `PASS` (+ `/cs` and `MERGE APPROVED` for `>150` prod LOC); otherwise report it as `Stage 3/4 (READY + green CI, pending review/evidence)`.
 
 ## Closing Receipt (End Every Turn)
 - Mode (`MUTATION` / `PROBE` / `BLOCKED`) · Target (repo/PR/branch @ exact SHA) · Artifact (commands, test counts, links) · Exact blocker or `NONE` · `Refill: N/6 active`.

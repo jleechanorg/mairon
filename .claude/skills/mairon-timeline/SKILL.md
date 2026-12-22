@@ -13,7 +13,7 @@ Before any chart, explain each active PR/workstream in one line with zero jargon
 - **Bucket it explicitly:**
   - **Can reach Stage 5 (or merge) this hour** — green CI, clear diff, only review/approval/final promotion left.
   - **Moves to an earlier stage this hour** — fixes failing tests, resolves merge conflicts, gathers evidence, or completes draft work, even if Stage 5 waits for the next hour.
-  - **Held / operator-only** — green or ready, waiting strictly on human sign-off (e.g. portrait stack test, `>150` prod LOC `MERGE APPROVED`, prod deploy).
+  - **Held / operator-only** — green or ready, waiting strictly on human sign-off (e.g. portrait stack test, `>150` prod LOC `MERGE APPROVED`, prod deploy — unless the repo explicitly grants standing approval).
 
 ## 2. Re-Pin Live State Before Drawing
 - Query live git SHAs, `gh pr view` (`state`, `isDraft`, `mergeable`, `statusCheckRollup`), and active `cmux` / cloud owner states right before generating the forecast. Never copy stale counts from prior prose.

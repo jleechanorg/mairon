@@ -24,11 +24,11 @@ Capture the tail of each non-self cmux terminal (e.g. `cmux read-screen --worksp
 Send only to an **IDLE** surface with an empty composer (at most one per CLI family unless multi-account):
 - **`codex`:** send `/status` + `enter`, wait 3s, read last 24 lines (extract 5h / weekly limit percentages and reset times).
 - **`agy`:** send `/usage` + `enter`, wait 3s, read last 20 lines (note if `/usage` is UI-only / unavailable in that pane).
-- **`claude`:** send `/usage` + `enter` only on an idle Claude surface (if all Claude surfaces are active, report `UNVERIFIED — all surfaces active` rather than interrupting).
+- **`claude`:** read `https://claude.ai/settings/usage` via background Aside tab (`/browser`, never `focusTab`, close tab afterward) — local `/usage` is blocked by `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 
 ### 3. Build the Quota & Routing Table
 Report one compact row per CLI family / account:
-- `CLI / Account` | `Remaining Quota (5h / Weekly)` | `Reset Time (PT)` | `Active Surfaces` | `Status (OK / LOW <20% / WALL / UNVERIFIED)` | `Routing Advice`
+- `CLI / Account` | `Remaining Quota (5h / Weekly)` | `Reset Time (PT)` | `Active Surfaces` | `Status (OK / LOW <25% / WALL / UNVERIFIED)` | `Routing Advice`
 
 Thresholds:
 - **OK (`>=25%` remaining):** safe for normal coding & review dispatch.

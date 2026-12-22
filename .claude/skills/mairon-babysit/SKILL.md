@@ -1,6 +1,6 @@
 ---
 name: mairon-babysit
-description: Run one hourly, read-only health and progress pass across cmux workspaces and configured cloud assistants.
+description: Run one hourly health and progress pass (read-only observations, plus routine authorized dialog clears) across cmux workspaces and configured cloud assistants.
 ---
 
 # Mairon Babysit

@@ -7,9 +7,11 @@ description: Mairon adaptation of /timeline for hourly fleet forecasts. Groups e
 
 Mairon's fleet-aware adaptation of `/timeline`. Built for the hourly coordinator loop (`mairon-hourly-loop`) and operator check-ins: plain-English user outcomes first, honest stage placement second, Gantt and critical-path estimates third.
 
-## 1. Plain-English Milestones First (Mandatory)
-Before any chart, explain each active PR/workstream in one line with zero jargon:
-- **What changes for the user** (no bare PR numbers or branch names as explanations).
+## 1. Zero-Context Plain-English Milestones First (Mandatory)
+Assume the operator forgot every PR number and bead ID. **A bare PR #, branch name, bead ID, SHA, or file name is NEVER an explanation** — put identifiers only in parentheses at the end for lookup.
+Before any chart, explain each active PR/workstream in plain language:
+- **What bug or feature this is and what changes for the user**
+- **Current progress & exact remaining step**
 - **Bucket it explicitly:**
   - **Can reach Stage 5 (or merge) this hour** — green CI, clear diff, only review/approval/final promotion left.
   - **Moves to an earlier stage this hour** — fixes failing tests, resolves merge conflicts, gathers evidence, or completes draft work, even if Stage 5 waits for the next hour.

@@ -958,7 +958,7 @@
     <h1>Mairon + <span class="mono-inline">cmux</span> System Architecture</h1>
     <p class="hero-thesis">
       Three split orchestrators drive priority work. A zero-LLM watchdog checks health every 10 minutes.
-      <span>Snapshot of active macOS <code style="font-family:var(--font-mono);font-size:10.5px;">cmux</code> topology — the Mairon iOS/macOS app (bd-ur1u) is WIP and constantly evolving.</span>
+      <span>Snapshot of active macOS <code style="font-family:var(--font-mono);font-size:10.5px;">cmux</code> topology — the Mairon iOS/macOS app (WIP) is constantly evolving.</span>
     </p>
   </header>
 
@@ -970,10 +970,10 @@
         <span class="swatch" style="background:#201B18"></span>All
       </button>
       <button type="button" class="filter-btn" data-filter="p0" aria-pressed="false">
-        <span class="swatch" style="background:#C9683A"></span>P-1 &amp; P0
+        <span class="swatch" style="background:#C9683A"></span>Tier -1 &amp; 0
       </button>
       <button type="button" class="filter-btn" data-filter="p1" aria-pressed="false">
-        <span class="swatch" style="background:#1C6EB5"></span>P1
+        <span class="swatch" style="background:#1C6EB5"></span>Tier 1
       </button>
       <button type="button" class="filter-btn" data-filter="cloud" aria-pressed="false">
         <span class="swatch" style="background:#165D4C"></span>Cloud &amp; Health
@@ -993,57 +993,57 @@
     <div class="row row-top">
       <article class="node theme-neutral" id="n-operator" data-tiers="p0 p1 cloud watchdog"
                data-detail-tag="Human Owner"
-               data-detail-title="Operator (Jeffrey)"
-               data-detail-body="Sets ranked priorities, reviews recorded gameplay/UI evidence, and holds explicit approval gates for Production deploys and Payments Prod enablement.">
+               data-detail-title="Human Operator"
+               data-detail-body="Sets ranked priorities, reviews recorded UI and test evidence, and holds explicit approval gates for Production deploys and billing/payments enablement.">
         <div class="node-header">
           <span class="eyebrow">Human Owner</span>
           <span class="tag">Approvals</span>
         </div>
-        <h3 class="node-title">Operator (Jeffrey)</h3>
-        <div class="node-id">macOS cmux · Escalations via Instinct</div>
-        <p class="node-desc">Directs P-1 release gates, watches video evidence on merge holds, and receives only decisions an LLM cannot resolve.</p>
+        <h3 class="node-title">Human Operator</h3>
+        <div class="node-id">macOS cmux · Escalations via chat-bridged assistant</div>
+        <p class="node-desc">Directs Tier -1 release gates, reviews evidence on merge holds, and receives only decisions an LLM cannot resolve.</p>
       </article>
 
       <article class="node theme-neutral" id="n-config" data-tiers="p0 p1 cloud"
                data-detail-tag="Policy &amp; Ranking"
                data-detail-title="mairon/priorities.json"
-               data-detail-body="Single ranked list of 12 priorities, explicit holds, delivery modes (PR vs direct-to-main), and cloud_agent_tiers (unlimited-first vs scarce).">
+               data-detail-body="Single ranked priority list, explicit holds, delivery modes (PR vs direct-to-main), and cloud agent capacity tiers (high-capacity first vs scarce).">
         <div class="node-header">
           <span class="eyebrow">Ranked Source of Truth</span>
-          <span class="tag">12 Priorities</span>
+          <span class="tag">Ranked List</span>
         </div>
         <h3 class="node-title">mairon/priorities.json</h3>
         <div class="node-id">mairon/SOUL.md · AGENTS.md (CLAUDE/GEMINI symlinked)</div>
-        <p class="node-desc">Encodes active P0–P1 ranking, merge/deploy holds, <code>cloud_agent_tiers</code>, and repo delivery rules (PR vs direct-to-<code>origin/main</code>).</p>
+        <p class="node-desc">Encodes active Tier 0–1 ranking, merge/deploy holds, <code>cloud_agent_tiers</code>, and repo delivery rules (PR vs direct-to-<code>origin/main</code>).</p>
       </article>
 
       <article class="node theme-wip" id="n-wip-app" data-tiers="p1"
                data-detail-tag="WIP · Constantly Evolving"
-               data-detail-title="Mairon iOS / macOS App (bd-ur1u)"
-               data-detail-body="Design proposal only — does not replace cmux today. Aims to put a durable, route-scoped chat &amp; decision UI in front of Instinct and named cmux surfaces (gated on MAI-004 policy decision).">
+               data-detail-title="Mairon iOS / macOS App"
+               data-detail-body="Design proposal only — does not replace cmux today. Aims to put a durable, route-scoped chat &amp; decision UI in front of external assistants and named cmux surfaces (gated on policy &amp; fixture approval).">
         <div class="node-header">
           <span class="eyebrow">Future Target · Design Only</span>
           <span class="tag">WIP · Evolving</span>
         </div>
-        <h3 class="node-title">Mairon iOS / macOS App (bd-ur1u)</h3>
-        <div class="node-id">Paired relay + ledger · cloud-assistants-only</div>
-        <p class="node-desc">Unified route-scoped chat for Instinct and verified <code>cmux</code> surfaces. Constantly evolving; gated on fixtures &amp; policy approval.</p>
+        <h3 class="node-title">Mairon iOS / macOS App</h3>
+        <div class="node-id">Paired relay + ledger · external assistants</div>
+        <p class="node-desc">Unified route-scoped chat for external assistants and verified <code>cmux</code> surfaces. Constantly evolving; gated on fixtures &amp; policy approval.</p>
       </article>
     </div>
 
     <div class="mobile-flow-note">↓ Dispatches into pinned cmux tiers</div>
 
-    <!-- ROW 2: P-1 Release Gate + ------ P0 Orchestrator Hub -->
+    <!-- ROW 2: Tier -1 Release Gate + Tier 0 Orchestrator Hub -->
     <div class="row row-hub">
       <section class="zone theme-pm1" id="n-pm1" data-tiers="p0"
-               data-detail-tag="P-1 (TOP) · Release"
-               data-detail-title="P-1 Release Gate"
-               data-detail-body="Top pinned workspace for urgent release readiness. Staging proof happens first; Production deploy and Payments Prod sales remain strictly human-gated.">
+               data-detail-tag="Tier -1 (Release)"
+               data-detail-title="Tier -1 Release Gate"
+               data-detail-body="Top pinned workspace for urgent release readiness. Staging proof happens first; Production deploy and billing/payments sales remain strictly human-gated.">
         <div class="zone-header">
-          <span class="eyebrow">P-1 (TOP) · Release</span>
+          <span class="eyebrow">Tier -1 (Release)</span>
           <span class="tag">Human Gate</span>
         </div>
-        <h3 class="node-title">Release Gate (<code>release</code>)</h3>
+        <h3 class="node-title">Release Gate</h3>
         <div class="node-id">Staging Proof → Prod Approval</div>
         <div class="mini-stack">
           <div class="mini-card">
@@ -1058,57 +1058,57 @@
               <span class="mc-title">Prod Deploy &amp; Billing</span>
               <span class="mc-mono">GATED</span>
             </div>
-            <p>No Prod deploy and Payments Prod sales stay <strong>OFF</strong> without explicit approval.</p>
+            <p>No Prod deploy and Production billing stays <strong>OFF</strong> without explicit approval.</p>
           </div>
         </div>
       </section>
 
       <section class="zone theme-p0" id="z-hub" data-tiers="p0 p1 cloud"
                data-detail-tag="macOS cmux Hub"
-               data-detail-title="Workspace: ------ P0"
-               data-detail-body="Coordination hub split into three focused LLM surfaces so expensive primary reasoning is never burned on polling or seat health checks.">
+               data-detail-title="Tier 0 Coordinator Hub"
+               data-detail-body="Coordination hub split into three focused LLM roles so expensive primary reasoning is never burned on polling or seat health checks.">
         <div class="zone-header">
-          <span class="eyebrow">Pinned cmux Hub · Workspace: ------ P0</span>
-          <span class="tag">3 Split Orchestrators</span>
+          <span class="eyebrow">Pinned cmux Hub · Tier 0 (Critical)</span>
+          <span class="tag">3 Split Coordinators</span>
         </div>
         <div class="hub-inner">
           <article class="node theme-p0-card" id="n-coord" data-tiers="p0"
-                   data-detail-tag="P0 Coordinator"
-                   data-detail-title="coord (surface:1000500207)"
-                   data-detail-body="Primary coordinator for P-1 release, P0 core products, holds, and human escalations. Writes ~/.local/state/mairon-orch/p0.json.">
+                   data-detail-tag="Tier 0 Coordinator"
+                   data-detail-title="P0 / Release Coordinator"
+                   data-detail-body="Primary coordinator for Tier -1 release, Tier 0 core products, holds, and human escalations. Writes p0.json in the local state directory.">
             <div class="node-header">
-              <span class="eyebrow">P-1 / P0 Primary</span>
+              <span class="eyebrow">Tier -1 / 0 Primary</span>
               <span class="tag">p0.json</span>
             </div>
-            <h3 class="node-title">coord</h3>
-            <div class="node-id">surface:1000500207</div>
-            <p class="node-desc">Owns P-1 release gate, P0 fixes, holds, and human escalations. Protects scarce CLI quota.</p>
+            <h3 class="node-title">P0 / Release Coordinator</h3>
+            <div class="node-id">Dedicated cmux tab · primary role</div>
+            <p class="node-desc">Owns Tier -1 release gate, Tier 0 fixes, holds, and human escalations. Protects scarce CLI quota.</p>
           </article>
 
           <article class="node theme-p1-card" id="n-p1-orch" data-tiers="p1"
-                   data-detail-tag="P1 Orchestrator"
-                   data-detail-title="p1-orch (helium) — surface:1000500288"
-                   data-detail-body="Split Helium LLM orchestrator driving P1 backlog items and unlimited-first cloud dispatches. Writes ~/.local/state/mairon-orch/p1.json.">
+                   data-detail-tag="Tier 1 Coordinator"
+                   data-detail-title="P1 Coordinator"
+                   data-detail-body="Split LLM coordinator driving Tier 1 backlog items and high-capacity-first cloud dispatches. Writes p1.json in the local state directory.">
             <div class="node-header">
-              <span class="eyebrow">P1 Orchestrator</span>
+              <span class="eyebrow">Tier 1 Coordinator</span>
               <span class="tag">p1.json</span>
             </div>
-            <h3 class="node-title">p1-orch (helium)</h3>
-            <div class="node-id">surface:1000500288</div>
-            <p class="node-desc">Drives P1 workstreams and dispatches cloud-first agents (PlayAlong, Mairon UX, RPG, rest).</p>
+            <h3 class="node-title">P1 Coordinator</h3>
+            <div class="node-id">Dedicated cmux tab · backlog role</div>
+            <p class="node-desc">Drives Tier 1 workstreams and dispatches high-capacity cloud agents across secondary app &amp; tooling tracks.</p>
           </article>
 
           <article class="node theme-cloud-card" id="n-cloud-orch" data-tiers="cloud"
-                   data-detail-tag="Cloud Saturation &amp; Health"
-                   data-detail-title="cloud-sat-orch (helium) — surface:1000500289"
-                   data-detail-body="Split Helium LLM orchestrator tracking cloud seat availability, heartbeats, Gemini activity, and Tailscale reachability. Writes ~/.local/state/mairon-orch/cloud.json.">
+                   data-detail-tag="Cloud Health &amp; Saturation"
+                   data-detail-title="Cloud Health Coordinator"
+                   data-detail-body="Split LLM coordinator tracking cloud seat availability, heartbeats, external agent activity, and mesh network reachability. Writes cloud.json in the local state directory.">
             <div class="node-header">
-              <span class="eyebrow">Cloud Saturation</span>
+              <span class="eyebrow">Cloud Health</span>
               <span class="tag">cloud.json</span>
             </div>
-            <h3 class="node-title">cloud-sat-orch (helium)</h3>
-            <div class="node-id">surface:1000500289</div>
-            <p class="node-desc">Monitors seat health, approval window, heartbeats, and Tailscale reachability across cloud fleet.</p>
+            <h3 class="node-title">Cloud Health Coordinator</h3>
+            <div class="node-id">Dedicated cmux tab · health role</div>
+            <p class="node-desc">Monitors seat health, supervision windows, heartbeats, and mesh network reachability across the cloud fleet.</p>
           </article>
         </div>
       </section>
@@ -1116,56 +1116,56 @@
 
     <div class="mobile-flow-note">↓ Routes to active priority lanes &amp; health probes</div>
 
-    <!-- ROW 3: Active P0, P1, and Cloud Health Zones -->
+    <!-- ROW 3: Active Tier 0, Tier 1, and Cloud Health Zones -->
     <div class="row row-lanes">
       <section class="zone theme-p0" id="z-p0-lanes" data-tiers="p0"
-               data-detail-tag="P0 Active Lanes"
-               data-detail-title="P0 Core Products &amp; Reliability"
-               data-detail-body="Top-ranked user-facing fixes and core product tracks spanning WorldAI repos (PR + Stage 5) and AI Pet / Auto Battler (direct-to-main).">
+               data-detail-tag="Tier 0 Active Lanes"
+               data-detail-title="Core Products &amp; Reliability"
+               data-detail-body="Top-ranked user-facing fixes and core product tracks spanning PR-gated repositories and direct-to-main repositories.">
         <div class="zone-header">
-          <span class="eyebrow">P0 Core Products</span>
-          <span class="tag">Ranks 1–7</span>
+          <span class="eyebrow">Tier 0 (Critical)</span>
+          <span class="tag">Core Priority</span>
         </div>
-        <h3 class="zone-title">Active P0 Workstreams</h3>
+        <h3 class="zone-title">Active Tier 0 Workstreams</h3>
         <div class="chip-grid">
-          <div class="chip"><strong>bd-1tca</strong> / <code>wa#12949</code></div>
-          <div class="chip"><strong>bd-sfj9</strong></div>
-          <div class="chip hold"><strong>Portrait Flow</strong> <code>video hold</code></div>
-          <div class="chip"><strong>Signed-Out</strong> <code>fe#1242 · #1243</code></div>
-          <div class="chip"><strong>Living World</strong> <code>wa#12936</code></div>
-          <div class="chip hold"><strong>Dev Payments</strong> <code>Prod OFF</code></div>
-          <div class="chip"><strong>AI Pet</strong> <code>Winglet · main</code></div>
-          <div class="chip"><strong>Auto Battler</strong> <code>worldai_2d · main</code></div>
+          <div class="chip"><strong>JSON quote-parse fix</strong></div>
+          <div class="chip"><strong>Latency investigation</strong></div>
+          <div class="chip hold"><strong>Portrait flow</strong> <code>review hold</code></div>
+          <div class="chip"><strong>Signed-out UX</strong> <code>active PRs</code></div>
+          <div class="chip"><strong>Living world</strong> <code>core feature</code></div>
+          <div class="chip hold"><strong>Dev payments</strong> <code>Prod OFF</code></div>
+          <div class="chip"><strong>Core product repos</strong> <code>main</code></div>
+          <div class="chip"><strong>2D game track</strong> <code>main</code></div>
         </div>
       </section>
 
       <section class="zone theme-p1" id="z-p1-lanes" data-tiers="p1"
-               data-detail-tag="P1 Active Lanes"
-               data-detail-title="P1 Orchestrated Backlog"
-               data-detail-body="Secondary workstreams dispatched cloud-first (unlimited tier) to preserve local CLI quota for hardware, simulator, and P0 work.">
+               data-detail-tag="Tier 1 Active Lanes"
+               data-detail-title="Secondary Backlog &amp; Platform"
+               data-detail-body="Secondary workstreams dispatched to high-capacity cloud seats first to preserve local CLI quota for hardware, simulator, and Tier 0 work.">
         <div class="zone-header">
-          <span class="eyebrow">P1 Backlog &amp; Platform</span>
-          <span class="tag">Ranks 8–12</span>
+          <span class="eyebrow">Tier 1 (Secondary)</span>
+          <span class="tag">Backlog</span>
         </div>
-        <h3 class="zone-title">Active P1 Workstreams</h3>
+        <h3 class="zone-title">Active Tier 1 Workstreams</h3>
         <div class="chip-grid">
-          <div class="chip hold"><strong>bd-ur1u</strong> <code>Mairon app · WIP</code></div>
-          <div class="chip"><strong>PlayAlong</strong> <code>cloud only</code></div>
-          <div class="chip"><strong>bd-7q7u</strong> <code>agent network</code></div>
-          <div class="chip"><strong>bd-mfm2</strong></div>
-          <div class="chip"><strong>bd-3or9</strong></div>
-          <div class="chip"><strong>bd-h91h</strong> <code>Malfoid / IsoRPG</code></div>
-          <div class="chip"><strong>bd-o32k</strong> <code>avatars</code></div>
-          <div class="chip"><strong>bd-bp0e</strong> <code>newsletter</code></div>
-          <div class="chip"><strong>bd-mhe0</strong> <code>long/short rest</code></div>
-          <div class="chip"><strong>bd-mcpp</strong> <code>skill hygiene</code></div>
+          <div class="chip hold"><strong>Mairon app</strong> <code>WIP</code></div>
+          <div class="chip"><strong>Companion app</strong> <code>cloud only</code></div>
+          <div class="chip"><strong>Agent network</strong> <code>async bus</code></div>
+          <div class="chip"><strong>Audit &amp; ops</strong> <code>cloud first</code></div>
+          <div class="chip"><strong>Alerting &amp; monitoring</strong></div>
+          <div class="chip"><strong>Secondary app &amp; tooling tracks</strong></div>
+          <div class="chip"><strong>Asset pipeline</strong> <code>avatars</code></div>
+          <div class="chip"><strong>Content &amp; newsletter</strong></div>
+          <div class="chip"><strong>Gameplay tuning</strong> <code>balance</code></div>
+          <div class="chip"><strong>Skill hygiene</strong> <code>size guards</code></div>
         </div>
       </section>
 
       <section class="zone theme-cloud" id="z-cloud-health" data-tiers="cloud watchdog"
                data-detail-tag="Health &amp; Network Probes"
-               data-detail-title="Cloud Health, launchd &amp; Tailscale"
-               data-detail-body="Read-only local daemons and network status feeds checked by both cloud-sat-orch and the 0-LLM watchdog. No raw secrets or door URLs exposed.">
+               data-detail-title="Background Daemons &amp; Mesh Network"
+               data-detail-body="Read-only local daemons and network status feeds checked by both the Cloud Health Coordinator and the 0-LLM watchdog. No raw secrets or URLs exposed.">
         <div class="zone-header">
           <span class="eyebrow">Health &amp; Network</span>
           <span class="tag">Read-Only</span>
@@ -1174,17 +1174,17 @@
         <div class="mini-stack">
           <div class="mini-card">
             <div class="mc-top">
-              <span class="mc-title">launchd Services</span>
+              <span class="mc-title">Background Services</span>
               <span class="mc-mono">MACOS</span>
             </div>
-            <p><code>org.jleechan.gemini-activity</code> &amp; <code>dot-door</code> job status.</p>
+            <p>Optional external agent daemon &amp; local relay service status.</p>
           </div>
           <div class="mini-card">
             <div class="mc-top">
-              <span class="mc-title">Tailscale &amp; Babysit</span>
+              <span class="mc-title">Tailscale &amp; Health Loop</span>
               <span class="mc-mono">MESH · 1H</span>
             </div>
-            <p><code>tailscale status --json</code> (BackendState / Online / Health) + <code>mairon-babysit</code> hourly stall check.</p>
+            <p><code>tailscale status --json</code> (BackendState / Online / Health) + hourly <code>health check loop</code>.</p>
           </div>
         </div>
       </section>
@@ -1196,7 +1196,7 @@
     <div class="row row-fleet">
       <section class="zone theme-fleet" id="z-local-fleet" data-tiers="p0"
                data-detail-tag="Local Execution"
-               data-detail-title="Local Agents (macOS + Ubuntu)"
+               data-detail-title="Local Agents (macOS + Linux Host)"
                data-detail-body="Reserved for hardware/Xcode/simulator, browser automation, dirty worktrees, and heavy headless builds when CLI quota permits.">
         <div class="zone-header">
           <span class="eyebrow">Local Agents</span>
@@ -1212,36 +1212,36 @@
           </div>
           <div class="mini-card">
             <div class="mc-top">
-              <span class="mc-title">Ubuntu Terminal</span>
+              <span class="mc-title">Linux Host Terminal</span>
               <span class="tier-pill pill-local">no cmux</span>
             </div>
-            <p>Headless terminal agents (<code>jeff-ubuntu</code>) for heavy builds, parallel tests &amp; long-running jobs.</p>
+            <p>Headless terminal agents (<code>Linux Host</code>) for heavy builds, parallel tests &amp; long-running jobs.</p>
           </div>
         </div>
       </section>
 
       <section class="zone theme-fleet" id="z-cloud-fleet" data-tiers="p0 p1 cloud"
                data-detail-tag="Cloud Execution · Quota-Tiered"
-               data-detail-title="Cloud Agents (Unlimited-First vs Scarce)"
-               data-detail-body="cloud_agent_tiers in priorities.json routes bulk P1/P0 work to high-capacity unlimited seats first, saving scarce seats for selective judgment.">
+               data-detail-title="Cloud Agents (High-Capacity vs Scarce)"
+               data-detail-body="cloud_agent_tiers in priorities.json routes bulk Tier 0/1 work to high-capacity seats first, saving rate-limited seats for selective judgment.">
         <div class="zone-header">
           <span class="eyebrow">Cloud Agents · Quota-Tiered</span>
-          <span class="tag">Unlimited First</span>
+          <span class="tag">High Capacity First</span>
         </div>
         <div class="fleet-cols">
           <div class="mini-card" style="border-color:rgba(22,93,76,0.42);">
             <div class="mc-top">
               <span class="mc-title">Use First (High Capacity)</span>
-              <span class="tier-pill pill-unlimited">Unlimited</span>
+              <span class="tier-pill pill-unlimited">High Capacity</span>
             </div>
-            <p><strong>Dots</strong> (<code>jlc-wa</code>, <code>TestDot</code>, <code>jlc-mini</code>) · <strong>Gemini Agents</strong> (<code>G1</code>/<code>G2</code>/<code>G3</code>) · <strong>Instinct</strong> (bridge).</p>
+            <p><strong>ChatGPT-based assistants</strong> · <strong>Gemini Agents</strong> · <strong>Chat-bridged escalation assistant</strong>.</p>
           </div>
           <div class="mini-card" style="border-color:rgba(201,130,83,0.55); background:#FFF9F3;">
             <div class="mc-top">
               <span class="mc-title">Use Discerningly</span>
               <span class="tier-pill pill-scarce">Scarce</span>
             </div>
-            <p><strong>Muse</strong> (paused hold) · <strong>Grokbot</strong> (<code>Grok Main</code>) · <strong>Claude Duet</strong> (protected).</p>
+            <p><strong>Rate-limited web assistants</strong> (used selectively; credit-capped or paused seats held).</p>
           </div>
         </div>
       </section>
@@ -1251,8 +1251,8 @@
     <div class="delivery-bar" id="n-github" data-tiers="p0 p1">
       <strong>GitHub Delivery &amp; Evidence Contract</strong>
       <div class="delivery-routes">
-        <span><strong>WorldAI repos:</strong> PR + green CI + Stage 5 review</span>
-        <span><strong>mairon · ai_pet · worldai_2d:</strong> direct-to-<code>origin/main</code> + cold subagent review</span>
+        <span><strong>PR-gated product repos:</strong> PR + green CI + independent review</span>
+        <span><strong>Direct-to-main repos:</strong> direct-to-<code>origin/main</code> + cold subagent review</span>
       </div>
     </div>
 
@@ -1261,8 +1261,8 @@
     <!-- ROW 5: Zero-LLM Deterministic Watchdog Foundation Band -->
     <section class="zone theme-wd" id="z-watchdog" data-tiers="watchdog p0 p1 cloud"
              data-detail-tag="Zero-LLM Deterministic Layer"
-             data-detail-title="scripts/mairon_watchdog.py (bd-dirt)"
-             data-detail-body="Scheduled via launchd every 600s (10 min). Performs zero LLM calls, never prints secrets/tokens/door URLs, never edits config.json, and writes an atomic &lt; 1 KB snapshot with SHA-256 alert fingerprint. Opt-in --notify-cmux nudges cloud-sat-orch / coord on fingerprint change.">
+             data-detail-title="scripts/mairon_watchdog.py"
+             data-detail-body="Scheduled via launchd every 600s (10 min). Performs zero LLM calls, never prints secrets/tokens/URLs, never edits agent configs, and writes an atomic &lt; 1 KB snapshot with SHA-256 alert fingerprint. Opt-in --notify-cmux nudges the Hub on fingerprint change.">
       <div class="zone-header">
         <span class="eyebrow">Zero-LLM Deterministic Layer · Out-of-Band Monitor</span>
         <span class="tag">launchd · Every 10m (600s)</span>
@@ -1270,13 +1270,13 @@
       <div class="row row-watchdog" style="margin-top:8px;">
         <div class="mini-card" id="n-orch-state" data-tiers="watchdog p0 p1 cloud"
              data-detail-tag="State Directory"
-             data-detail-title="~/.local/state/mairon-orch/"
+             data-detail-title="Local state directory"
              data-detail-body="Compact JSON snapshots written by each split orchestrator so the watchdog can detect staleness without calling an LLM.">
           <div class="mc-top">
             <span class="mc-title">Orchestrator State Files</span>
             <span class="mc-mono">READ-ONLY</span>
           </div>
-          <p><code>~/.local/state/mairon-orch/{p0,p1,cloud}.json</code></p>
+          <p><code>local state directory / {p0,p1,cloud}.json</code></p>
           <div class="wd-checks">
             <span class="wd-pill">p0.json &le; 60m</span>
             <span class="wd-pill">p1.json &le; 60m</span>
@@ -1286,25 +1286,25 @@
 
         <div class="mini-card" id="n-watchdog-bin" data-tiers="watchdog"
              data-detail-tag="Deterministic Script"
-             data-detail-title="scripts/mairon_watchdog.py (bd-dirt)"
-             data-detail-body="Checks Gemini approved_until (&lt;60m warn), receipts.jsonl (&gt;40m stale), orchestrator freshness (&gt;60m), Tailscale status, and launchd job presence.">
+             data-detail-title="scripts/mairon_watchdog.py"
+             data-detail-body="Checks optional supervision window (&lt;60m warn), receipt log (&gt;40m stale), orchestrator freshness (&gt;60m), mesh network status, and background service presence.">
           <div class="mc-top">
-            <span class="mc-title">scripts/mairon_watchdog.py (<code>bd-dirt</code>)</span>
+            <span class="mc-title">scripts/mairon_watchdog.py</span>
             <span class="mc-mono">0 LLM CALLS</span>
           </div>
-          <p>Read-only probes · zero secrets printed · never edits <code>config.json</code> · no broad kills.</p>
+          <p>Read-only probes · zero secrets printed · never edits agent config · no broad kills.</p>
           <div class="wd-checks">
-            <span class="wd-pill">approval &lt; 60m warn</span>
+            <span class="wd-pill">window &lt; 60m warn</span>
             <span class="wd-pill">receipt &gt; 40m stale</span>
             <span class="wd-pill">Tailscale Running</span>
-            <span class="wd-pill">launchctl jobs</span>
+            <span class="wd-pill">service status</span>
           </div>
         </div>
 
         <div class="mini-card" id="n-watchdog-out" data-tiers="watchdog cloud p0"
              data-detail-tag="Atomic Output"
              data-detail-title="watchdog.json (&lt; 1 KB)"
-             data-detail-body="Written atomically with a SHA-256 fingerprint of sorted alert codes. Emits stdout on change (--notify-on-change); sending cmux nudges to cloud-sat-orch / coord requires opt-in --notify-cmux.">
+             data-detail-body="Written atomically with a SHA-256 fingerprint of sorted alert codes. Emits stdout on change (--notify-on-change); sending cmux nudges to the Hub requires opt-in --notify-cmux.">
           <div class="mc-top">
             <span class="mc-title"><code>watchdog.json</code> &amp; Alerts</span>
             <span class="mc-mono">&lt; 1 KB · SHA-256</span>
@@ -1320,13 +1320,13 @@
     <div class="legend-card">
       <h4 class="legend-title">Boxes — Color-Coded Zones</h4>
       <div class="legend-boxes">
-        <div class="legend-item"><span class="box-swatch" style="background:var(--pm1-bg);border:1.5px solid var(--pm1-border);"></span><span>P-1 Release Gate</span></div>
-        <div class="legend-item"><span class="box-swatch" style="background:var(--p0-bg);border:1.5px solid var(--p0-border);"></span><span>P0 Coordinator &amp; Core</span></div>
-        <div class="legend-item"><span class="box-swatch" style="background:var(--p1-bg);border:1.5px solid var(--p1-border);"></span><span>P1 Orchestrator &amp; Backlog</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--pm1-bg);border:1.5px solid var(--pm1-border);"></span><span>Tier -1 (Release)</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--p0-bg);border:1.5px solid var(--p0-border);"></span><span>Tier 0 (Critical)</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--p1-bg);border:1.5px solid var(--p1-border);"></span><span>Tier 1 (Secondary)</span></div>
         <div class="legend-item"><span class="box-swatch" style="background:var(--cloud-bg);border:1.5px solid var(--cloud-border);"></span><span>Cloud Health &amp; Tailscale</span></div>
         <div class="legend-item"><span class="box-swatch" style="background:var(--wd-bg);border:1.5px solid var(--wd-border);"></span><span>Zero-LLM Watchdog</span></div>
         <div class="legend-item"><span class="box-swatch" style="background:var(--fleet-bg);border:1.5px solid var(--fleet-border);"></span><span>Local &amp; Cloud Agent Fleet</span></div>
-        <div class="legend-item"><span class="box-swatch" style="background:var(--wip-bg);border:1.5px dashed var(--wip-border);"></span><span>WIP Future Target (<code>bd-ur1u</code>)</span></div>
+        <div class="legend-item"><span class="box-swatch" style="background:var(--wip-bg);border:1.5px dashed var(--wip-border);"></span><span>WIP Future Target (Mairon app)</span></div>
       </div>
     </div>
     <div class="legend-card">
@@ -1359,7 +1359,7 @@
         <span class="eyebrow" style="color:var(--p0-badge);">Evolution &nbsp;—&nbsp; DevFest LA to Live Operation</span>
         <h2 id="evo-heading">Then (Dec 12–13) vs. Now (Dec 22, 2026)</h2>
       </div>
-      <span class="sub">Source: DevFest LA presentation (26 slides, Dec 13) &amp; mairon origin/main history</span>
+      <span class="sub">Source: earlier talk (deck not public) &amp; mairon repo history</span>
     </div>
 
     <!-- 6-step milestone strip echoing LALoop.png -->
@@ -1367,7 +1367,7 @@
       <div class="evo-step">
         <div class="evo-step-top"><span class="evo-circle">01</span><span class="evo-date">Dec 11–13</span></div>
         <h3 class="evo-title">DevFest LA</h3>
-        <p class="evo-desc">Instinct &amp; Hermes dispatch, manual <code>cmux</code> inspection, 6-step evidence loop.</p>
+        <p class="evo-desc">Single-assistant dispatch, manual <code>cmux</code> inspection, 6-step evidence loop.</p>
       </div>
       <div class="evo-step">
         <div class="evo-step-top"><span class="evo-circle">02</span><span class="evo-date">Dec 13</span></div>
@@ -1377,22 +1377,22 @@
       <div class="evo-step">
         <div class="evo-step-top"><span class="evo-circle">03</span><span class="evo-date">Dec 18</span></div>
         <h3 class="evo-title">Standalone Import</h3>
-        <p class="evo-desc"><code>mairon</code> repo split out (<code>3aac4ef</code>), <code>AGENTS.md</code> / <code>SOUL.md</code> &amp; direct-to-main.</p>
+        <p class="evo-desc"><code>mairon</code> repo split out, <code>AGENTS.md</code> / <code>SOUL.md</code> &amp; direct-to-main.</p>
       </div>
       <div class="evo-step">
         <div class="evo-step-top"><span class="evo-circle">04</span><span class="evo-date">Dec 22 AM</span></div>
         <h3 class="evo-title">Priorities &amp; UX Spec</h3>
-        <p class="evo-desc"><code>priorities.json</code> (<code>e483fde</code>) and <code>bd-ur1u</code> conversation UX spec (design only).</p>
+        <p class="evo-desc"><code>priorities.json</code> and Mairon app conversation UX spec (design only).</p>
       </div>
       <div class="evo-step">
         <div class="evo-step-top"><span class="evo-circle">05</span><span class="evo-date">Dec 22 PM</span></div>
         <h3 class="evo-title">Split + 0-LLM Guard</h3>
-        <p class="evo-desc"><code>cloud_agent_tiers</code>, 2-Helium split orchestrators &amp; <code>bd-dirt</code> watchdog (<code>f95ebe1</code>).</p>
+        <p class="evo-desc"><code>cloud_agent_tiers</code>, 3 split coordinators &amp; 0-LLM watchdog.</p>
       </div>
       <div class="evo-step is-next">
         <div class="evo-step-top"><span class="evo-circle">06</span><span class="evo-date">Next · WIP</span></div>
         <h3 class="evo-title">App + Agent Network</h3>
-        <p class="evo-desc"><code>bd-ur1u</code> Mairon iOS/macOS app UX &amp; <code>bd-7q7u</code> async cloud + local bus.</p>
+        <p class="evo-desc">Mairon iOS/macOS app UX &amp; async cloud + local agent bus.</p>
       </div>
     </div>
 
@@ -1408,38 +1408,38 @@
         <tbody>
           <tr>
             <td class="dim">Top-level dispatch</td>
-            <td data-label="Then — DevFest LA"><strong>Instinct</strong> assigned work and followed up (earlier Slack setup used Hermes); “one message starts the work.”</td>
-            <td data-label="Now — Dec 22"><strong>Split <code>------ P0</code> hub:</strong> <code>coord</code> (P-1/P0), <code>p1-orch (helium)</code> (P1), and <code>cloud-sat-orch (helium)</code> (health &amp; Tailscale), backed by <code>mairon/priorities.json</code>. Instinct stays an unlimited-tier bridge.</td>
+            <td data-label="Then — DevFest LA"><strong>Single chat assistant</strong> assigned work and followed up from one message.</td>
+            <td data-label="Now — Dec 22"><strong>Split Tier 0 hub:</strong> P0 / Release Coordinator, P1 Coordinator, and Cloud Health Coordinator, backed by <code>mairon/priorities.json</code>. Chat-bridged escalation assistant stays a high-capacity path.</td>
           </tr>
           <tr>
             <td class="dim"><code>cmux</code> role</td>
             <td data-label="Then — DevFest LA">Human inspection terminal to see what coding agents are doing and which need a decision.</td>
-            <td data-label="Now — Dec 22">Pinned tier hierarchy (<code>P-1 (TOP)</code>, <code>------ P0</code>, <code>------ P1</code>, <code>---- P2</code>) with tab reuse, in-place CLI switching, and named surfaces.</td>
+            <td data-label="Now — Dec 22">Pinned tier hierarchy (<code>Tier -1 (Release)</code>, <code>Tier 0 (Critical)</code>, <code>Tier 1 (Secondary)</code>, <code>Tier 2 (Supporting)</code>) with tab reuse, in-place CLI switching, and named tabs.</td>
           </tr>
           <tr>
             <td class="dim">Health monitoring</td>
-            <td data-label="Then — DevFest LA">Not depicted on the supervision pyramid or 6-step loop; humans and Instinct followed up directly.</td>
-            <td data-label="Now — Dec 22">Deterministic <strong>0-LLM watchdog</strong> (<code>scripts/mairon_watchdog.py</code>, <code>bd-dirt</code>) every 600s writing <code>&lt;1 KB</code> fingerprinted snapshots + hourly <code>mairon-babysit</code> loop.</td>
+            <td data-label="Then — DevFest LA">Not depicted on the supervision pyramid or 6-step loop; humans and chat assistants followed up directly.</td>
+            <td data-label="Now — Dec 22">Deterministic <strong>0-LLM watchdog</strong> (<code>scripts/mairon_watchdog.py</code>) every 600s writing <code>&lt;1 KB</code> fingerprinted snapshots + hourly health check loop.</td>
           </tr>
           <tr>
             <td class="dim">Routing &amp; quotas</td>
             <td data-label="Then — DevFest LA">“Any assistant can take any task — no fixed roles,” checking quota manually across assistants.</td>
-            <td data-label="Now — Dec 22">Explicit <code>cloud_agent_tiers</code>: <strong>unlimited first</strong> (Dots, Gemini <code>G1/G2/G3</code>, Instinct) vs <strong>scarce</strong> (Muse, Grokbot, Claude Duet).</td>
+            <td data-label="Now — Dec 22">Explicit <code>cloud_agent_tiers</code>: <strong>high capacity first</strong> (ChatGPT-based assistants, Gemini Agents, chat-bridged escalation assistant) vs <strong>scarce</strong> (rate-limited web assistants).</td>
           </tr>
           <tr>
             <td class="dim">Workers &amp; hosts</td>
             <td data-label="Then — DevFest LA">Claude Code, OpenAI Codex &amp; Cursor CLI in separate directories; Mac for Xcode, GPU hosts for specialized work.</td>
-            <td data-label="Now — Dec 22">Codified split: macOS <code>cmux</code> CLI agents for Apple/sim/browser/dirty worktrees; Ubuntu terminal agents (no <code>cmux</code>) for heavy headless builds.</td>
+            <td data-label="Now — Dec 22">Codified split: macOS <code>cmux</code> CLI agents for Apple/sim/browser/dirty worktrees; Linux Host terminal agents (no <code>cmux</code>) for heavy headless builds.</td>
           </tr>
           <tr>
             <td class="dim">Delivery &amp; evidence</td>
             <td data-label="Then — DevFest LA">6-step loop (Quick Plan → Async AI Drive → AI Evidence → Human Evidence → AI Code Review → Human Merge).</td>
-            <td data-label="Now — Dec 22">Same evidence-first bar, now per-repo: PRs + Stage 5 on WorldAI vs <strong>direct-to-<code>origin/main</code></strong> + cold subagent review on <code>mairon</code>, <code>ai_pet</code>, <code>worldai_2d</code>.</td>
+            <td data-label="Now — Dec 22">Same evidence-first bar, now per-repo: PRs + CI + independent review on PR-gated repos vs <strong>direct-to-<code>origin/main</code></strong> + cold subagent review on direct-to-main repos.</td>
           </tr>
           <tr>
             <td class="dim">App UX (WIP)</td>
             <td data-label="Then — DevFest LA">Not yet in the deck.</td>
-            <td data-label="Now — Dec 22"><code>bd-ur1u</code> proposes unified route-scoped chat on iOS/macOS (design only) + <code>bd-7q7u</code> async cloud/local agent network.</td>
+            <td data-label="Now — Dec 22">Unified route-scoped chat on iOS/macOS (design only) + async cloud/local agent network.</td>
           </tr>
         </tbody>
       </table>
@@ -1486,12 +1486,12 @@
     // Row 2 horizontal: Hub <-> P-1 Release Gate (clear 56px gap, never crosses cards)
     { from: "z-hub", to: "n-pm1", fromSide: "left", toSide: "right", color: COLOR.pm1, width: 1.6, label: "gate", labelOffsetY: -12, tiers: ["p0"] },
     // Row 2 -> Row 3 (each hub card drops straight to its matching zone)
-    { from: "z-hub", to: "z-p0-lanes", fromSide: "bottom", toSide: "top", color: COLOR.p0, width: 1.6, fromRatio: 0.19, label: "coord drives", tiers: ["p0"] },
-    { from: "z-hub", to: "z-p1-lanes", fromSide: "bottom", toSide: "top", color: COLOR.p1, width: 1.6, fromRatio: 0.50, label: "p1-orch", tiers: ["p1"] },
+    { from: "z-hub", to: "z-p0-lanes", fromSide: "bottom", toSide: "top", color: COLOR.p0, width: 1.6, fromRatio: 0.19, label: "P0 drives", tiers: ["p0"] },
+    { from: "z-hub", to: "z-p1-lanes", fromSide: "bottom", toSide: "top", color: COLOR.p1, width: 1.6, fromRatio: 0.50, label: "P1 drives", tiers: ["p1"] },
     { from: "z-hub", to: "z-cloud-health", fromSide: "bottom", toSide: "top", color: COLOR.cloud, width: 1.5, dash: "2.5 2.5", fromRatio: 0.82, label: "probes", tiers: ["cloud"] },
     // Row 3 -> Row 4 (execution fleets)
     { from: "z-p0-lanes", to: "z-local-fleet", fromSide: "bottom", toSide: "top", color: COLOR.p0, width: 1.5, label: "hw / sim / dirty", tiers: ["p0"] },
-    { from: "z-p1-lanes", to: "z-cloud-fleet", fromSide: "bottom", toSide: "top", color: COLOR.p1, width: 1.6, label: "unlimited first", tiers: ["p1", "cloud"] },
+    { from: "z-p1-lanes", to: "z-cloud-fleet", fromSide: "bottom", toSide: "top", color: COLOR.p1, width: 1.6, label: "high capacity", tiers: ["p1", "cloud"] },
     { from: "z-cloud-health", to: "z-cloud-fleet", fromSide: "bottom", toSide: "top", color: COLOR.cloud, width: 1.5, dash: "2.5 2.5", label: "seat health", tiers: ["cloud"] },
     // Row 4 -> Delivery bar
     { from: "z-local-fleet", to: "n-github", fromSide: "bottom", toSide: "top", color: COLOR.ship, width: 1.6, label: "commits / PRs", tiers: ["p0"] },

@@ -9,7 +9,7 @@ Day-to-day coordination currently runs inside **macOS `cmux`** (a macOS terminal
 Two kinds of workers participate:
 - **Local agents:** terminal-based coding CLIs running inside `cmux` on macOS, or standard terminal agents on Linux hosts (where `cmux` is not installed).
 - **Cloud agents:** browser- and API-based remote assistants grouped into two capacity tiers:
-  - **High-capacity (used first):** ChatGPT-based assistants, Gemini Agents, and bridge assistants.
+  - **High-capacity (used first):** ChatGPT-based assistants, Gemini Agents, and chat-bridged escalation assistants.
   - **Scarce (used selectively):** rate-limited or credit-capped web assistants.
 
 ```mermaid
@@ -117,7 +117,7 @@ From [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py):
 
 ## 3. Evolution After DevFest LA (Dec 2026)
 
-This workflow evolved significantly after a December 2026 DevFest LA talk on AI-assisted development (internal deck; not publicly linked here):
+This workflow evolved significantly after a December 2026 DevFest LA talk on AI-assisted development (earlier talk; deck not public):
 
 | Area | Earlier workflow (Dec 2026 talk) | Current setup |
 |---|---|---|
@@ -136,7 +136,7 @@ flowchart LR
 
 ## 4. Related docs
 
-- [Interactive color-coded HTML diagram](cmux-mairon-system.html)
+- [Interactive color-coded HTML diagram](cmux-mairon-system.html) (open locally in a browser)
 - [Root README](../../README.md)
 - [Mairon App Guide](../../mairon/README.md)
 - [Desktop Web UI Guide](../../mairon/desktop/README.md)

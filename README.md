@@ -32,7 +32,7 @@ flowchart LR
     App["Mairon iOS / macOS App (WIP)"] -.->|standardizes| Hub
 ```
 
-See the interactive **[color-coded system diagram](docs/architecture/cmux-mairon-system.html)** and [Mairon system architecture](docs/architecture/cmux-mairon-system.md) for the full diagrams and how the setup evolved after a Dec 2026 DevFest LA talk on AI-assisted development.
+See the interactive **[color-coded system diagram](docs/architecture/cmux-mairon-system.html)** (open locally in a browser) and [Mairon system architecture](docs/architecture/cmux-mairon-system.md) for the full diagrams and how the setup evolved after a Dec 2026 DevFest LA talk on AI-assisted development.
 
 ## Browser auto-approver extensions
 

@@ -118,6 +118,17 @@
       "user_milestone": "Lightweight async blackboard/event bus so cloud agents and local agents share compact facts, claims, and handoffs with low token burn and zero duplicate work.",
       "active_items": ["bd-7q7u (prompt-audit / swarm-net-design (opus) -> ~/roadmap/sq-async-agent-swarm-network-2026-12-22.md)"],
       "holds": ["Local Claude Opus designs; cloud agents build", "NEVER open PRs on mairon — direct-to-main only"]
+    },
+    {
+      "rank": 11,
+      "id": "isostoryrpg-malfoid",
+      "name": "IsoStoryRPG / Malfoid (Cloud Agents — P1)",
+      "repos": ["jleechanorg/worldai_2d"],
+      "delivery": "direct-to-main",
+      "quota_lane": "cloud-agents-unlimited-first",
+      "user_milestone": "Build isometric story RPG layer on top of IsoRPG matching the original Malfoid vision (distinct from Auto Battler); recover prior design ideas from /history and /ms, /sq design, and drive next steps.",
+      "active_items": ["bd-h91h (workspace: malfoid / isostoryrpg)"],
+      "holds": ["Use unlimited cloud agents first (Dots / Gemini Agents)", "NEVER open PRs — direct-to-main only"]
     }
   ]
 }

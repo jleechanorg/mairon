@@ -1,168 +1,143 @@
-# Mairon + `cmux` System Architecture
+# Mairon System Architecture (Evolving)
 
-> **Living document (snapshot: December 22, 2026).** This architecture is actively evolving as we learn from live operation. The **Mairon iOS/macOS app (`bd-ur1u`) is WIP** and designed to standardize the daily operator workflow described below—it does not replace `cmux` today. For a standalone visual view, open the [interactive color-coded HTML system diagram](cmux-mairon-system.html).
+> **Status:** Living snapshot (December 2026). The native **Mairon iOS and macOS app** is a work in progress designed to standardize this workflow, and the architecture continues to evolve as we learn from daily operation.
 
-## How we operate right now
+## 1. Overview
 
-Day-to-day coordination runs in **macOS `cmux`** around a single ranked priority config ([`mairon/priorities.json`](../../mairon/priorities.json)) and an operating contract ([`mairon/SOUL.md`](../../mairon/SOUL.md)). Repo coding rules live separately in [`AGENTS.md`](../../AGENTS.md) (`CLAUDE.md` and `GEMINI.md` are symlinked to it).
+Day-to-day coordination currently runs inside **macOS `cmux`** (a macOS terminal multiplexer for managing parallel AI coding agents) around a single ranked priority file ([`mairon/priorities.json`](../../mairon/priorities.json)) and an operating guide ([`mairon/SOUL.md`](../../mairon/SOUL.md)). Repository coding conventions live separately in [`AGENTS.md`](../../AGENTS.md).
 
-Work is split between:
-- **Local agents:** `cmux` CLI agents on macOS (used for hardware, Xcode/simulator, browser automation, and dirty-worktree work when CLI quota allows) and terminal agents on Ubuntu (`jeff-ubuntu`, which has no `cmux`).
-- **Cloud agents (unlimited tier — use first):** Dots (`jlc-wa`, `TestDot`, `jlc-mini`), Gemini Agents (`G1`/`G2`/`G3`), and Instinct.
-- **Cloud agents (scarce tier — use discerningly):** Muse, Grokbot (`Grok Main`), and Claude Duet.
-
-The future Mairon iOS/macOS app ([`bd-ur1u` design spec](../superpowers/specs/2026-12-22-mairon-conversation-ux-design.md), *Proposed — design only*) aims to put a durable, route-scoped chat and decision UI in front of **Instinct** and named **`cmux` surfaces** (gated on an explicit policy update and identity-bound send/receipt contract) without replacing the paired relay or ledger.
-
-## 1. Architecture overview
+Two kinds of workers participate:
+- **Local agents:** terminal-based coding CLIs running inside `cmux` on macOS, or standard terminal agents on Linux hosts (where `cmux` is not installed).
+- **Cloud agents:** browser- and API-based remote assistants grouped into two capacity tiers:
+  - **High-capacity (used first):** ChatGPT-based assistants, Gemini Agents, and bridge assistants.
+  - **Scarce (used selectively):** rate-limited or credit-capped web assistants.
 
 ```mermaid
 flowchart TB
-    Op["Operator (Jeffrey)"] --> Priorities["mairon/priorities.json (12 ranked priorities + holds)"]
-    Op --> Cmux["macOS cmux Window"]
-    Op -.->|WIP bd-ur1u| App["Mairon iOS / macOS App (paired relay + ledger)"]
+    Op["Human Operator"] --> Priorities["Priority Config (mairon/priorities.json)"]
 
-    subgraph Pinned["Pinned cmux Workspace Tiers (Dec 22, 2026 snapshot)"]
-        PM1["P-1 (TOP) + release"]
-        P0["------ P0 (Orchestrator hub + P0 projects)"]
-        P1["------ P1 (malfoid, alerting, disk, misc)"]
-        P2["---- P2 (wiki, quota, auto approver, avatars, rest, newsletter)"]
+    subgraph App["Future Target (WIP)"]
+        Native["Mairon iOS / macOS App (standardized chat & review UX)"]
+    end
+    Native -.->|standardizes| Hub
+
+    subgraph Hub["macOS cmux — Priority Hierarchy"]
+        Tm1["Tier -1: Release Gate & Final Checks"]
+        T0["Tier 0: Orchestrators & Critical Work"]
+        T1["Tier 1: Secondary Active Work"]
+        T2["Tier 2: Supporting / Backlog"]
     end
 
-    Cmux --> PM1
-    Cmux --> P0
-    Cmux --> P1
-    Cmux --> P2
-    Priorities --> P0
+    Priorities --> Tm1
+    Priorities --> T0
+    Priorities --> T1
+    Priorities --> T2
 
-    subgraph Local["Local Agents"]
-        MacCLI["Mac cmux CLI agents (sim, Xcode, dirty worktrees)"]
-        LinuxCLI["Ubuntu terminal agents (no cmux, heavy/headless builds)"]
-    end
+    T0 -->|"direct execution"| LocalMac["Local: macOS cmux CLI Agents"]
+    T0 -->|"offload portable work"| LocalLinux["Local: Linux Terminal Agents"]
+    T1 -->|"dispatch unclaimed work"| CloudHi["Cloud: High-Capacity Tier (used first)"]
+    T1 -.->|"selective escalation"| CloudSc["Cloud: Scarce Tier"]
 
-    subgraph Cloud["Cloud Agents (tiered by quota)"]
-        Unlimited["Unlimited tier (use first): Dots, Gemini G1/G2/G3, Instinct"]
-        Scarce["Scarce tier (discerningly): Muse, Grokbot, Claude Duet"]
-    end
-
-    P0 --> MacCLI
-    P0 --> LinuxCLI
-    P0 --> Unlimited
-    P0 --> Scarce
-    P1 --> Unlimited
-    MacCLI --> GH["GitHub (PRs or direct-to-main per repo)"]
-    LinuxCLI --> GH
-    Unlimited --> GH
-    Scarce --> GH
+    LocalMac --> GH["GitHub (PRs, CI, Direct-to-Main)"]
+    LocalLinux --> GH
+    CloudHi --> GH
+    CloudSc --> GH
 ```
 
-### Pinned `cmux` workspace layout (snapshot, Dec 22, 2026)
+### Priority workspace layout
 
-Workspace names evolve as projects move; this matches the live `cmux list-workspaces` layout on Dec 22, 2026:
+Workspaces are ordered top-to-bottom by urgency so operators and agents can scan priorities at a glance:
 
-| Tier | Role | Example workspaces |
-| --- | --- | --- |
-| **`P-1 (TOP)`** | Urgent release / top-priority operator focus | `release` |
-| **`------ P0`** | Orchestrator hub and P0 active lanes | `------ P0` (hub), `claude-pr-12894`, `stage5-blitz`, `portrait-critic`, `signed out + retry`, `level up`, `payments`, `world`, `2d + autobattle`, `pet + work drop` |
-| **`------ P1`** | Secondary active workstreams and ops | `malfoid / isostoryrpg`, `alerting / logging`, `disk`, `misc + schema reduc` |
-| **`---- P2`** | Supporting, quota, and long-tail lanes | `wiki: edd`, `auto approver`, `rest`, `avatars`, `newsletter`, `prompt-audit`, `quota`, `hermes`, `ez action`, `char creation` |
+| Tier | Purpose | Example contents |
+|---|---|---|
+| **Tier -1 (Release)** | Final pre-production release verification | Release audits, staging web/mobile checks |
+| **Tier 0 (Critical)** | Orchestration hub and top-priority products | Orchestrator tabs, active high-priority PRs, core product lanes |
+| **Tier 1 (Secondary)** | Active lower-priority and cloud-driven tracks | Audits, tooling prototypes, operations, alerting, disk cleanup |
+| **Tier 2 (Supporting)** | Background, research, and maintenance work | Docs/wiki maintenance, scheduled cleanups, backlog items |
 
-## 2. Orchestrator split + zero-LLM watchdog (`------ P0`)
+---
 
-Inside workspace `------ P0`, coordination is split so expensive/primary reasoning does not get burned on polling or health checks:
+## 2. Orchestrator Split & Zero-LLM Watchdog
 
-- **Primary coordinator (`coord`)** handles P-1/P0 priorities, holds, and human escalations, writing `p0.json`.
-- **Two split Helium LLM orchestrators:**
-  - `p1-orch (helium)` drives P1 items and cloud-agent dispatches, writing `p1.json`.
-  - `cloud-sat-orch (helium)` tracks cloud seat health, saturation, and Tailscale status, writing `cloud.json`.
-- **One deterministic zero-LLM watchdog (`bd-dirt`):** [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py), scheduled via [`launchd/org.mairon.watchdog.plist`](../../launchd/org.mairon.watchdog.plist) every 600s (`StartInterval`), makes **zero LLM calls**, never prints secrets/tokens/door URLs, never edits `config.json`, and never performs broad process kills. Tests live in [`tests/test_mairon_watchdog.py`](../../tests/test_mairon_watchdog.py).
+Running release gates, feature tracking, and cloud-agent health inside a single long LLM conversation leads to stale summaries and silent background expirations after context compaction. We split coordination into **two focused LLM orchestrators**, **one cloud-health orchestrator**, and **one deterministic zero-LLM watchdog**:
 
-`------ P0` also keeps a `misc` terminal tab and a browser pane pinned to the roadmap portfolio doc.
+- **Release & Priority 0 coordinator:** owns release gates, high-priority fixes, merge holds, and human escalations.
+- **Priority 1 coordinator:** owns secondary roadmap tracks and dispatches unclaimed work to high-capacity cloud agents first.
+- **Cloud health & saturation coordinator:** keeps remote agent schedules, heartbeats, and mesh networking (such as Tailscale) healthy.
+- **Deterministic watchdog:** [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py), scheduled via [`launchd/org.mairon.watchdog.plist`](../../launchd/org.mairon.watchdog.plist) every 600 seconds. It makes **zero LLM calls**, never prints secrets or URLs, never edits agent configs, and never performs broad process kills. Tests live in [`tests/test_mairon_watchdog.py`](../../tests/test_mairon_watchdog.py).
 
 ```mermaid
 flowchart LR
-    subgraph Hub["Workspace: ------ P0"]
-        Coord["coord (P-1 / P0 primary)"]
-        P1Orch["p1-orch (helium) — P1 lanes"]
-        CloudOrch["cloud-sat-orch (helium) — cloud & Tailscale"]
+    subgraph Orchs["Tier 0 Orchestrator Roles"]
+        P0["P0 / Release Coordinator"]
+        P1["P1 Coordinator"]
+        CS["Cloud Health Coordinator"]
     end
 
-    subgraph State["~/.local/state/mairon-orch/"]
-        P0J["p0.json"]
-        P1J["p1.json"]
-        CloudJ["cloud.json"]
-        WatchJ["watchdog.json (under 1 KB, SHA-256 fp)"]
+    subgraph State["Local State Directory"]
+        J0["p0.json"]
+        J1["p1.json"]
+        JC["cloud.json"]
+        WJ["watchdog.json (under 1 KB)"]
     end
 
-    subgraph Inputs["Local Health Inputs (read-only)"]
-        GemCfg["gemini-agent/config.json (approved_until only)"]
-        GemRcpt["gemini-agent/receipts.jsonl (last time)"]
-        TS["tailscale status --json (BackendState, Online, Health)"]
-        LD["launchctl list (dot-door, gemini-activity)"]
+    subgraph Probes["System & Agent Probes"]
+        GC["Optional External Agent Config"]
+        GR["Optional Agent Receipts Log"]
+        TS["Mesh Network Status (JSON)"]
+        LD["Background Service Status"]
     end
 
-    WD["scripts/mairon_watchdog.py (bd-dirt, 0 LLM, launchd 600s)"]
-    Alert["Static alert on fp change (--notify-on-change; optional --notify-cmux)"]
+    P0 -->|writes| J0
+    P1 -->|writes| J1
+    CS -->|writes| JC
 
-    Coord --> P0J
-    P1Orch --> P1J
-    CloudOrch --> CloudJ
-
-    P0J --> WD
-    P1J --> WD
-    CloudJ --> WD
-    GemCfg --> WD
-    GemRcpt --> WD
+    J0 --> WD["Deterministic Watchdog (0 LLM, every 10m)"]
+    J1 --> WD
+    JC --> WD
+    GC --> WD
+    GR --> WD
     TS --> WD
     LD --> WD
 
-    WD -->|atomic write| WatchJ
-    WD -.->|fingerprint changed| Alert
-    Alert -.->|opt-in notify-cmux| CloudOrch
-    Alert -.->|opt-in notify-cmux| Coord
+    WD -->|"atomic write + SHA-256 fingerprint"| WJ
+    WD -.->|"notify on fingerprint change"| Out["Static Alert / Optional Hook Message"]
 ```
 
-### Watchdog thresholds and notification mode
+### Watchdog checks
 
-From [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py) (commit `f95ebe1`):
-- **Gemini approval window:** warns when `approved_until` is under 60 minutes remaining; alerts if missing, invalid, or expired.
-- **Gemini receipt freshness:** stale when the last `receipts.jsonl` timestamp is older than 40 minutes.
-- **Orchestrator freshness:** stale when `p0.json`, `p1.json`, or `cloud.json` `updated_at` (or file mtime if absent) is older than 60 minutes.
-- **Tailscale & `launchd`:** verifies `BackendState == "Running"`, `Self.Online == true`, zero `Health` warnings, and checks `com.jleechanorg.dot-door` and `org.jleechan.gemini-activity` in `launchctl list`.
-- **Output & notify behavior:** writes `~/.local/state/mairon-orch/watchdog.json` atomically under 1,024 bytes with a SHA-256 `fingerprint` of the sorted alert codes. The launchd plist passes `--notify-on-change` (stdout only when the fingerprint changes); sending `cmux agent message` requires the opt-in `--notify-cmux` flag.
+From [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py):
+- **External agent window:** flags if an optional configured supervision window expires within 60 minutes or has already expired.
+- **Receipt freshness:** flags if the latest agent receipt is older than 40 minutes, missing, or corrupt.
+- **Orchestrator freshness:** flags if `p0.json`, `p1.json`, or `cloud.json` is missing, invalid, or older than 60 minutes.
+- **Network & background daemons:** checks mesh network health (online state and warning count only — no hostnames or URLs logged) and verifies expected local background services are loaded.
+- **Diff-suppressed output:** writes `watchdog.json` atomically under 1,024 bytes with a SHA-256 fingerprint of sorted alert codes. By default it emits output only when the alert set changes; sending hook messages to coordinator tabs is opt-in.
 
-## 3. Evolution: DevFest LA vs. December 22, 2026
+---
 
-Sources verified directly for this comparison:
-- **DevFest LA presentation ("Develop at Idea velocity: DevFest LA"):** 26 slides (20 talk slides + 6 appendix slides), last modified Dec 13, 2026, cross-checked against speaker notes and audience reviews (internal deck; not publicly linked here).
-- **Mairon repository history (`origin/main`):** 252 commits from `3aac4ef` (Dec 18, 2026 standalone import) through `f95ebe1` (Dec 22, 2026 `bd-dirt` watchdog).
+## 3. Evolution After DevFest LA (Dec 2026)
+
+This workflow evolved significantly after a December 2026 DevFest LA talk on AI-assisted development (internal deck; not publicly linked here):
+
+| Area | Earlier workflow (Dec 2026 talk) | Current setup |
+|---|---|---|
+| **Top-level dispatch** | A single chat assistant assigned work and followed up from one message. | Three focused orchestrator roles backed by [`mairon/priorities.json`](../../mairon/priorities.json). |
+| **Terminal multiplexer role** | Primarily used by a human to inspect what coding agents were doing. | Structured into priority tiers with tab reuse, in-place CLI switching, and human-readable naming ([`mairon/SOUL.md`](../../mairon/SOUL.md)). |
+| **Health monitoring** | Humans and chat assistants checked progress manually. | Deterministic 0-LLM watchdog running every 10 minutes with SHA-256 diff suppression, plus scheduled hourly audit skills. |
+| **Cloud vs. local split** | General parallel agents with manual oversight. | Explicit capacity tiers (high-capacity cloud seats first, scarce seats selectively) and local offloading between macOS and Linux. |
+| **App standardization** | Manual terminal and chat glue. | Ongoing work on the native Mairon iOS and macOS app and a lightweight async event-bus design for cross-agent state. |
 
 ```mermaid
 flowchart LR
-    D1["Dec 11–13: DevFest LA (Instinct + Hermes dispatch, manual cmux, 6-step loop)"]
-    D2["Dec 13: Registry design proposal (sq-mairon-registry-design)"]
-    D3["Dec 18: Standalone import (3aac4ef, AGENTS.md/SOUL.md, direct-to-main)"]
-    D4["Dec 22 AM: priorities.json (e483fde), bd-ur1u UX spec (3611120)"]
-    D5["Dec 22 PM: cloud_agent_tiers (5230f22), 2-LLM + 0-LLM watchdog split (bd-dirt, f95ebe1)"]
-    D6["Next (WIP, evolving): bd-ur1u app UX + bd-7q7u async agent network"]
-
-    D1 --> D2 --> D3 --> D4 --> D5 --> D6
+    T1["Dec 2026: Single-Assistant Dispatch (DevFest LA talk)"] --> T2["Priority Tiers + Operating Guide in cmux"]
+    T2 --> T3["3-Role Orchestrator Split + 0-LLM Watchdog"]
+    T3 --> T4["WIP: Native Mairon iOS / macOS App & Async State Bus"]
 ```
 
-| Dimension | Then — DevFest LA (Dec 12–13, 2026) | Now — Live Setup (Dec 22, 2026) |
-| --- | --- | --- |
-| **Top-level dispatch** | **Instinct** assigned work and followed up (earlier Slack setup used Hermes); slides 8–11, 23 describe "one message starts the work." | **Split `cmux` hub (`------ P0`):** `coord` (P-1/P0), `p1-orch (helium)` (P1), and `cloud-sat-orch (helium)` (cloud health/saturation/Tailscale), backed by [`mairon/priorities.json`](../../mairon/priorities.json). Instinct remains an unlimited-tier cloud agent and escalation bridge. |
-| **`cmux` role** | Human inspection terminal — "I use cmux to see what the coding agents are doing in their terminals" (slide 11) and "check which agents need a decision" (slide 14). | Pinned priority workspace hierarchy (`P-1 (TOP)`, `------ P0`, `------ P1`, `---- P2`) with explicit tab reuse, in-place CLI switching, and human-readable `workspace / surface` naming ([`mairon/SOUL.md`](../../mairon/SOUL.md)). |
-| **Health monitoring** | Not depicted on the supervision pyramid or 6-step loop (slides 11–12); humans and Instinct followed up directly. | Deterministic **0-LLM watchdog** (`scripts/mairon_watchdog.py`, `bd-dirt`) on a 600s `launchd` timer writing `< 1 KB` fingerprinted snapshots to `~/.local/state/mairon-orch/watchdog.json`, plus hourly loop skills ([`.claude/skills/mairon-hourly-loop/SKILL.md`](../../.claude/skills/mairon-hourly-loop/SKILL.md)). |
-| **Assistant routing & quotas** | "Any assistant can take any task — no fixed roles" (slide 10), checking quota manually across Instinct, ChatGPT Dot, Muse, and Claude Duet. | Explicit `cloud_agent_tiers` in `priorities.json`: **unlimited first** (Dots `jlc-wa`/`TestDot`/`jlc-mini`, Gemini Agents `G1`/`G2`/`G3`, Instinct) vs **scarce** (Muse, Grokbot, Claude Duet); local `cmux` CLIs reserved for hardware/sim/dirty worktrees. |
-| **Workers & hosts** | Claude Code, OpenAI Codex, and Cursor CLI in separate directories (slide 11); Dec 12 speaker notes backup slide 28 (earlier 29-slide PDF) notes Mac for Xcode and GPU hosts for specialized work. | Explicit local vs cloud split in [`AGENTS.md`](../../AGENTS.md): macOS `cmux` CLI agents for Apple/sim/browser work and Ubuntu terminal agents (`jeff-ubuntu`, no `cmux`) for heavy headless builds. |
-| **Delivery & evidence discipline** | 6-step loop (Quick Plan -> Async AI Drive -> AI Evidence Review -> Human Evidence Review -> AI Code Review -> Human Merge; slide 12) and portable skills (slide 17). | Unchanged evidence-first bar, now codified per repo: PRs + Stage 5 on WorldAI repos vs **direct-to-`origin/main`** on `mairon`, `ai_pet`, and `worldai_2d` with cold independent subagent review (`AGENTS.md`). |
-| **Standardized app UX** | Not yet in the deck. | [`bd-ur1u` spec](../superpowers/specs/2026-12-22-mairon-conversation-ux-design.md) (*Proposed — WIP*) designs unified route-scoped chat for Instinct and verified `cmux` surfaces on iOS/macOS, plus `bd-7q7u` (async cloud + local agent network design). |
+## 4. Related docs
 
-## What is still evolving
-
-- **`bd-ur1u` (Mairon iOS/macOS conversation UX):** Design proposal only; still needs shared fixture contracts, WKWebView anchoring verification, and an explicit `MAI-004` policy decision before enabling direct `cmux` sends from the app.
-- **`bd-7q7u` (Async cloud + local agent network):** Tracked in `priorities.json` as a P1 design-to-build handoff so cloud and local agents can exchange compact facts and claims with lower token burn.
-- **Orchestrator & watchdog automation:** `launchd/org.mairon.watchdog.plist` currently emits change notifications to stdout (`--notify-on-change`); wiring opt-in `--notify-cmux`, refining seat health probes, and replacing repeated Python/shell checks with deterministic Rust CLIs remain ongoing work.
-- **Expect drift:** Re-verify live `cmux` workspace names, `mairon/priorities.json`, and `scripts/mairon_watchdog.py` whenever making claims about current topology.
-
-See also: [Interactive HTML System Diagram](cmux-mairon-system.html) · [Root README](../../README.md) · [Mairon App Guide](../../mairon/README.md) · [`mairon/SOUL.md`](../../mairon/SOUL.md) · [`AGENTS.md`](../../AGENTS.md).
+- [Root README](../../README.md)
+- [Mairon App Guide](../../mairon/README.md)
+- [Desktop Web UI Guide](../../mairon/desktop/README.md)
+- [Operating Guide (`mairon/SOUL.md`)](../../mairon/SOUL.md)
+- [Repo Coding Rules (`AGENTS.md`)](../../AGENTS.md)

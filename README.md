@@ -1,23 +1,29 @@
 # Mairon
 
-Mairon brings chats, tracked work, and review decisions into one workspace. This repository contains the iOS and macOS app, the desktop web UI and local proxy, the Rust runtime, and Python integration tools.
+Mairon brings agent chats, tracked work, and review decisions into one workspace. This repository contains the iOS and macOS app, a desktop web UI with a local proxy, a Rust runtime, Python integration tools, and optional browser auto-approver extensions.
 
-See [Mairon's guide](mairon/README.md) for setup and the [desktop guide](mairon/desktop/README.md) for the web UI. The original directory layout keeps shared fixtures, scripts, and the application project relative to each other. Dot remains an optional external integration. No environment or account credentials are included; follow the setup docs to configure your own.
+No account credentials or environment files are included in this repo; follow the setup guides to configure your own.
+
+## Getting started
+
+- **App & core:** See [Mairon's guide](mairon/README.md) for local setup.
+- **Desktop web UI:** See the [desktop guide](mairon/desktop/README.md) for running the web interface and local proxy.
+- **Optional external integrations:** Mairon can connect to external chat-based assistants (such as ChatGPT-driven "Dot" workflows) when configured locally.
 
 ## System architecture (evolving)
 
-Today, Mairon coordinates parallel AI coding agents inside **macOS `cmux`** around a ranked priority file (`mairon/priorities.json`). Work is split into three focused roles plus a lightweight deterministic watchdog:
+Today, Mairon coordinates parallel AI coding agents inside **macOS `cmux`** (a macOS terminal multiplexer for managing multiple agent terminals) around a single ranked priority config ([`mairon/priorities.json`](mairon/priorities.json)). Work is split into three focused roles plus a lightweight deterministic watchdog:
 
-- **Release & P0 coordinator** — tracks release gates, high-priority fixes, and human approvals.
-- **P1 coordinator** — delegates lower-priority roadmap work to cloud agents first.
+- **Release & Priority 0 coordinator** — tracks release gates, high-priority fixes, and human approvals.
+- **Priority 1 coordinator** — delegates secondary roadmap work to cloud agents first.
 - **Cloud health & saturation coordinator** — monitors remote agent availability, heartbeats, and network reachability.
-- **Deterministic watchdog** ([`scripts/mairon_watchdog.py`](scripts/mairon_watchdog.py)) — a zero-LLM script that runs every 10 minutes to check freshness and health and writes a small JSON status snapshot.
+- **Deterministic watchdog** ([`scripts/mairon_watchdog.py`](scripts/mairon_watchdog.py)) — a zero-LLM script that runs every 10 minutes to check freshness and health and writes a compact JSON status snapshot.
 
-Local agents run on macOS (`cmux` CLI) or Linux (terminal agents). Cloud agents are organized into high-capacity seats (used first) and scarce seats (used selectively). The **Mairon iOS and macOS app** is a work in progress designed to standardize this workflow, and the architecture keeps evolving as we learn from daily use.
+Local agents run on macOS (`cmux` CLI) or Linux (standard terminal agents). Cloud agents are grouped into high-capacity seats (used first) and scarce seats (used selectively). The **Mairon iOS and macOS app** is a work in progress designed to standardize this workflow, and the architecture keeps evolving as we learn from daily use.
 
 ```mermaid
 flowchart LR
-    P["Priority Config"] --> Hub["Orchestrators (P0, P1, Cloud Health)"]
+    P["Priority Config"] --> Hub["Orchestrators (Priority 0, Priority 1, Cloud Health)"]
     Hub --> State["Small JSON Status Snapshots"]
     State --> WD["Deterministic Watchdog (0 LLM, every 10m)"]
     WD --> Health["Health Snapshot (under 1 KB)"]
@@ -26,23 +32,24 @@ flowchart LR
     App["Mairon iOS / macOS App (WIP)"] -.->|standardizes| Hub
 ```
 
-See [Mairon system architecture](docs/architecture/cmux-mairon-system.md) (and the interactive [color-coded HTML diagram](docs/architecture/cmux-mairon-system.html)) for the full diagrams and how the setup evolved after DevFest LA (Dec 2026).
+See [Mairon system architecture](docs/architecture/cmux-mairon-system.md) for the full diagrams and how the setup evolved after a Dec 2026 DevFest LA talk on AI-assisted development.
 
-## Muse
+## Browser auto-approver extensions
 
-Muse pauses on approval cards, so unattended or scheduled Muse tasks can stall waiting for a manual click. To reduce those manual approval prompts, use the [Auto Approve for Muse](https://chromewebstore.google.com/detail/muse-auto-approve/hbcimibdadjhancbpjibbhnhlcflmoii) browser extension (`muse-auto-approve`, [source](https://github.com/homieyangg/muse-auto-approve)), which clicks Allow on muse.ai approval cards.
+Unpacked browser extensions for reducing manual confirmation clicks on supported AI web apps live under [`extensions/`](extensions/). See [`extensions/README.md`](extensions/README.md) for the full index (versions, site patterns, settings, install steps, and tests).
 
-Run it in **"Only what I trust"** mode, where new sites, actions, and chats still pause for you to approve. Avoid **"Allow everything"** combined with **"Include actions"**: in that combination, a checkout prompt phrased like a site-access request can be approved when the page's bridge data is missing, and an unmarked Allow/Deny dialog that names a domain can be auto-clicked.
+Included unpacked Manifest V3 extensions (not published to the Chrome Web Store):
+- `dot-auto-approve` 1.1.0 — ChatGPT (`chatgpt.com`, `chat.openai.com`)
+- `duet-auto-approve` 1.1.0 — Claude (`claude.ai`)
+- `gemini-agent-auto-approve` 1.5.0 — Gemini (`gemini.google.com`)
+- `muse-auto-approve` 2.1.0 — Muse (`muse.ai/*`, a browser-based AI agent)
 
-## Auto-approver Chrome extensions
+> [!WARNING]
+> These unpacked extensions have **no command denylist**. Destructive shell/git commands, sign-outs, external sends, and credential-related prompts can be auto-approved. The shared rule in [`extensions/shared/payment-hold.js`](extensions/shared/payment-hold.js) pauses only on payment/billing keywords (purchase, subscribe, stripe/paypal, invoice, card, pay now, add credits, plan upgrades, and matching CJK terms). The word `"checkout"` is intentionally **not** matched so git commands like `clean checkout of main` are not blocked.
 
-All auto-approver browser extensions live under [`extensions/`](extensions/); see [`extensions/README.md`](extensions/README.md) for the canonical index (versions, match patterns, settings, install, packaging and per-extension tests). Four unpacked Manifest V3 extensions: `dot-auto-approve` 1.1.0 (ChatGPT: `chatgpt.com`, `chat.openai.com`), `duet-auto-approve` 1.1.0 (Claude: `claude.ai`), `gemini-agent-auto-approve` 1.5.0 (`gemini.google.com`) and `muse-auto-approve` 2.1.0 (`muse.ai/*`). None is published to the Chrome Web Store.
+Note on Muse: a separate *third-party* extension, [Auto Approve for Muse](https://chromewebstore.google.com/detail/muse-auto-approve/hbcimibdadjhancbpjibbhnhlcflmoii) ([source](https://github.com/homieyangg/muse-auto-approve)), is published on the Chrome Web Store. It is distinct from the unpacked `extensions/muse-auto-approve` in this repo. If you use that third-party extension, run it in **"Only what I trust"** mode rather than **"Allow everything"** + **"Include actions"**, because missing bridge data can cause billing-style prompts to be treated as site-access requests.
 
-### Payment hold
-
-All four extensions hold only payment/billing cards: cards whose text or button labels mention a purchase, payment, billing, subscribe, stripe/paypal, invoice, credit card/debit card, pay now, place an order, wallet, top-up, add credits, upgrade to plus/pro/team/business, or the matching CJK/Japanese terms. The rule lives in the shared [`extensions/shared/payment-hold.js`](extensions/shared/payment-hold.js), generated into each extension as `payment-hold.js`. "checkout" is never matched, so a git "clean checkout of main" snippet (or "proceed to checkout") is not treated as a purchase. There is no command denylist: delete/reset, sign out, revoke, external send, API keys/passwords and destructive shell/git commands are auto-approved. Dot and Duet use a configurable cooldown (default 1500 ms) with per-card dedup; Muse relies on a settle window and dedup; Gemini has a retry cap only, with no global cooldown. Held-card markers are documented in [`extensions/README.md`](extensions/README.md).
-
-### Tests
+### Extension tests
 
 ```sh
 (cd extensions/muse-auto-approve && node --test test/*.test.js)
@@ -51,13 +58,13 @@ All four extensions hold only payment/billing cards: cards whose text or button 
 (cd extensions/duet-auto-approve && node --test test/*.test.mjs)
 ```
 
-### Updating
+### Updating unpacked extensions
 
-Pull the latest `main`, copy the updated extension folder over any copied folder such as `~/extensions/<name>`, click **Reload** on `chrome://extensions`, then refresh the target site's tabs. Unpacked install steps are in [`extensions/README.md`](extensions/README.md).
+Pull the latest `main`, copy the updated extension folder over your local copy (for example `~/extensions/<name>`), click **Reload** on `chrome://extensions`, and refresh the target site's tabs. See [`extensions/README.md`](extensions/README.md) for full install steps.
 
 ## Checks
 
-From the root, with Python 3.12, Node 22 and Rust 1.89 or later:
+From the repo root, with Python 3.12, Node 22, and Rust 1.89 or later:
 
 ```sh
 (cd mairon/desktop && npm ci && npm test && npm run build)
@@ -66,6 +73,6 @@ python -m unittest mairon.desktop.test_server
 cargo test --locked --manifest-path mairon/runtime/Cargo.toml
 ```
 
-To also test the installed Dot capability, set `MAIRON_TEST_DOT_SCRIPT` to its script path. On a Mac with Xcode, `swift test --package-path mairon` runs the Swift core tests. The GitHub Actions build checks use an iPhone simulator and do not sign or publish an app.
+If you use an optional local script bridge for ChatGPT-based assistant testing, set `MAIRON_TEST_DOT_SCRIPT` to its path. On macOS with Xcode, `swift test --package-path mairon` runs the Swift core tests. The GitHub Actions build checks run against an iPhone simulator and do not sign or publish an app.
 
-The older monorepo continues to host its existing review branches and release setup. This repository's build workflow does not authorize or perform a merge or deploy.
+This repository is a standalone extraction of Mairon; its build workflow does not authorize or perform merges or deployments.

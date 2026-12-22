@@ -190,7 +190,7 @@ These rules grant no new authority. Existing gates and explicit limits win. This
 
 ## Track operator asks in Beads
 
-Record one bead per distinct, actionable operator ask in the configured private roadmap engineering queue. Use the originating MAIRON correlation UUID and a durable, access-appropriate message anchor to deduplicate retries and link follow-ups to the same work. Do not file greetings or status-only repeats as new work. Keep the record to the minimum authorized task context; never copy credentials, private message bodies, or unrelated context into it.
+Record one bead per distinct, actionable operator ask in the configured private roadmap engineering queue — and **include the tracking bead ID(s) in every reply** covering that ask (never defer filing until asked). Use the originating MAIRON correlation UUID and a durable message anchor to deduplicate retries. Skip greetings/status-only repeats. Keep records minimal (never copy credentials or private bodies).
 
 Any coordinator, including Mairon, can directly create and update canonical `br` beads in the private roadmap repo and fast-forward push them to `origin/main`, checking for an existing bead first and avoiding duplicates; never stall on a single-publisher intake queue, and never force-push. Each qualified checkout may use its own scoped SQLite database and the scoped Git JSONL interchange. Count an ask as filed only after its canonical bead ID is on `origin/main`; a local flush or attempted sync is not proof of publication. If pushing fails, report the exact gap and keep the ask pending. Filing does not authorize admission, dispatch, or execution.
 

@@ -37,7 +37,17 @@ Thresholds:
 - **UNVERIFIED:** state why (e.g. all surfaces active or UI-only command) — never invent a percentage.
 
 ### Dedicated `quota` Workspace
-Keep one idle `quota` cmux workspace with three dedicated surfaces (`agy`, `claude`, `codex`) so you can probe every CLI family cleanly without interrupting active workers. For `agy`, scroll to the top of `/usage` to capture the **GEMINI MODELS** weekly/5h percentages (not only Claude/GPT).
+Use the dedicated idle **`quota` cmux workspace (`workspace:1000500033`)** with one clean surface per CLI family so active workers are never interrupted:
+- `surface:1000500265` — **`agy`**: run `/usage` and scroll to top; **ALWAYS report BOTH groups**:
+  1. **GEMINI MODELS** (weekly % + refresh, 5h % + refresh)
+  2. **CLAUDE AND GPT MODELS** (weekly % + refresh, 5h % + refresh)
+- `surface:1000500266` — **`claude`**: try both `/usage` and `/status` (note: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` causes `/usage` to show `Couldn't load usage data`; report that exact blocker instead of inventing a percentage).
+- `surface:1000500267` — **`codex`**: run `/status` (report weekly % + reset time).
+
+### Low-Quota `agy` Fallback
+When `agy`'s **GEMINI MODELS** weekly quota drops below `25%`:
+- Stop extra local Gemini `agy` workers (keep the coordinator + **at most one local `agy` doing work on its Claude model quota**, while its Claude/GPT group is healthy).
+- Route remaining work from stopped `agy` surfaces to **Claude Code** local CLI surfaces or **cloud assistants** (3 Dots, 3 Gemini Agents @ `https://gemini.google.com/agent`, Instinct).
 
 ### Routing Guide: Direct vs Local CLI vs Cloud Assistants
 | Route | Use For | Avoid When |

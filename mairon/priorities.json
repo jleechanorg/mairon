@@ -129,6 +129,17 @@
       "user_milestone": "Build isometric story RPG layer on top of IsoRPG matching the original Malfoid vision (distinct from Auto Battler); recover prior design ideas from /history and /ms, /sq design, and drive next steps.",
       "active_items": ["bd-h91h (workspace: malfoid / isostoryrpg)"],
       "holds": ["Use unlimited cloud agents first (Dots / Gemini Agents)", "NEVER open PRs — direct-to-main only"]
+    },
+    {
+      "rank": 12,
+      "id": "p1-cloud-companion-newsletter-rest",
+      "name": "Companion Avatars, Newsletter, and Long/Short Rest (Cloud Agents — P1)",
+      "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
+      "delivery": "pr",
+      "quota_lane": "cloud-agents-unlimited-first",
+      "user_milestone": "Recover prior art via /history, /ms, and PR search; then drive companion avatars, newsletter, and tested long/short rest fixes to working user milestones.",
+      "active_items": ["bd-o32k (companion avatars)", "bd-bp0e (newsletter)", "bd-mhe0 (long/short rest)"],
+      "holds": ["Use unlimited cloud agents first (Dots / Gemini Agents / Instinct)"]
     }
   ]
 }

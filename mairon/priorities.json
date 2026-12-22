@@ -14,8 +14,8 @@
       "name": "WorldAI Top 6 Bugs + Prod Reliability",
       "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
       "delivery": "pr",
-      "user_milestone": "Top 6 user-facing bugs fixed, merged, and proven on staging (then Prod approved by Jeffrey); recurring gemini-3.8-flash phase-1 JSON parse failures (10:52 offset 8945 + 11:27 offset 4389) root-caused & stopped.",
-      "active_items": ["wa#12894", "wa#12906", "fe#1352", "fe#1354", "dc6df63d/rev-nd6qlx", "bd-ptme (tip card)"],
+      "user_milestone": "Top 6 user-facing bugs fixed, merged, and proven on staging (then Prod approved by Jeffrey); recurring gemini-3.8-flash phase-1 unescaped/broken-quote JSON parse failure CLASS (10:52 offset 8945 + 11:27 offset 4389 entities_mentioned) fully root-caused, reproduced RED->GREEN, and proven fixed on staging.",
+      "active_items": ["json-quote-class (P0: 10:52 offset 8945 + 11:27 offset 4389)", "wa#12894", "wa#12906", "fe#1352", "fe#1354", "bd-ptme (tip card)"],
       "holds": ["No Prod deploy without explicit operator approval"]
     },
     {

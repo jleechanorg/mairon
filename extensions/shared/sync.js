@@ -77,7 +77,7 @@ function syncNudge(options = {}) {
 }
 
 function syncPaymentHold(options = {}) {
-  return syncFile(PAYMENT_PATH, PAYMENT_OUTPUT, options);
+  return syncFile(PAYMENT_PATH, PAYMENT_OUTPUT, { ...options, extensions: [...ALL_EXTENSIONS, 'telegram-nudger'] });
 }
 
 function syncApprovalRuntime(options = {}) {

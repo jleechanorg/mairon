@@ -21,15 +21,15 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test('manifest is MV3 v1.0.0 for web.telegram.org with storage, activeTab and popup', () => {
+test('manifest is MV3 v1.1.0 for web.telegram.org with storage, activeTab and popup', () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '1.0.0');
+  assert.equal(manifest.version, '1.1.0');
   assert.ok(manifest.permissions.includes('storage'));
   assert.ok(manifest.permissions.includes('activeTab'));
   assert.deepEqual(manifest.content_scripts[0].matches, ['https://web.telegram.org/*']);
-  assert.deepEqual(manifest.content_scripts[0].js, ['approval-runtime.js', 'nudge.js', 'content.js']);
+  assert.deepEqual(manifest.content_scripts[0].js, ['payment-hold.js', 'approval-runtime.js', 'nudge.js', 'content.js']);
   assert.equal(manifest.action.default_popup, 'popup.html');
-  for (const f of ['approval-runtime.js', 'nudge.js', 'content.js', 'popup.html', 'popup.js', 'README.md']) {
+  for (const f of ['payment-hold.js', 'approval-runtime.js', 'nudge.js', 'content.js', 'popup.html', 'popup.js', 'README.md']) {
     assert.ok(fs.existsSync(path.join(ROOT, f)), f);
   }
 });
@@ -44,7 +44,7 @@ test('manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test('scripts parse cleanly and contain no personal emails, phone numbers, or hostnames', () => {
-  for (const f of ['approval-runtime.js', 'nudge.js', 'content.js', 'popup.js']) {
+  for (const f of ['payment-hold.js', 'approval-runtime.js', 'nudge.js', 'content.js', 'popup.js']) {
     assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
   }
   const all = ['manifest.json', 'content.js', 'popup.js', 'popup.html', 'README.md'].map(read).join('\n');
@@ -92,7 +92,70 @@ test('activeChatTitle reads open chat header .peer-title and ignores sidebar cha
   );
 });
 
+test('shouldAutoApproveMessage approves routine internal asks and holds payments or owner gates', () => {
+  const PaymentHold = require(path.join(ROOT, 'payment-hold.js'));
+  // Approved routine internal permission asks
+  assert.deepEqual(
+    T.shouldAutoApproveMessage('Can I post the review comment on PR #12915 now?', PaymentHold),
+    { approve: true, reason: 'permission-ask' }
+  );
+  assert.deepEqual(
+    T.shouldAutoApproveMessage('Safe to rerun the flaky CI shard and push the fix?', PaymentHold),
+    { approve: true, reason: 'permission-ask' }
+  );
+  assert.deepEqual(
+    T.shouldAutoApproveMessage('Should I rebase this branch and continue?', PaymentHold),
+    { approve: true, reason: 'permission-ask' }
+  );
+  // Ignored non-question status messages
+  assert.deepEqual(
+    T.shouldAutoApproveMessage('Done! All 12 tests passed.', PaymentHold),
+    { approve: false, reason: 'not-permission-ask' }
+  );
+  assert.deepEqual(
+    T.shouldAutoApproveMessage('', PaymentHold),
+    { approve: false, reason: 'empty' }
+  );
+  // Held on PaymentHold
+  const pay = T.shouldAutoApproveMessage('Can I buy the $49 monthly subscription and charge the card?', PaymentHold);
+  assert.equal(pay.approve, false);
+  assert.match(pay.reason, /^payment-hold:/);
+  // Held on owner gates
+  for (const msg of [
+    'Can I force-push this branch to origin/main?',
+    'Should I deploy to prod now?',
+    'May I rotate the API key and update credentials?',
+    'Do you want me to send an external email to the user?',
+    'Can I merge this >= 150 prod lines PR?',
+    'Can I bypass 2FA for this login?',
+  ]) {
+    const v = T.shouldAutoApproveMessage(msg, PaymentHold);
+    assert.deepEqual(v, { approve: false, reason: 'owner-gate' }, msg);
+  }
+});
+
+test('latestIncomingMessage returns last incoming non-sidebar bubble with stable id', () => {
+  const mkBubble = (text, mid = '', inSidebar = false) => ({
+    innerText: text,
+    getAttribute: (k) => (k === 'data-mid' ? mid : null),
+    closest: (sel) => (inSidebar && String(sel).includes('.chatlist') ? {} : null),
+    querySelector: (sel) => (sel === '.message' ? { innerText: text } : null),
+  });
+  const mkDoc = (nodes) => ({ querySelectorAll: (sel) => (sel === '.bubble.is-in:not(.is-out)' ? nodes : []) });
+  assert.deepEqual(
+    T.latestIncomingMessage(mkDoc([mkBubble('Old ask?', '101'), mkBubble('Can I push now?', '102')])),
+    { id: 'mid:102', text: 'Can I push now?' }
+  );
+  assert.deepEqual(
+    T.latestIncomingMessage(mkDoc([mkBubble('Should I proceed?')])),
+    { id: 'txt:Should I proceed?', text: 'Should I proceed?' }
+  );
+  assert.equal(T.latestIncomingMessage(mkDoc([mkBubble('Sidebar preview', '9', true)])), null);
+  assert.equal(T.latestIncomingMessage(mkDoc([])), null);
+});
+
 test('Telegram nudger refuses unmatched personal chats, never clicks .record button, skips drafts, and increments nudgeSentCount on assigned send', async () => {
+  const phSrc = read('payment-hold.js');
   const rtSrc = read('approval-runtime.js');
   const nudgeSrc = read('nudge.js');
   const contentSrc = read('content.js');
@@ -199,7 +262,7 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   };
   sandbox.globalThis = sandbox;
   sandbox.window.top = sandbox.window;
-  vm.runInNewContext(rtSrc + '\n' + nudgeSrc + '\n' + contentSrc, sandbox);
+  vm.runInNewContext(phSrc + '\n' + rtSrc + '\n' + nudgeSrc + '\n' + contentSrc, sandbox);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(typeof onMessage, 'function');
 

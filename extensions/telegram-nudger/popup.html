@@ -12,6 +12,11 @@
 <body>
   <h1>Telegram Web Nudger <span class="muted" id="ver"></span></h1>
   <div class="muted">Safety guard: only chats whose open Telegram header matches a saved per-assistant assignment (for example <code>Instinct</code>) will ever be nudged. Unmatched personal chats are skipped.</div>
+  <fieldset><legend>Auto-approve Instinct asks</legend>
+    <label><input type="checkbox" id="tgAutoApproveEnabled"> Enabled (assigned chats only)</label>
+    <div id="tgAutoApprovedCount" class="muted">Auto-approved: 0</div>
+    <div class="muted">Matches plain-text permission questions (e.g. "Can I post…?"). Always holds payments, prod deploys, force pushes, credentials/2FA, external sends, and POST DELETE.</div>
+  </fieldset>
   <fieldset><legend>Nudging mode (optional)</legend>
     <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
     <div id="nudgeSentCount" style="font-weight:600;margin:4px 0">Nudges sent: 0</div>

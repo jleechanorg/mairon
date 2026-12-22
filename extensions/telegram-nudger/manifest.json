@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Telegram Web Nudger",
-  "version": "1.0.0",
-  "description": "Scheduled and on-demand custom nudger for Telegram Web assistant chats (such as Instinct). Only nudges chats that explicitly match a saved per-assistant assignment.",
+  "name": "Telegram Web Nudger & Auto-Approver",
+  "version": "1.1.0",
+  "description": "Scheduled nudger and regex permission-ask auto-approver for Telegram Web assistant chats (such as Instinct). Only acts on chats matching a saved per-assistant assignment; holds payments and owner-gated actions.",
   "permissions": [
     "storage",
     "activeTab"
@@ -27,6 +27,7 @@
         "https://web.telegram.org/*"
       ],
       "js": [
+        "payment-hold.js",
         "approval-runtime.js",
         "nudge.js",
         "content.js"

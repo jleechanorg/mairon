@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""Deterministic 0-LLM saturation watchdog for Mairon orchestrator state.
+
+Checks Gemini agent approval window and receipt freshness, orchestrator JSON
+freshness, Tailscale status, and launchd jobs, then atomically writes a <1KB
+snapshot with a deterministic alert fingerprint.
+
+Never prints raw secrets, tokens, or door URLs. Never modifies config.json.
+Never calls killall.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
+DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
+DEFAULT_ORCH_NAMES = ("p0", "p1", "cloud")
+DEFAULT_LAUNCHD_LABELS = (
+    "com.jleechanorg.dot-door",
+    "org.jleechan.gemini-activity",
+)
+DEFAULT_CMUX_TARGETS = (
+    "surface:1000500289",
+    "surface:1000500207",
+)
+
+APPROVED_SOON_MINUTES = 60
+RECEIPT_MAX_AGE_MINUTES = 40
+ORCH_MAX_AGE_MINUTES = 60
+MAX_SNAPSHOT_BYTES = 1024
+SUBPROCESS_TIMEOUT_S = 10
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def parse_iso_utc(value: Any) -> datetime | None:
+    """Parse an ISO-8601 timestamp string into a UTC-aware datetime."""
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def format_iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def check_gemini_config(
+    path: Path, now: datetime, soon_minutes: int = APPROVED_SOON_MINUTES
+) -> tuple[list[str], int | None]:
+    """Read only approved_until from gemini-agent config.json."""
+    if not path.is_file():
+        return ["gemini_config_missing"], None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["gemini_config_invalid"], None
+    if not isinstance(data, dict):
+        return ["gemini_config_invalid"], None
+    approved_until = parse_iso_utc(data.get("approved_until"))
+    if approved_until is None:
+        return ["gemini_approved_until_missing"], None
+    remaining_min = int((approved_until - now).total_seconds() // 60)
+    if approved_until <= now:
+        return ["gemini_approved_until_expired"], remaining_min
+    if approved_until < now + timedelta(minutes=soon_minutes):
+        return ["gemini_approved_until_expiring_soon"], remaining_min
+    return [], remaining_min
+
+
+def check_gemini_receipts(
+    path: Path, now: datetime, max_age_minutes: int = RECEIPT_MAX_AGE_MINUTES
+) -> tuple[list[str], int | None]:
+    """Check age of the last entry's timestamp in receipts.jsonl."""
+    if not path.is_file():
+        return ["gemini_receipts_missing"], None
+    try:
+        lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    except OSError:
+        return ["gemini_receipts_invalid"], None
+    if not lines:
+        return ["gemini_receipts_empty"], None
+    try:
+        entry = json.loads(lines[-1])
+    except ValueError:
+        return ["gemini_receipts_invalid"], None
+    if not isinstance(entry, dict):
+        return ["gemini_receipts_invalid"], None
+    ts = parse_iso_utc(entry.get("time"))
+    if ts is None:
+        return ["gemini_receipts_invalid"], None
+    age_min = max(0, int((now - ts).total_seconds() // 60))
+    if now - ts > timedelta(minutes=max_age_minutes):
+        return ["gemini_receipts_stale"], age_min
+    return [], age_min
+
+
+def check_orch_file(
+    name: str, path: Path, now: datetime, max_age_minutes: int = ORCH_MAX_AGE_MINUTES
+) -> tuple[list[str], int | None]:
+    """Check existence, JSON validity, and freshness of an orchestrator state file."""
+    if not path.is_file():
+        return [f"orch_missing:{name}"], None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [f"orch_invalid:{name}"], None
+    if not isinstance(data, dict):
+        return [f"orch_invalid:{name}"], None
+    ts = parse_iso_utc(data.get("updated_at"))
+    if ts is None:
+        if "updated_at" in data:
+            return [f"orch_invalid:{name}"], None
+        try:
+            ts = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
+        except OSError:
+            return [f"orch_invalid:{name}"], None
+    age_min = max(0, int((now - ts).total_seconds() // 60))
+    if now - ts > timedelta(minutes=max_age_minutes):
+        return [f"orch_stale:{name}"], age_min
+    return [], age_min
+
+
+def check_tailscale(runner: Runner = subprocess.run) -> tuple[list[str], str]:
+    """Inspect only BackendState, Self.Online, and Health count from tailscale."""
+    try:
+        proc = runner(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ["tailscale_unavailable"], "unavailable"
+    if proc.returncode != 0:
+        return ["tailscale_unavailable"], "error"
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return ["tailscale_unavailable"], "invalid_json"
+    if not isinstance(data, dict):
+        return ["tailscale_unavailable"], "invalid_json"
+
+    alerts: list[str] = []
+    backend_state = data.get("BackendState")
+    if backend_state != "Running":
+        state_slug = str(backend_state or "unknown").strip().lower().replace(" ", "_")
+        alerts.append(f"tailscale_state:{state_slug}")
+    self_info = data.get("Self")
+    if not isinstance(self_info, dict) or self_info.get("Online") is not True:
+        alerts.append("tailscale_self_offline")
+    health = data.get("Health")
+    if isinstance(health, list) and len(health) > 0:
+        alerts.append("tailscale_health_warnings")
+    return alerts, "ok" if not alerts else "degraded"
+
+
+def check_launchd(
+    labels: Sequence[str], runner: Runner = subprocess.run
+) -> tuple[list[str], dict[str, str]]:
+    """Verify presence and exit status of required launchd labels."""
+    short_map = {label: label.rsplit(".", 1)[-1] for label in labels}
+    try:
+        proc = runner(
+            ["launchctl", "list"],
+            capture_output=True,
+            text=True,
+            timeout=SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ["launchd_unavailable"], {short_map[lbl]: "unavailable" for lbl in labels}
+    if proc.returncode != 0:
+        return ["launchd_unavailable"], {short_map[lbl]: "error" for lbl in labels}
+
+    found: dict[str, tuple[str, str]] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        pid, status, label = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if label in short_map:
+            found[label] = (pid, status)
+
+    alerts: list[str] = []
+    statuses: dict[str, str] = {}
+    for label in labels:
+        short = short_map[label]
+        if label not in found:
+            alerts.append(f"launchd_missing:{label}")
+            statuses[short] = "missing"
+            continue
+        pid, status = found[label]
+        if pid == "-" and status != "0":
+            alerts.append(f"launchd_exit_nonzero:{label}")
+            statuses[short] = "exit_nonzero"
+        else:
+            statuses[short] = "ok"
+    return alerts, statuses
+
+
+def compute_fingerprint(alerts: Sequence[str]) -> str:
+    """SHA-256 of the sorted, deduplicated alert code list."""
+    canonical = json.dumps(sorted(set(alerts)), separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def encode_snapshot(snapshot: dict[str, Any]) -> bytes:
+    """Serialize snapshot compactly and guarantee size stays under 1KB."""
+    payload = json.dumps(snapshot, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    if len(payload) < MAX_SNAPSHOT_BYTES:
+        return payload
+    trimmed = {
+        "checked_at": snapshot["checked_at"],
+        "ok": snapshot["ok"],
+        "fingerprint": snapshot["fingerprint"],
+        "alerts": snapshot["alerts"],
+    }
+    payload = json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    if len(payload) < MAX_SNAPSHOT_BYTES:
+        return payload
+    kept: list[str] = []
+    for code in snapshot["alerts"]:
+        candidate = dict(trimmed, alerts=kept + [code], truncated=True)
+        encoded = json.dumps(candidate, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        if len(encoded) >= MAX_SNAPSHOT_BYTES:
+            break
+        kept.append(code)
+    trimmed["alerts"] = kept
+    trimmed["truncated"] = True
+    return json.dumps(trimmed, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def load_previous_fingerprint(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    fp = data.get("fingerprint")
+    return fp if isinstance(fp, str) and fp else None
+
+
+def write_snapshot_atomic(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".watchdog.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.write(b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def format_nudger_message(
+    snapshot: dict[str, Any], snapshot_path: Path, recovered: bool
+) -> str:
+    fp_short = snapshot["fingerprint"][:12]
+    if recovered:
+        return (
+            f"[mairon-watchdog] RECOVERED (fp={fp_short}): "
+            f"all checks green. Snapshot: {snapshot_path}"
+        )
+    joined = ",".join(snapshot["alerts"])
+    return (
+        f"[mairon-watchdog] ALERT (fp={fp_short}): "
+        f"{joined}. Snapshot: {snapshot_path}"
+    )
+
+
+def notify_cmux(
+    targets: Sequence[str], message: str, runner: Runner = subprocess.run
+) -> int:
+    failures = 0
+    for target in targets:
+        try:
+            proc = runner(
+                ["cmux", "agent", "message", target, "--from", "mairon-watchdog", message],
+                capture_output=True,
+                text=True,
+                timeout=SUBPROCESS_TIMEOUT_S,
+                check=False,
+            )
+            if proc.returncode != 0:
+                failures += 1
+        except (OSError, subprocess.SubprocessError):
+            failures += 1
+    return failures
+
+
+def run_watchdog(
+    *,
+    orch_dir: Path = DEFAULT_ORCH_DIR,
+    gemini_dir: Path = DEFAULT_GEMINI_DIR,
+    snapshot_path: Path | None = None,
+    launchd_labels: Sequence[str] = DEFAULT_LAUNCHD_LABELS,
+    cmux_targets: Sequence[str] = DEFAULT_CMUX_TARGETS,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    notify_on_change: bool = False,
+    notify_cmux_enabled: bool = False,
+    runner: Runner = subprocess.run,
+) -> tuple[dict[str, Any], bytes, str | None]:
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    snap_path = snapshot_path or (orch_dir / "watchdog.json")
+    effective_notify = notify_on_change or notify_cmux_enabled
+
+    alerts: list[str] = []
+    cfg_alerts, approved_min = check_gemini_config(gemini_dir / "config.json", ts)
+    alerts.extend(cfg_alerts)
+
+    rcpt_alerts, receipt_age_min = check_gemini_receipts(gemini_dir / "receipts.jsonl", ts)
+    alerts.extend(rcpt_alerts)
+
+    orch_age_min: dict[str, int | None] = {}
+    for name in DEFAULT_ORCH_NAMES:
+        o_alerts, age = check_orch_file(name, orch_dir / f"{name}.json", ts)
+        alerts.extend(o_alerts)
+        orch_age_min[name] = age
+
+    ts_alerts, ts_status = check_tailscale(runner=runner)
+    alerts.extend(ts_alerts)
+
+    ld_alerts, ld_status = check_launchd(launchd_labels, runner=runner)
+    alerts.extend(ld_alerts)
+
+    sorted_alerts = sorted(set(alerts))
+    fingerprint = compute_fingerprint(sorted_alerts)
+    prev_fp = load_previous_fingerprint(snap_path)
+
+    snapshot: dict[str, Any] = {
+        "checked_at": format_iso_utc(ts),
+        "ok": len(sorted_alerts) == 0,
+        "alerts": sorted_alerts,
+        "fingerprint": fingerprint,
+        "checks": {
+            "approved_until_min": approved_min,
+            "receipt_age_min": receipt_age_min,
+            "orch_age_min": orch_age_min,
+            "tailscale": ts_status,
+            "launchd": ld_status,
+        },
+    }
+    payload = encode_snapshot(snapshot)
+
+    message: str | None = None
+    if effective_notify:
+        if prev_fp is None:
+            changed = len(sorted_alerts) > 0
+        else:
+            changed = fingerprint != prev_fp
+        if changed:
+            recovered = len(sorted_alerts) == 0
+            message = format_nudger_message(snapshot, snap_path, recovered=recovered)
+
+    if not dry_run:
+        write_snapshot_atomic(snap_path, payload)
+        if notify_cmux_enabled and message is not None:
+            failures = notify_cmux(cmux_targets, message, runner=runner)
+            if failures:
+                print(
+                    f"[mairon-watchdog] warning: {failures} cmux notification(s) failed",
+                    file=sys.stderr,
+                )
+
+    return snapshot, payload, message
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Deterministic 0-LLM saturation watchdog for Mairon."
+    )
+    parser.add_argument(
+        "--orch-dir",
+        type=Path,
+        default=DEFAULT_ORCH_DIR,
+        help="Directory holding p0.json, p1.json, cloud.json, and watchdog.json.",
+    )
+    parser.add_argument(
+        "--gemini-dir",
+        type=Path,
+        default=DEFAULT_GEMINI_DIR,
+        help="Directory holding gemini-agent config.json and receipts.jsonl.",
+    )
+    parser.add_argument(
+        "--snapshot",
+        type=Path,
+        default=None,
+        help="Override snapshot output path (default: <orch-dir>/watchdog.json).",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print snapshot JSON to stdout without writing watchdog.json or calling cmux.",
+    )
+    parser.add_argument(
+        "--notify-on-change",
+        action="store_true",
+        help="Emit a static nudger message only when alert fingerprint changes.",
+    )
+    parser.add_argument(
+        "--notify-cmux",
+        action="store_true",
+        help="Send cmux agent messages on fingerprint change (implies --notify-on-change).",
+    )
+    parser.add_argument(
+        "--cmux-target",
+        action="append",
+        dest="cmux_targets",
+        default=None,
+        help="cmux target surface (repeatable; defaults to orchestrator surfaces).",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    targets = tuple(args.cmux_targets) if args.cmux_targets else DEFAULT_CMUX_TARGETS
+    _, payload, message = run_watchdog(
+        orch_dir=args.orch_dir,
+        gemini_dir=args.gemini_dir,
+        snapshot_path=args.snapshot,
+        cmux_targets=targets,
+        dry_run=args.dry_run,
+        notify_on_change=args.notify_on_change,
+        notify_cmux_enabled=args.notify_cmux,
+    )
+    if args.dry_run:
+        sys.stdout.write(payload.decode("utf-8") + "\n")
+    if message is not None:
+        sys.stdout.write(message + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

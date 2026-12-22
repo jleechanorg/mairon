@@ -1,0 +1,263 @@
+"""Unit tests for scripts/mairon_watchdog.py."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import mairon_watchdog as wd  # noqa: E402
+
+
+def _make_proc(stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
+
+
+class FakeRunner:
+    def __init__(
+        self,
+        *,
+        tailscale_json: dict | None = None,
+        tailscale_rc: int = 0,
+        launchctl_out: str | None = None,
+        launchctl_rc: int = 0,
+    ) -> None:
+        self.tailscale_json = (
+            tailscale_json
+            if tailscale_json is not None
+            else {"BackendState": "Running", "Self": {"Online": True}, "Health": []}
+        )
+        self.tailscale_rc = tailscale_rc
+        self.launchctl_out = (
+            launchctl_out
+            if launchctl_out is not None
+            else (
+                "14543\t0\tcom.jleechanorg.dot-door\n"
+                "-\t0\torg.jleechan.gemini-activity\n"
+            )
+        )
+        self.launchctl_rc = launchctl_rc
+        self.cmux_calls: list[list[str]] = []
+
+    def __call__(self, cmd, **kwargs):
+        if cmd[:2] == ["tailscale", "status"]:
+            return _make_proc(json.dumps(self.tailscale_json), self.tailscale_rc)
+        if cmd[:2] == ["launchctl", "list"]:
+            return _make_proc(self.launchctl_out, self.launchctl_rc)
+        if cmd[:3] == ["cmux", "agent", "message"]:
+            self.cmux_calls.append(list(cmd))
+            return _make_proc("ok", 0)
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+
+class MaironWatchdogTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.orch_dir = self.root / "mairon-orch"
+        self.gemini_dir = self.root / "gemini-agent"
+        self.orch_dir.mkdir()
+        self.gemini_dir.mkdir()
+        self.now = datetime(2026, 12, 22, 21, 35, 0, tzinfo=timezone.utc)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _seed_healthy(self, secret_url: str = "https://secret-door.example/tok_XYZ") -> None:
+        cfg = {
+            "approved_until": (self.now + timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "agents": [{"alias": "G1", "url": secret_url}],
+            "token": "TOP_SECRET_VALUE",
+        }
+        (self.gemini_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        receipt = {
+            "time": (self.now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "agent": "G2",
+            "action": "observe",
+        }
+        (self.gemini_dir / "receipts.jsonl").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        for name in ("p0", "p1", "cloud"):
+            data = {
+                "role": name,
+                "updated_at": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            (self.orch_dir / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_all_healthy_snapshot_and_privacy(self) -> None:
+        self._seed_healthy()
+        cfg_before = (self.gemini_dir / "config.json").read_text(encoding="utf-8")
+        runner = FakeRunner()
+        snap, payload, msg = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            notify_on_change=True,
+            notify_cmux_enabled=True,
+            runner=runner,
+        )
+        self.assertTrue(snap["ok"])
+        self.assertEqual(snap["alerts"], [])
+        self.assertEqual(
+            snap["fingerprint"],
+            hashlib.sha256(b"[]").hexdigest(),
+        )
+        self.assertLess(len(payload), 1024)
+        self.assertIsNone(msg)
+        self.assertEqual(runner.cmux_calls, [])
+        raw = payload.decode("utf-8")
+        self.assertNotIn("secret-door", raw)
+        self.assertNotIn("TOP_SECRET_VALUE", raw)
+        self.assertEqual((self.gemini_dir / "config.json").read_text(encoding="utf-8"), cfg_before)
+        self.assertTrue((self.orch_dir / "watchdog.json").is_file())
+
+    def test_detects_all_failure_modes_and_stays_under_1kb(self) -> None:
+        cfg = {"approved_until": (self.now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        (self.gemini_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        receipt = {"time": (self.now - timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        (self.gemini_dir / "receipts.jsonl").write_text(json.dumps(receipt) + "\n", encoding="utf-8")
+        (self.orch_dir / "p0.json").write_text(
+            json.dumps({"updated_at": (self.now - timedelta(minutes=90)).strftime("%Y-%m-%dT%H:%M:%SZ")}),
+            encoding="utf-8",
+        )
+        (self.orch_dir / "p1.json").write_text("{bad json", encoding="utf-8")
+        # cloud.json intentionally missing
+
+        runner = FakeRunner(
+            tailscale_json={
+                "BackendState": "Stopped",
+                "Self": {"Online": False},
+                "Health": ["secret https://internal.door/abc"],
+            },
+            launchctl_out="-\t1\torg.jleechan.gemini-activity\n",
+        )
+        snap, payload, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=runner,
+        )
+        self.assertFalse(snap["ok"])
+        self.assertLess(len(payload), 1024)
+        expected = {
+            "gemini_approved_until_expired",
+            "gemini_receipts_stale",
+            "orch_stale:p0",
+            "orch_invalid:p1",
+            "orch_missing:cloud",
+            "tailscale_state:stopped",
+            "tailscale_self_offline",
+            "tailscale_health_warnings",
+            "launchd_missing:com.jleechanorg.dot-door",
+            "launchd_exit_nonzero:org.jleechan.gemini-activity",
+        }
+        self.assertEqual(set(snap["alerts"]), expected)
+        self.assertNotIn("internal.door", payload.decode("utf-8"))
+
+    def test_expiring_soon_and_fingerprint_suppression_across_time(self) -> None:
+        self._seed_healthy()
+        # Expire in 50m (within 60m threshold)
+        cfg = {"approved_until": (self.now + timedelta(minutes=50)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        (self.gemini_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+        runner = FakeRunner()
+        snap1, _, msg1 = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            notify_cmux_enabled=True,
+            runner=runner,
+        )
+        self.assertEqual(snap1["alerts"], ["gemini_approved_until_expiring_soon"])
+        self.assertIsNotNone(msg1)
+        self.assertIn("ALERT", msg1)
+        self.assertEqual(len(runner.cmux_calls), 2)
+
+        # 10 minutes later, still expiring soon (40m left) -> same fingerprint, suppressed!
+        snap2, _, msg2 = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now + timedelta(minutes=10),
+            notify_cmux_enabled=True,
+            runner=runner,
+        )
+        self.assertEqual(snap2["alerts"], snap1["alerts"])
+        self.assertEqual(snap2["fingerprint"], snap1["fingerprint"])
+        self.assertIsNone(msg2)
+        self.assertEqual(len(runner.cmux_calls), 2)
+
+        # Recover approval window -> emits RECOVERED once
+        cfg["approved_until"] = (self.now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        (self.gemini_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        snap3, _, msg3 = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now + timedelta(minutes=11),
+            notify_cmux_enabled=True,
+            runner=runner,
+        )
+        self.assertTrue(snap3["ok"])
+        self.assertIsNotNone(msg3)
+        self.assertIn("RECOVERED", msg3)
+        self.assertEqual(len(runner.cmux_calls), 4)
+
+    def test_dry_run_does_not_write_or_notify_cmux(self) -> None:
+        self._seed_healthy()
+        (self.orch_dir / "cloud.json").unlink()
+        runner = FakeRunner()
+        snap, _, msg = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            dry_run=True,
+            notify_on_change=True,
+            notify_cmux_enabled=True,
+            runner=runner,
+        )
+        self.assertEqual(snap["alerts"], ["orch_missing:cloud"])
+        self.assertIsNotNone(msg)
+        self.assertFalse((self.orch_dir / "watchdog.json").exists())
+        self.assertEqual(runner.cmux_calls, [])
+
+    def test_receipts_empty_and_corrupt_tail(self) -> None:
+        self._seed_healthy()
+        (self.gemini_dir / "receipts.jsonl").write_text("\n\n", encoding="utf-8")
+        snap, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertIn("gemini_receipts_empty", snap["alerts"])
+
+        (self.gemini_dir / "receipts.jsonl").write_text('{"time":"bad"}\n', encoding="utf-8")
+        snap2, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertIn("gemini_receipts_invalid", snap2["alerts"])
+
+    def test_launchd_and_tailscale_unavailable(self) -> None:
+        self._seed_healthy()
+        runner = FakeRunner(tailscale_rc=1, launchctl_rc=1)
+        snap, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=runner,
+        )
+        self.assertEqual(set(snap["alerts"]), {"launchd_unavailable", "tailscale_unavailable"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,23 @@ Mairon brings chats, tracked work, and review decisions into one workspace. This
 
 See [Mairon's guide](mairon/README.md) for setup and the [desktop guide](mairon/desktop/README.md) for the web UI. The original directory layout keeps shared fixtures, scripts, and the application project relative to each other. Dot remains an optional external integration. No environment or account credentials are included; follow the setup docs to configure your own.
 
+## System architecture (evolving)
+
+Today we coordinate work in **macOS `cmux`** around [`mairon/priorities.json`](mairon/priorities.json) with pinned priority tiers (`P-1 (TOP)`, `------ P0`, `------ P1`, `---- P2`). Inside `------ P0`, `coord` handles P-1/P0 alongside two split Helium orchestrators (`p1-orch (helium)` for P1 and `cloud-sat-orch (helium)` for cloud health/Tailscale) and a **zero-LLM deterministic watchdog** ([`scripts/mairon_watchdog.py`](scripts/mairon_watchdog.py), `bd-dirt`) that writes `~/.local/state/mairon-orch/watchdog.json`. Cloud agents are tiered unlimited-first (Dots, Gemini Agents `G1`/`G2`/`G3`, Instinct) vs scarce (Muse, Grokbot, Claude Duet). The **Mairon iOS/macOS app (`bd-ur1u`) is WIP** ([design spec](docs/superpowers/specs/2026-12-22-mairon-conversation-ux-design.md)) and aims to standardize this workflow, which keeps evolving as we learn from live operation.
+
+```mermaid
+flowchart LR
+    P["mairon/priorities.json"] --> P0["------ P0: coord + p1-orch (helium) + cloud-sat-orch (helium)"]
+    P0 --> State["mairon-orch/{p0,p1,cloud}.json"]
+    State --> WD["bd-dirt watchdog (0 LLM, 600s)"]
+    WD --> WJ["watchdog.json (under 1 KB, fp)"]
+    P0 --> Local["Local: Mac cmux CLI / Ubuntu terminal"]
+    P0 --> Cloud["Cloud: unlimited first, scarce discerningly"]
+    App["Mairon iOS / macOS App (WIP, bd-ur1u)"] -.->|standardizes| P0
+```
+
+See the full **[Mairon + `cmux` system architecture](docs/architecture/cmux-mairon-system.md)** for the complete diagrams (overview, watchdog dataflow, and evolution timeline) and the **DevFest LA (Dec 2026) vs. Now** comparison.
+
 ## Muse
 
 Muse pauses on approval cards, so unattended or scheduled Muse tasks can stall waiting for a manual click. To reduce those manual approval prompts, use the [Auto Approve for Muse](https://chromewebstore.google.com/detail/muse-auto-approve/hbcimibdadjhancbpjibbhnhlcflmoii) browser extension (`muse-auto-approve`, [source](https://github.com/homieyangg/muse-auto-approve)), which clicks Allow on muse.ai approval cards.

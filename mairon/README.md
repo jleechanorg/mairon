@@ -17,6 +17,9 @@ evidence, repository workflow and recorded decisions. **History** contains
 past work and decisions. Decisions are records on the paired Mac. They
 do not post a GitHub review, merge or deploy. A changed head needs a
 new decision. Example scenarios and registry rankings are still fixtures.
+For how we currently run Mairon with `cmux` (the `------ P0` orchestrator split,
+zero-LLM watchdog, cloud vs. local tiers, and evolution since DevFest LA), see
+[docs/architecture/cmux-mairon-system.md](../docs/architecture/cmux-mairon-system.md).
 
 ```mermaid
 flowchart LR

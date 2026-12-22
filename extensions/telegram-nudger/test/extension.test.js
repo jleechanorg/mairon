@@ -212,6 +212,7 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
     documentElement: { appendChild: (n) => badgeNodes.push(n), querySelectorAll: () => [] },
     getElementById: (id) => badgeNodes.find((n) => n.id === id) || null,
     createElement: () => ({ id: '', style: {}, dataset: {}, attributes: {}, setAttribute(k, v) { this.attributes[k] = v; }, addEventListener() {}, remove() {} }),
+    querySelector: (sel) => (String(sel) === '.input-message-input[contenteditable="true"]' ? comp : null),
     querySelectorAll: (sel) => {
       const s = String(sel);
       if (s === '.chat-info .peer-title') {
@@ -300,5 +301,99 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   assert.equal(badgeNodes[0].textContent, 'Telegram nudger: ON · 3 · nudges: 1');
   assert.equal(badgeNodes[0].dataset.nudges, '1');
 
+  if (typeof sandbox.window.__telegramNudgerCleanup === 'function') sandbox.window.__telegramNudgerCleanup();
+});
+
+test('scanAutoApprove sends AUTO_APPROVE_REPLY with (options, text) order on assigned chat permission asks', async () => {
+  const phSrc = read('payment-hold.js');
+  const rtSrc = read('approval-runtime.js');
+  const nudgeSrc = read('nudge.js');
+  const contentSrc = read('content.js');
+  const syncStore = {
+    nudgeEnabled: true,
+    nudgeEveryMin: 60,
+    nudgeWindowHours: 4,
+    nudgeCustomMessage: '',
+    nudgeAssignments: { Instinct: 'Check last {span} of Instinct tasks.' },
+  };
+  const localStore = { tgAutoApproveEnabled: true, tgAutoApprovedCount: 0, tgAutoApprovedIds: [] };
+  const sent = [];
+  const intervals = [];
+
+  const comp = {
+    tagName: 'DIV',
+    isConnected: true,
+    textContent: '',
+    get innerText() { return this.textContent; },
+    getBoundingClientRect: () => ({ width: 200, height: 36 }),
+    getAttribute: (name) => (name === 'contenteditable' ? 'true' : name === 'role' ? 'textbox' : null),
+    focus() {},
+    dispatchEvent() {},
+    querySelectorAll: () => [],
+  };
+  const sendBtn = {
+    tagName: 'BUTTON',
+    isConnected: true,
+    disabled: false,
+    get isRecord() { return !String(comp.textContent || '').trim(); },
+    getAttribute: (name) => (name === 'aria-label' ? (this.isRecord ? 'Send Voice Messages' : 'Send') : null),
+    getBoundingClientRect: () => ({ width: 44, height: 44 }),
+    querySelectorAll: () => [],
+    click() {
+      if (this.isRecord) return;
+      sent.push(comp.textContent);
+      comp.textContent = '';
+    },
+  };
+  const incoming = [
+    {
+      innerText: 'Can I push this branch now?',
+      getAttribute: (k) => (k === 'data-mid' ? '501' : null),
+      closest: () => null,
+      querySelector: (sel) => (sel === '.message' ? { innerText: 'Can I push this branch now?' } : null),
+    },
+  ];
+  const badgeNodes = [];
+  const document = {
+    title: 'Telegram',
+    documentElement: { appendChild: (n) => badgeNodes.push(n), querySelectorAll: () => [] },
+    getElementById: (id) => badgeNodes.find((n) => n.id === id) || null,
+    createElement: () => ({ id: '', style: {}, dataset: {}, attributes: {}, setAttribute(k, v) { this.attributes[k] = v; }, addEventListener() {}, remove() {} }),
+    querySelector: (sel) => (String(sel) === '.input-message-input[contenteditable="true"]' ? comp : null),
+    querySelectorAll: (sel) => {
+      const s = String(sel);
+      if (s === '.chat-info .peer-title') return [{ innerText: 'Instinct', closest: () => null }];
+      if (s === '.input-message-input[contenteditable="true"]') return [comp];
+      if (s === 'button.btn-send:not(.record)') return sendBtn.isRecord ? [] : [sendBtn];
+      if (s === '.bubble.is-in:not(.is-out)') return incoming;
+      return [];
+    },
+  };
+  const chrome = {
+    runtime: { onMessage: { addListener: () => {}, removeListener: () => {} } },
+    storage: {
+      sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(syncStore, o) },
+      local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(localStore, o) },
+      onChanged: { addListener: () => {}, removeListener: () => {} },
+    },
+  };
+  const sandbox = {
+    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot' } },
+    URL, Date, Number, Math, Promise, Object, Array, Buffer,
+    setTimeout, clearTimeout, setInterval: (fn) => { intervals.push(fn); return intervals.length; }, clearInterval: () => {},
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+    Event: function Event(t) { this.type = t; },
+    InputEvent: function InputEvent(t) { this.type = t; },
+    KeyboardEvent: function KeyboardEvent(t) { this.type = t; },
+  };
+  sandbox.globalThis = sandbox;
+  sandbox.window.top = sandbox.window;
+  vm.runInNewContext(phSrc + '\n' + rtSrc + '\n' + nudgeSrc + '\n' + contentSrc, sandbox);
+  await new Promise((r) => setTimeout(r, 15));
+  for (const fn of intervals) fn();
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.deepEqual(sent, [T.AUTO_APPROVE_REPLY]);
+  assert.equal(localStore.tgAutoApprovedCount, 1);
   if (typeof sandbox.window.__telegramNudgerCleanup === 'function') sandbox.window.__telegramNudgerCleanup();
 });

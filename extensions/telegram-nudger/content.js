@@ -153,10 +153,10 @@
     if (store && store.local) {
       try { store.local.set({ tgAutoApprovedIds: autoApprovedIds }); } catch (_) {}
     }
-    Promise.resolve(N.sendMessage(AUTO_APPROVE_REPLY, {
+    Promise.resolve(N.sendMessage({
       composerSelectors: COMPOSER_SELECTORS,
       sendButtonSelectors: SEND_SELECTORS,
-    })).then((res) => {
+    }, AUTO_APPROVE_REPLY)).then((res) => {
       if (res && res.ok) {
         autoApprovedCount++;
         lastAutoAction = 'auto-approved ' + msg.id;

@@ -12,7 +12,7 @@ Summary in [SOUL.md](../../../mairon/SOUL.md). Full procedure below.
 - Instinct and Gemini Agent are end-to-end coders. They own implementation, `/pr` and progression through Stage 5 `FINAL_READY`.
 - Local cmux coding lanes may own the same end-to-end lifecycle.
 - jlc-wa, jlc-mini and dot-secondary are one-shot coders for bounded slices, or independent `/cs` and Stage 5 reviewers. Do not assign them a multi-stage PR-driving loop. A seat never reviews its own work.
-- Give each Dot at most one active assignment. A one-shot assignment ends with its bounded artifact, exact head and handoff to an identified lifecycle driver.
+- Give each Dot at most one active dispatcher assignment. The `N/6 slots` figures in fleet reports count the internal workers a Dot runs within that assignment, not extra assignments. A one-shot assignment ends with its bounded artifact, exact head and handoff to an identified lifecycle driver.
 - Before moving an existing PR, identify its writer, branch, exact head, current action, reviews and blocker. Preserve the current writer's in-flight unit, then confirm the replacement driver's pickup. Never create parallel writers or reuse review approval after a head changes.
 
 ## Capacity

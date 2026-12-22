@@ -28,8 +28,8 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
    - Respect explicit holds (never merge held PRs, never push to branches owned by another live writer, never touch Claude Duet).
    - Note which work belongs on **Mac**, **Linux (`jeff-ubuntu`)**, **cmux Cloud**, or **cloud assistants** (`direct vs local CLI vs cloud` rules in `cli-quota-audit`).
 
-4. **Next-Hour Forecast (`/timeline`)**
-   - Print a compact text Gantt covering the next 60 minutes: active workers, expected CI completions, next scheduled checkpoints (`:00` audit, `:47` babysit), holds/gates awaiting the operator, and quota burn/reset risks.
+4. **Next-Hour Forecast (`/mairon-timeline`)**
+   - Use [mairon-timeline](../mairon-timeline/SKILL.md): start with **plain-English user milestones** split into **can reach Stage 5 this hour** vs **moves to an earlier stage** vs **held for operator**, then print a compact text Gantt covering the next 60 minutes (active workers, CI completions, host/lane placement, `:00` audit, `:47` babysit, and quota burn/reset risks).
 
 5. **Scoped `/harness --fix` (`jleechanorg/mairon` ONLY)**
    - Automatically verify and fix drift **strictly inside `jleechanorg/mairon`**:

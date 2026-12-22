@@ -65,7 +65,7 @@
     {
       "rank": 6,
       "id": "ai-pet",
-      "name": "AI Pet (Winglet)",
+      "name": "AI Pet (Winglet — P0)",
       "repos": ["jleechanorg/ai_pet"],
       "delivery": "direct-to-main",
       "user_milestone": "Stronger Winglet graphics approaches + distinct Donut vs Pino emotional/learning loop (3 critics approve).",
@@ -75,7 +75,7 @@
     {
       "rank": 7,
       "id": "auto-battler",
-      "name": "Auto Battler (IsoBattler / IsoCore / IsoRPG)",
+      "name": "Auto Battler (IsoBattler / IsoCore / IsoRPG — P0)",
       "repos": ["jleechanorg/worldai_2d"],
       "delivery": "direct-to-main",
       "user_milestone": "Heads match bodies, smooth animations, strong spell VFX, natural unit spawn placement, and BG3-style tactical pacing.",

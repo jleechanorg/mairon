@@ -57,7 +57,7 @@ handoff work. If the selected method cannot fit, switch to another authorized si
 report the limit.
 
 Hold only the blocked action and continue independent work with one writer per task.
-The initiator verifies a UTC check-in and follows partial results through to proof or a verified handoff to a successor who accepts, starts and takes over checking.
+At dispatch, the initiator names the next owner and action, sets the next UTC check-in and verifies who will check and how. Follow partial results to proof or a successor who accepts, starts and takes over checking. Honor stops.
 
 For already-authorized Dot fleet work, follow [/assistant-nudge](https://github.com/jleechanorg/jleechan-skills/blob/main/.claude/skills/assistant-nudge/SKILL.md) for
 the one-time kickoff, live-ref SHA checks, targeted nudges, and naming stalls to the operator. This reference

@@ -77,6 +77,28 @@
       "user_milestone": "Heads match bodies, smooth animations, strong spell VFX, natural unit spawn placement, and BG3-style tactical pacing.",
       "active_items": ["2d-blitz / 2d-graphics (opus)", "2d-blitz / 2d-gameplay (opus)"],
       "holds": ["NEVER open PRs — direct-to-main only"]
+    },
+    {
+      "rank": 8,
+      "id": "mairon-app-cloud",
+      "name": "Mairon iOS & Mac App (Cloud Assistants ONLY — P1)",
+      "repos": ["jleechanorg/mairon"],
+      "delivery": "direct-to-main",
+      "quota_lane": "cloud-assistants-only",
+      "user_milestone": "Replace fragile/error-prone chat UX by adopting a proven open-source repo (compare PlayAlong architecture); /sq design & ship ability to point Mairon at Instinct or any local cmux surface.",
+      "active_items": ["bd-ur1u (pending cloud dispatch)"],
+      "holds": ["NEVER open PRs — direct-to-main only", "Cloud assistant quota ONLY (do not burn local Claude/agy quota)"]
+    },
+    {
+      "rank": 9,
+      "id": "play-along-cloud",
+      "name": "PlayAlong (Cloud Assistants ONLY — P1)",
+      "repos": ["jleechanorg/play-along"],
+      "delivery": "direct-to-main",
+      "quota_lane": "cloud-assistants-only",
+      "user_milestone": "Finish /ironclad MVP criteria until /critic-loop passes on live app.",
+      "active_items": ["jlc-wa + TestDot Round 7 (ee2a3c33, 115/115 Rust tests)"],
+      "holds": ["NEVER open PRs — direct-to-main only", "Cloud assistant quota ONLY", "Muse paused until Dec 23 5:18 PM PT"]
     }
   ]
 }

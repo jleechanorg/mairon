@@ -136,6 +136,7 @@ flowchart LR
 
 ## 4. Related docs
 
+- [Interactive color-coded HTML diagram](cmux-mairon-system.html)
 - [Root README](../../README.md)
 - [Mairon App Guide](../../mairon/README.md)
 - [Desktop Web UI Guide](../../mairon/desktop/README.md)

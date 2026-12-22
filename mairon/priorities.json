@@ -4,8 +4,8 @@
   "owner": "Jeffrey Lee-Chan",
   "coordinator_mandate": "Drive each priority to user-facing milestones. Escalate to Jeffrey ONLY for truly human decisions, with (1) proof/reasoning why an LLM cannot resolve it, (2) exact file/line/rule evidence, and (3) full ramp-up context assuming Jeffrey forgot everything.",
   "escalation_channels": {
-    "email": "gog gmail send -a jleechan@gmail.com --to jleechan@gmail.com",
-    "sms_imessage": "verified via imessage skill (see SKILL.md)"
+    "email": "gog gmail send -a jleechan@gmail.com --to jleechan@gmail.com (or via Instinct)",
+    "sms_imessage": "via Instinct (~/.claude/skills/instinct/scripts/instinct.mjs, primary iMessage bridge)"
   },
   "priorities": [
     {

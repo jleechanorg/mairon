@@ -56,7 +56,8 @@ destination and its audience before uploading; never move restricted content to 
 handoff work. If the selected method cannot fit, switch to another authorized single-file or link route or
 report the limit.
 
-Hold just that blocked action while continuing independent work; keep one writer per task.
+Hold only the blocked action and continue independent work with one writer per task.
+The initiator verifies a UTC check-in and follows partial results through to proof or a verified handoff to a successor who accepts, starts and takes over checking.
 
 For already-authorized Dot fleet work, follow [/assistant-nudge](https://github.com/jleechanorg/jleechan-skills/blob/main/.claude/skills/assistant-nudge/SKILL.md) for
 the one-time kickoff, live-ref SHA checks, targeted nudges, and naming stalls to the operator. This reference

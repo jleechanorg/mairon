@@ -474,6 +474,7 @@ function App() {
     JSON.parse(localStorage.getItem("mairon.pendingWork") || "null"),
   );
   async function refresh() {
+    if (document.hidden) return;
     const t = ++clock.current;
     const cmuxRequest = ++cmuxClock.current;
     setSync(true);
@@ -546,11 +547,27 @@ function App() {
     }
   }
   useEffect(() => {
-    void refresh();
+    function onVisibility() {
+      if (document.hidden) {
+        // Work evidence and decisions must not regain freshness from an
+        // outstanding request issued before the tab became hidden.
+        ++clock.current;
+        setSync(false);
+        setCardState(hasCardSnapshot.current ? "stale" : "loading");
+      } else {
+        void refresh();
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    onVisibility();
     const timer = setInterval(() => {
       if (!document.hidden) void refresh();
     }, 45000);
-    return () => clearInterval(timer);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(timer);
+      ++clock.current;
+    };
   }, []);
   const selectedReview = selected && typeof selected === "object" && "head" in selected
     ? reviewDetailSelection(data.cards, selected, cardState === "ready")
@@ -693,7 +710,7 @@ function App() {
           <small>
             {c.repository} · #{c.number}
           </small>
-          <ReviewFacts card={c} />
+          <ReviewFacts card={c} current={cardState === "ready"} />
         </span>
         <ChevronRight size={15} />
       </button>

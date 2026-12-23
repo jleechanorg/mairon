@@ -24,7 +24,7 @@ Capture the tail of each non-self cmux terminal (e.g. `cmux read-screen --worksp
 Send only to an **IDLE** surface with an empty composer (at most one per CLI family unless multi-account):
 - **`codex`:** send `/status` + `enter`, wait 3s, read last 24 lines (extract 5h / weekly limit percentages and reset times).
 - **`agy`:** send `/usage` + `enter`, wait 3s, read last 20 lines (note if `/usage` is UI-only / unavailable in that pane).
-- **`claude`:** read `https://claude.ai/settings/usage` via background Aside tab (`/browser`, never `focusTab`, close tab afterward) — local `/usage` is blocked by `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- **`claude`:** send one tiny test message (e.g. `test`) first if the session is fresh/0-token idle (otherwise `/usage` returns `Couldn't load usage data`), then run `/usage` and read weekly `% used` + reset timestamp; fall back to `https://claude.ai/settings/usage` via background Aside tab (`/browser`, never `focusTab`, close tab afterward) for holiday/promo/free-reset expiry and Duet credit.
 
 ### 3. Build the Quota & Routing Table
 Report one compact row per CLI family / account:
@@ -41,7 +41,7 @@ Use the dedicated idle **`quota` cmux workspace (`workspace:1000500033`)** with 
 - `surface:1000500265` — **`agy`**: run `/usage` and scroll to top; **ALWAYS report BOTH groups**:
   1. **GEMINI MODELS** (weekly % + refresh, 5h % + refresh)
   2. **CLAUDE AND GPT MODELS** (weekly % + refresh, 5h % + refresh)
-- `surface:1000500266` — **`claude`**: `/usage` fails with `Couldn't load usage data` when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`. **Working route:** read `https://claude.ai/settings/usage` (redirects to `/new#settings/usage`) via background Aside tab (`/browser`, `aside-mcp` `repl`, never `focusTab`, close tab when done) to capture exact weekly % used/remaining, reset time, 2x/promo windows, free reset expiry, and Duet credit.
+- `surface:1000500266` — **`claude`**: send one tiny test message (e.g. `test`) first if fresh/0-token idle (otherwise `/usage` returns `Couldn't load usage data`), then run `/usage` to capture weekly `% used` + reset time. Fall back to `https://claude.ai/settings/usage` (redirects to `/new#settings/usage`) via background Aside tab (`/browser`, `aside-mcp` `repl`, never `focusTab`, close tab when done) for 2x/promo windows, free reset expiry, and Duet credit.
 - `surface:1000500267` — **`codex`**: run `/status` (report weekly % + reset time).
 
 ### Low-Quota `agy` Fallback

@@ -1424,6 +1424,72 @@ final class ConversationUITests: XCTestCase {
         snap("ordering-hotfix-keeps-native-subtree")
     }
 
+    func testReplyActionFocusesIntendedComposerWithoutTap() {
+        let app = fixtureApp("populated", lanes: true, extraEnv: [
+            "MAIRON_UI_FIXTURE_REPLY_THREAD": "1",
+            "MAIRON_UI_FIXTURE_SESSION": "reply-focus-" + UUID().uuidString
+        ])
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.firstMatch.buttons["Chat"].isSelected)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertFalse(keyboard.exists, "Control: no keyboard before choosing Reply")
+        let composers = app.textFields.matching(identifier: "lane-composer")
+        let input = composers.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(composers.count, 1)
+        let before = input.value as? String
+        XCTAssertTrue(before != nil && (before == "" || before == input.placeholderValue), "Control: new fixture draft is empty")
+        let send = app.buttons["lane-send"]
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled)
+
+        let roots = app.descendants(matching: .any).matching(identifier: "lane-thread-root")
+        let parent = roots.containing(.staticText, identifier: "Parent answer").firstMatch
+        let reply = parent.buttons["reply-incoming"]
+        let viewport = app.scrollViews.firstMatch
+        XCTAssertTrue(viewport.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !reply.isHittable { viewport.swipeDown() }
+        XCTAssertTrue(reply.isHittable, "Reply must address the intended Parent answer")
+        reply.tap()
+        let banner = app.staticTexts["Replying to Parent answer"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Reply itself must open the keyboard")
+        XCTAssertEqual(app.keyboards.count, 1, "Reply must show one system keyboard")
+
+        // The keyboard's key is a real user input routed to the existing
+        // first responder. Unlike tapping the composer or calling typeText
+        // on it, this cannot establish focus on that field for the test.
+        let keys = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "a"))
+        let key = keys.firstMatch
+        let available = key.waitForExistence(timeout: 5)
+        if !available || keys.count != 1 || !key.isEnabled || !key.isHittable {
+            print("REPLY AUTOFOCUS KEY UNAVAILABLE", app.debugDescription)
+            snap("reply-autofocus-key-unavailable")
+            return XCTFail("Expected one hittable a/A key on the synthetic system keyboard")
+        }
+        key.tap()
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value ==[c] %@", "a"), object: input)
+        let entry = XCTWaiter.wait(for: [entered], timeout: 5)
+        if entry != .completed {
+            print("REPLY AUTOFOCUS INPUT FAILURE", app.debugDescription)
+            snap("reply-autofocus-input-failure")
+            return XCTFail("First keyboard key must populate the intended composer without tapping it")
+        }
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: send)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed, "Draft binding must enable Send")
+        XCTAssertTrue(banner.exists, "The original Reply association must remain intact")
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertFalse(app.staticTexts["Sending…"].exists)
+        let children = app.descendants(matching: .any).matching(identifier: "lane-thread-child")
+        XCTAssertFalse(children.containing(.staticText, identifier: "a").firstMatch.exists)
+        XCTAssertFalse(children.containing(.staticText, identifier: "A").firstMatch.exists)
+        XCTAssertTrue(["a", "A"].contains(input.value as? String ?? ""), "One key, one unsent letter")
+        print("REPLY AUTOFOCUS WITNESS: single Reply tap, one keyboard key, intended unsent draft")
+        snap("reply-autofocus-witness")
+        // The fixture session is unique. Never send this draft or change focus
+        // with a composer tap; terminating the synthetic app ends the witness.
+    }
+
     func testReplyActionSendsFlatAndKeepsAssociationOnLane() {
         continueAfterFailure = false
         let app = fixtureApp("populated", lanes: true, extraEnv: ["MAIRON_UI_FIXTURE_REPLY_THREAD": "1", "MAIRON_UI_FIXTURE_SEND": "accept"])

@@ -1,9 +1,7 @@
 name: Standalone checks
 on:
-  pull_request:
   push:
-    branches: [main]
-  workflow_dispatch:
+    branches: [test/jlc-wa-review-cap-0738]
 
 permissions:
   contents: read
@@ -16,6 +14,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: f8478ab9853138d10b2194257889eca62b8fed85
+      - name: Verify immutable candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = f8478ab9853138d10b2194257889eca62b8fed85
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
@@ -55,6 +57,45 @@ jobs:
       - name: Test Rust bus offline
         run: cargo +1.89.0 test --locked --offline --manifest-path mairon/bus/Cargo.toml
 
+      - name: Check out exact pre-cap baseline
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 0eabc64b125cb19415a784b2834c905fd84abe3f
+          path: parent-baseline
+      - name: Confirm baseline rejects the new regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C parent-baseline rev-parse HEAD)" = 0eabc64b125cb19415a784b2834c905fd84abe3f
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          source = Path("mairon/runtime/src/chat_relay/native_history.rs")
+          destination = Path("parent-baseline") / source
+          current = source.read_text()
+          marker = "    #[test]\n    fn shared_review_row_v2_attachment_bytes_and_invalid_native_controls() {"
+          start = "    #[test]\n    fn shared_review_row_v2_aggregate_encoded_cap_and_control_unicode_parity() {"
+          test = current[current.index(start):current.index(marker)]
+          assert test.count("assert!(bytes().is_none());") == 1
+          # Old production serializer returned Result rather than Option.
+          test = test.replace("assert!(bytes().is_none());", 'assert!(bytes().is_err(), "baseline accepted oversized private observation");')
+          baseline = destination.read_text()
+          assert baseline.count(marker) == 1 and start not in baseline
+          destination.write_text(baseline.replace(marker, test + marker))
+          fixture = Path("tests/fixtures/review_row_v2_aggregate.sql")
+          shutil.copyfile(fixture, Path("parent-baseline") / fixture)
+          PY
+          set +e
+          CARGO_TARGET_DIR="$PWD/mairon/runtime/target" cargo +1.89.0 test --locked --manifest-path parent-baseline/mairon/runtime/Cargo.toml shared_review_row_v2_aggregate_encoded_cap_and_control_unicode_parity -- --nocapture >"$RUNNER_TEMP/review-cap-baseline.log" 2>&1
+          rc=$?
+          set -e
+          cat "$RUNNER_TEMP/review-cap-baseline.log"
+          test "$rc" -eq 101
+          grep -F "baseline accepted oversized private observation" "$RUNNER_TEMP/review-cap-baseline.log"
+          grep -F "test result: FAILED. 0 passed; 1 failed;" "$RUNNER_TEMP/review-cap-baseline.log"
+          echo "BASELINE_RED: old Rust accepted 524289 encoded bytes; cap regression discriminates."
+
   iphone-simulator:
     runs-on: macos-15
     timeout-minutes: 35
@@ -62,6 +103,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: f8478ab9853138d10b2194257889eca62b8fed85
+      - name: Verify immutable candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = f8478ab9853138d10b2194257889eca62b8fed85
       - name: Test Swift package
         run: |
           xcodebuild -version

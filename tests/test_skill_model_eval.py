@@ -1,5 +1,6 @@
 """Offline CLI and metadata transaction controls; all receipts are synthetic."""
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -223,6 +224,59 @@ class SkillModelEvalTests(unittest.TestCase):
         self.assertEqual(calls, 3)
         self.assertEqual(self.bytes(), before)
         self.assertEqual(list(self.root.glob("*/.skill-model-eval-*")), [])
+
+
+class RealCheckoutSkillPlanTests(unittest.TestCase):
+    def test_real_checkout_plan_exact_grid_and_read_only_bytes(self):
+        # This is the installed CLI's default skills root, not the synthetic
+        # fixture tree in setUp. Pins are fictional labels, not provider calls.
+        repo = SCRIPT.parents[1]
+        skills_root = repo / ".claude" / "skills"
+        names = (
+            "cli-quota-audit", "fleet-slot-saturation", "host-class-workload-isolation",
+            "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-timeline",
+            "stage5-review-slot",
+        )
+        paths = {p.parent.name: p for p in skills_root.glob("*/SKILL.md")}
+        self.assertEqual(set(paths), set(names))
+        before = {name: paths[name].read_bytes() for name in names}
+
+        def expected_hash(raw):
+            # Hash actual checkout bytes, excluding only the supported
+            # model_last_eval metadata field (including its indented lines).
+            # Today the eight files have no such field; legitimate future
+            # stamps must not change the canonical digest.
+            lines = raw.splitlines(keepends=True)
+            self.assertEqual(lines[0].rstrip(b"\r\n"), b"---")
+            end = next(i for i in range(1, len(lines)) if lines[i].rstrip(b"\r\n") == b"---")
+            field = [i for i in range(1, end) if lines[i].startswith(b"model_last_eval:")]
+            self.assertLessEqual(len(field), 1)
+            if field:
+                start = field[0]
+                stop = start + 1
+                while stop < end and lines[stop].startswith((b" ", b"\t")) and lines[stop].strip():
+                    stop += 1
+                raw = b"".join(lines[:start] + lines[stop:])
+            return hashlib.sha256(raw).hexdigest()
+
+        command = [sys.executable, "-B", "scripts/skill_model_eval.py", "--plan", *PINS]
+        outputs = []
+        for _ in range(2):
+            result = subprocess.run(command, cwd=repo, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b"")
+            self.assertEqual({p.parent.name for p in skills_root.glob("*/SKILL.md")}, set(names))
+            self.assertEqual({name: paths[name].read_bytes() for name in names}, before)
+            outputs.append(result.stdout)
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(json.loads(outputs[0]), {
+            "schema": "mairon-skill-model-eval/v1",
+            "cells": [
+                {"skill": name, "provider": provider, "model": MODELS[provider],
+                 "skill_sha256": expected_hash(before[name])}
+                for name in names for provider in ("anthropic", "google", "openai")
+            ],
+        })
 
 
 if __name__ == "__main__":

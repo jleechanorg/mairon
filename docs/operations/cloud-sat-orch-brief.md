@@ -16,7 +16,7 @@ Specifically:
 
 ## Lightweight async protocol (0 chatter)
 - After every pass, write `<1KB` JSON to `~/.local/state/mairon-orch/cloud.json` with: `role`, `surface`, `updated_at`, `tailscale_ok`, `dot_door_running`, `gemini_approved_until`, `gemini_last_receipt`, `seats` (summary map), `alerts` (only actionable issues), `next_check_pt`.
-- Only ping `coord` (`surface:1000500207`) or `p1-orch` on **state changes** (new outage, HTTP 401, expiring window <1h, or route recovered).
+- Only ping `coord` (`surface:1000500207`) or `p1-orch` on **state changes** (new outage, HTTP 401, expiring window <1h, or route recovered) — and **ALWAYS chain `cmux send-key --surface <target> Enter`** right after `cmux send` (never leave text unsubmitted in a composer!). Read back the last 5 lines if unsure it submitted.
 
 ## First action right now
 1. Run read-only checks: `tailscale status` (summary only), `launchctl list | grep -E 'gemini-activity|dot-door|mairon\.babysit'`, latest `~/.local/state/gemini-agent/receipts.jsonl` tail, and latest `~/.local/state/mairon-babysit/` folder `assessment.md`.

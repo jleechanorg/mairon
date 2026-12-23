@@ -464,12 +464,23 @@ class ThreadReader:
         return result
 
     def review_row_observation(self, db, row):
+        # SQLite booleans are integer 0/1; preserve the existing nullable
+        # attachment flag and timestamp conventions only for native proof.
+        if (type(row["is_from_me"]) is not int or row["is_from_me"] not in (0, 1)
+                or (row["has_att"] is not None and
+                    (type(row["has_att"]) is not int or row["has_att"] not in (0, 1)))
+                or any(row[k] is not None and type(row[k]) is not int
+                       for k in ("date", "edited", "retracted"))
+                or (row["text"] is not None and type(row["text"]) is not str)):
+            raise ChatUnavailable("native review row observation unavailable")
+        raw_text = row["text"]
         text, failed = row_text(row)
         observation = {
             "rowid": row["rowid"], "guid": row["guid"], "ts": apple_ms(row["date"]),
             "from_me": bool(row["is_from_me"]), "peer": row["handle"] == self.peer,
             "text": text, "failed": failed and not row["has_att"],
-            "truncated": bool(text) and len(text.encode()) > MAX_TEXT,
+            "truncated": ((raw_text is not None and len(raw_text.encode()) > MAX_TEXT)
+                          or (bool(text) and len(text.encode()) > MAX_TEXT)),
             "orig": row["orig"], "edited": bool(row["edited"]), "retracted": bool(row["retracted"]),
         }
         if (observation["from_me"] or not observation["peer"] or observation["edited"]

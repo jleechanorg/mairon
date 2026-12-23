@@ -338,12 +338,25 @@ pub(crate) fn review_row_revisions(
     review_rows_in_snapshot(&txn, chat, peer, guids)
 }
 
+fn native_review_guid(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b":._-".contains(&b))
+        && !value.starts_with("turn:")
+        && !value.starts_with("placeholder:")
+}
+
 fn review_row_bytes(
     item: &Item,
     body: Option<&str>,
     origin: &Option<String>,
     attachments: &[thread_assets::ReviewAttachment],
 ) -> Option<Vec<u8>> {
+    if !native_review_guid(&item.guid) || item.row <= 0
+        || body.is_some_and(|value| value.len() > 65536)
+        || origin.as_ref().is_some_and(|value| value.len() > 256) {
+        return None;
+    }
     // Limit private canonical UTF-8, including JSON escapes, before the
     // serializer can accumulate an oversized digest input.
     struct BoundedBytes(Vec<u8>);
@@ -375,9 +388,13 @@ fn review_rows_in_snapshot(
     let mut stmt = db.prepare(&sql)?;
     let mut result = HashMap::new();
     for guid in guids {
-        if !thread_assets::valid_id(guid) { continue; }
+        if !native_review_guid(guid) { continue; }
         let mut rows = stmt.query(params![chat, guid])?;
         let Some(row) = rows.next()? else { continue; };
+        if !matches!(row.get::<_, i64>(3)?, 0 | 1)
+            || !matches!(row.get::<_, i64>(7)?, 0 | 1) {
+            return Err(HistoryError::Unavailable);
+        }
         let item = parse(row, peer)?;
         let edited = row.get::<_,Option<i64>>(8)?.unwrap_or_default() != 0;
         let retracted = row.get::<_,Option<i64>>(9)?.unwrap_or_default() != 0;
@@ -1115,6 +1132,25 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn shared_review_row_v2_core_sqlite_bounds_and_timestamp_parity() {
+        const SQL: &str = include_str!("../../../../tests/fixtures/review_row_v2.sql");
+        const BOUNDS: &str = include_str!("../../../../tests/fixtures/review_row_v2_bounds.sql");
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SQL).unwrap();
+        db.execute_batch(BOUNDS).unwrap();
+        let mut stmt = db.prepare("SELECT label,guid,expected_sha FROM review_row_bound_case").unwrap();
+        let cases = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)))
+            .unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(cases.len(), 31);
+        for (label, guid, expected) in cases {
+            let actual = review_rows_in_snapshot(&db, 1, PEER, std::slice::from_ref(&guid))
+                .ok().and_then(|rows| rows.get(&guid).cloned());
+            assert_eq!(actual, expected, "{label}");
         }
     }
 

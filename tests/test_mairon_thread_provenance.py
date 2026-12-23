@@ -470,6 +470,54 @@ class CapableTranscriptTests(Fixture):
         self.assertNotIn("send", self.runner.calls)
 
 class SharedReviewRowV2Tests(unittest.TestCase):
+    def test_shared_sqlite_core_row_bounds_and_malformed_observations(self):
+        from mairon_thread import ChatUnavailable, ROW, ThreadReader
+        from mairon_thread_provenance import review_row_bytes, review_row_revision
+
+        fixtures = Path(__file__).parent / "fixtures"
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        for name in ("review_row_v2.sql", "review_row_v2_bounds.sql"):
+            db.executescript((fixtures / name).read_text(encoding="utf-8"))
+        reader = ThreadReader(None, "+12025550103", b"synthetic-review-row")
+        def observe(guid):
+            row = db.execute(ROW + " AND m.guid=?", (1, guid)).fetchone()
+            return reader.review_row_observation(db, row)
+        cases = db.execute("SELECT label,guid,expected_sha FROM review_row_bound_case").fetchall()
+        self.assertEqual(len(cases), 31)
+        for label, guid, expected in cases:
+            with self.subTest(label=label):
+                try:
+                    actual = review_row_revision(observe(guid))
+                except (ChatUnavailable, sqlite3.Error, UnicodeError):
+                    actual = None
+                self.assertEqual(actual, expected)
+
+        row = observe("review-v2-fixture")
+        self.assertIsNotNone(review_row_bytes(row))
+        for field in row:
+            with self.subTest(missing=field):
+                self.assertIsNone(review_row_bytes({k: v for k, v in row.items() if k != field}))
+        for field in ("display_text", "raw_message", "unknown"):
+            with self.subTest(extra=field):
+                self.assertIsNone(review_row_bytes(dict(row, **{field: "synthetic"})))
+        for field in ("from_me", "peer", "edited", "retracted", "failed", "truncated"):
+            for invalid in (None, 0, 1, "", "false"):
+                with self.subTest(flag=field, invalid=invalid):
+                    self.assertIsNone(review_row_bytes(dict(row, **{field: invalid})))
+        for field, invalid in (
+            ("guid", None), ("guid", False), ("guid", "é"), ("guid", "g" * 129),
+            ("rowid", True), ("rowid", 0), ("rowid", 2**63), ("rowid", 1.0),
+            ("ts", True), ("ts", 2**63), ("ts", -2**63-1), ("ts", 1.0),
+            ("text", 1), ("text", "\ud800"), ("text", "é" * 32768 + "x"),
+            ("orig", 1), ("orig", "\ud800"), ("orig", "é" * 128 + "x"),
+        ):
+            with self.subTest(field=field):
+                self.assertIsNone(review_row_bytes(dict(row, **{field: invalid})))
+        for stamp in (-2**63, 0, 2**63-1):
+            self.assertIsNotNone(review_row_revision(dict(row, ts=stamp)))
+
     def test_shared_aggregate_encoded_cap_and_control_unicode_parity(self):
         from mairon_thread import ROW, ThreadReader
         from mairon_thread_provenance import review_row_bytes, review_row_revision

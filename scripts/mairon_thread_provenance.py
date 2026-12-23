@@ -147,10 +147,36 @@ class ReviewSnapshot:
     complete: bool
 
 
+def _review_utf8(value, limit):
+    if value is None:
+        return True
+    if type(value) is not str or len(value) > limit:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= limit
+    except UnicodeError:
+        return False
+
+
 def review_row_bytes(row):
     """Private v2 digest input: native attachment tuples, never display descriptors."""
+    flags = ("from_me", "peer", "edited", "retracted", "failed", "truncated")
+    fields = ("guid", "rowid", "ts", "text", "orig", "review_attachments")
+    if type(row) is not dict or set(row) != set((*flags, *fields)):
+        return None
+    if any(type(row[key]) is not bool for key in flags):
+        return None
+    guid = row["guid"]
+    if (type(guid) is not str or len(guid) > 128 or not _OPAQUE.fullmatch(guid)
+            or guid.startswith(("turn:", "placeholder:"))):
+        return None
+    if (type(row["rowid"]) is not int or not 0 < row["rowid"] <= 2**63 - 1
+            or type(row["ts"]) is not int or not -2**63 <= row["ts"] <= 2**63 - 1):
+        return None
+    if not _review_utf8(row["text"], 65536) or not _review_utf8(row["orig"], 256):
+        return None
     if (row["from_me"] or not row["peer"] or row["edited"] or row["retracted"]
-            or row["failed"] or row["truncated"] or row["guid"].startswith(("turn:", "placeholder:"))):
+            or row["failed"] or row["truncated"]):
         return None
     attachments = row.get("review_attachments")
     if type(attachments) not in (list, tuple) or len(attachments) > 32:
@@ -164,7 +190,7 @@ def review_row_bytes(row):
                 or (size is not None and (type(size) is not int or not 0 <= size <= 2**63 - 1))):
             return None
         for value, limit in ((name, 4096), (filename, 4096), (mime, 256)):
-            if value is not None and (type(value) is not str or len(value.encode("utf-8")) > limit):
+            if not _review_utf8(value, limit):
                 return None
         seen.add(ident)
         ordered.append(entry)
@@ -173,9 +199,6 @@ def review_row_bytes(row):
              row["orig"], ordered]
     # Bound the private encoded observation, not the display text or raw
     # attachment lengths. JSON escapes can multiply even short native fields.
-    # Prebound individual row strings before the encoder allocates a chunk.
-    if any(isinstance(value, str) and len(value) > MAX_REVIEW_ROW_BYTES for value in parts[:-1]):
-        return None
     encoded = bytearray()
     for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(parts):
         data = chunk.encode("utf-8")

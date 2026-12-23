@@ -39,42 +39,42 @@
     {
       "rank": 2,
       "id": "portrait-flow",
-      "name": "Portrait Flow (Async + Same-Screen Edit)",
+      "name": "Portrait Flow (Async + Same-Screen Edit + Face-Only Upload)",
       "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
       "delivery": "pr",
-      "user_milestone": "Players can keep playing while portrait generates; starting a campaign finishes the portrait; editing uses the exact same screen as creation ('Change Photo' -> 'Upload Photo'); 4-scenario video + 3-persona /critic-loop pass.",
-      "active_items": ["wa#12915", "fe#1342", "fe#1351", "bd-292g", "bd-6yep"],
-      "holds": ["STRICT MERGE HOLD on wa#12915, fe#1342, fe#1351 until Jeffrey watches fresh video and approves"]
+      "user_milestone": "Players keep playing while portrait generates; editing uses creation screen ('Change Photo' -> 'Upload Photo'); real-life photo uploads use face/likeness only.",
+      "active_items": ["wa#12915 (merged 40aaf0e9)", "fe#1342 (merged 8775ff6a)", "fe#1351 (rebase + split #1356)", "wa#12964 (face-only unknown_upload)", "Duet uc647d1b2a (portrait_async_jobs hardening)"],
+      "holds": ["Video hold lifted 2026-12-23 11:38 PT; fe#1351 split decision: do NOT bundle fe#1356"]
     },
     {
       "rank": 3,
       "id": "signed-out",
-      "name": "Signed-Out Experience",
-      "repos": ["jleechanorg/worldai_frontend"],
+      "name": "Web Signed-Out Experience (P0 Enable on Prod)",
+      "repos": ["jleechanorg/worldai_frontend", "jleechanorg/worldarchitect.ai"],
       "delivery": "pr",
-      "user_milestone": "Signed-out users get clean landing/play/feedback flows with no broken retries or errors.",
-      "active_items": ["fe#1242", "fe#1243"],
-      "holds": ["Conditional MERGE APPROVED granted 2026-12-22 10:49 PT once /ponytail, /cs, green CI, and Stage 5 pass on exact head"]
+      "user_milestone": "Enable clean signed-out web landing/play/feedback/recovery flows on Prod with no broken retries or errors.",
+      "active_items": ["fe#1242 (merged)", "fe#1243 (merged)", "fe#1358 (held for owner visual yes + stamp)", "wa#12824 (guest return)"],
+      "holds": ["Prod enablement waits for Staging smoke + /test-realistic + Jeffrey Prod deploy go"]
     },
     {
       "rank": 4,
       "id": "living-world",
-      "name": "Living World",
+      "name": "Living World, Narrative Arcs & Promised NPC Quests (P0 Enable on Prod)",
       "repos": ["jleechanorg/worldarchitect.ai"],
       "delivery": "pr",
-      "user_milestone": "World state updates coherently and reliably across player turns (wa#12936 merged; awaiting Prod deploy).",
-      "active_items": ["wa#12936 (merged)"],
-      "holds": ["Prod deploy gated"]
+      "user_milestone": "Enable Living World + PC/companion narrative arcs + promised NPC quests/obligations heartbeat on Prod so promises and scheduled events reliably fire instead of silently dropping.",
+      "active_items": ["wa#12936 (merged)", "wa#12676 (merged d45b240b)", "wa#12681 (merged 7c214952)", "PR A: obligations/promises schema+extractor", "PR B: deadline-aware janitor (no auto-cancel expired_due)", "PR C: per-NPC npc_agenda_advance fairness", "rev-gn82cx P0 proof"],
+      "holds": ["World Sim stays OFF on Staging/Prod until rev-gn82cx P0 proof passes and Jeffrey approves enabling on Prod"]
     },
     {
       "rank": 5,
       "id": "payments",
-      "name": "Payments & Dev Billing",
+      "name": "Payments & Subscriptions (P0 Enable on Prod)",
       "repos": ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"],
       "delivery": "pr",
-      "user_milestone": "Payments & quota exemption work end-to-end on Dev (fe#1343/#1344 merged; wa#12938 open & 47/47 green).",
-      "active_items": ["wa#12938", "bd-7k9d"],
-      "holds": ["Payments PROD sales stay OFF until Jeffrey explicitly enables"]
+      "user_milestone": "Enable Stripe subscriptions & credits cleanly on Prod behind server sales switch after Staging open-checkout check and Jeffrey's manual test.",
+      "active_items": ["wa#12938 (merged)", "wa#12959 (merged, default-OFF switch)", "wa#12960 (merged, webhook alert)", "wa#12961 (merged 3d6f2848)", "fe#1365 (held for owner visual yes + stamp)", "Duet u53f52b690 (#12961 residual P1s)"],
+      "holds": ["Payments PROD sales stay OFF until Staging open-checkout check + Jeffrey's explicit 'Payments Prod sales ON'"]
     },
     {
       "rank": 6,

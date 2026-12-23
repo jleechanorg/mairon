@@ -47,6 +47,7 @@ struct ReviewDetails {
     key_detail: Option<String>,
     prod_loc: Option<ProdLoc>,
     blockers: Option<Vec<Blocker>>,
+    verdict: Option<String>,
 }
 
 fn bounded_text(value: &str, limit: usize) -> bool {
@@ -73,6 +74,7 @@ fn details_index(root: &Profile) -> HashMap<ReviewKey, Map<String, Value>> {
             || !review_state::valid_sha(&record.head)
             || !bounded_text(&record.workflow, 120)
             || record.key_detail.as_ref().is_some_and(|value| !bounded_text(value, 800))
+            || record.verdict.as_ref().is_some_and(|value| !bounded_text(value, 120))
             || record.prod_loc.as_ref().is_some_and(|loc| loc.added > i64::MAX as u64 || loc.deleted > i64::MAX as u64)
             || record.blockers.as_ref().is_some_and(|rows| {
                 rows.len() > 100 || rows.iter().any(|row| !bounded_text(&row.kind, 80) || !bounded_text(&row.label, 800))
@@ -84,6 +86,10 @@ fn details_index(root: &Profile) -> HashMap<ReviewKey, Map<String, Value>> {
         let mut details = Map::new();
         if let Some(value) = record.key_detail {
             details.insert("keyDetail".into(), json!(review_state::text(&json!(value), 800)));
+        }
+        // Display-only; neither the reported verdict nor its absence grants a decision.
+        if let Some(value) = record.verdict {
+            details.insert("verdict".into(), json!(review_state::text(&json!(value), 120)));
         }
         if let Some(loc) = record.prod_loc {
             details.insert("prodLoc".into(), json!({"added": loc.added, "deleted": loc.deleted}));
@@ -438,23 +444,35 @@ mod tests {
         assert!(old.get("prodLoc").is_none());
         assert!(old.get("keyDetail").is_none());
         assert!(old.get("blockers").is_none());
+        assert!(old.get("verdict").is_none());
         let record = json!({"repository":REPO,"number":7,"head":head,"workflow":"Review",
-            "prodLoc":{"added":0,"deleted":0},"keyDetail":"Exact detail",
+            "prodLoc":{"added":0,"deleted":0},"keyDetail":"Exact detail","verdict":"Approved (reported)",
             "blockers":[{"kind":"hold","label":"A"},{"kind":"hold","label":"B"}]});
         write(&root, "review-card-details.json", json!([record]));
         let current = card();
-        for key in ["prodLoc", "keyDetail", "blockers"] {
+        for key in ["prodLoc", "keyDetail", "blockers", "verdict"] {
             assert_eq!(current[key], record[key]);
         }
         assert_eq!(old["needsDecision"], current["needsDecision"]);
+        assert_eq!(old["decisions"], current["decisions"]);
+        assert!(current.get("decision").is_none());
+        for value in [Value::Null, json!(" "), json!(true), json!("x".repeat(121))] {
+            let mut changed = record.clone();
+            changed["verdict"] = value;
+            write(&root, "review-card-details.json", json!([changed]));
+            assert!(card().get("verdict").is_none());
+        }
         for (key, value) in [
             ("head", json!("b".repeat(40))), ("workflow", json!("Other")),
             ("prodLoc", Value::Null), ("prodLoc", json!({"added":true,"deleted":0})),
         ] {
             let mut changed = record.clone();
+            let keep_verdict = key == "prodLoc" && value.is_null();
             changed[key] = value;
             write(&root, "review-card-details.json", json!([changed]));
-            assert!(card().get("prodLoc").is_none());
+            let changed_card = card();
+            assert!(changed_card.get("prodLoc").is_none());
+            assert_eq!(changed_card.get("verdict").is_some(), keep_verdict);
         }
         write(&root, "review-card-details.json", json!([record, record]));
         assert!(card().get("prodLoc").is_none());

@@ -111,13 +111,20 @@ class MaironReviewTests(unittest.TestCase):
         self.assertNotIn("prodLoc", old[0])
         self.assertNotIn("keyDetail", old[0])
         self.assertNotIn("blockers", old[0])
+        self.assertNotIn("verdict", old[0])
         details = {**base, "prodLoc": {"added": 0, "deleted": 0}, "keyDetail": "Exact evidence detail",
-                   "blockers": [{"kind": "hold", "label": "A"}, {"kind": "hold", "label": "B"}]}
+                   "verdict": "Approved (reported)", "blockers": [{"kind": "hold", "label": "A"}, {"kind": "hold", "label": "B"}]}
         new = cards([details])
-        for field in ("prodLoc", "keyDetail", "blockers"):
+        for field in ("prodLoc", "keyDetail", "blockers", "verdict"):
             self.assertEqual(new[0][field], details[field])
             self.assertNotIn(field, new[1])
         self.assertEqual(new[0]["needsDecision"], old[0]["needsDecision"])
+        for field in ("decision", "decisions"):
+            self.assertEqual(new[0].get(field), old[0].get(field))
+        for value in (None, "", True, "x" * 121):
+            self.assertNotIn("verdict", cards([{**details, "verdict": value}])[0])
+        for changed in ({**details, "head": "b" * 40}, {**details, "workflow": "other"}):
+            self.assertNotIn("verdict", cards([changed])[0])
         for changed in ({**details, "head": "b" * 40}, {**details, "workflow": "other"},
                         {**details, "prodLoc": None}, {**details, "prodLoc": {"added": True, "deleted": 0}}):
             self.assertNotIn("prodLoc", cards([changed])[0])

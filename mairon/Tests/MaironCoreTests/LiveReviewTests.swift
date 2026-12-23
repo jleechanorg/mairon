@@ -67,6 +67,7 @@ final class LiveReviewTests: XCTestCase {
         XCTAssertNil(card.keyDetail)
         XCTAssertNil(card.prodLoc)
         XCTAssertNil(card.blockers)
+        XCTAssertNil(card.verdict)
         XCTAssertEqual(card.evidence, ["checked"])
         XCTAssertFalse(card.needsDecision)
     }
@@ -84,6 +85,21 @@ final class LiveReviewTests: XCTestCase {
         XCTAssertEqual(card.blockers?.first?.kind, "hold")
         XCTAssertEqual(card.blockers?.first?.label, "Visual review required")
         XCTAssertTrue(card.needsDecision)
+    }
+
+    func testReportedVerdictNeverGrantsDecisionOrChangesReceipt() throws {
+        let client = InstinctChatClient(endpoint: URL(string: "https://example.test")!)
+        XCTAssertNil(try reviewCard(["verdict": NSNull()]).verdict)
+        let reported = try reviewCard(["verdict": "APPROVED", "decisions": false, "needsDecision": false])
+        XCTAssertEqual(reported.verdict, "APPROVED")
+        XCTAssertNil(reported.decision)
+        XCTAssertFalse(reported.needsDecision)
+        XCTAssertThrowsError(try client.decisionRequest(.approve, card: reported))
+        let withVerdict = try reviewCard(["verdict": "WITHHELD", "needsDecision": true])
+        let body = try XCTUnwrap(try client.decisionRequest(.approve, card: withVerdict).httpBody)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertNil(payload["verdict"])
+        XCTAssertEqual(payload["action"] as? String, "approve")
     }
 
     func testNullProdLocRemainsUnknownAndExplicitZeroRemainsZero() throws {

@@ -27,6 +27,8 @@ public struct LiveCard: Decodable, Equatable, Identifiable, Sendable {
     public let keyDetail: String?
     public let prodLoc: ProdLoc?
     public let blockers: [ReviewBlocker]?
+    /// Reported at this review identity; never a recorded decision or grant.
+    public let verdict: String?
     public var id: String { "\(repository)#\(number)@\(head)" }
     public var pullRequest: URL? {
         guard url == "https://github.com/\(repository)/pull/\(number)",
@@ -37,7 +39,7 @@ public struct LiveCard: Decodable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case repository, title, head, url, workflow, number, decisions, needsDecision
-        case decision, evidence, media, keyDetail, prodLoc, blockers
+        case decision, evidence, media, keyDetail, prodLoc, blockers, verdict
     }
 
     public init(from decoder: Decoder) throws {
@@ -56,6 +58,7 @@ public struct LiveCard: Decodable, Equatable, Identifiable, Sendable {
         keyDetail = try values.decodeIfPresent(String.self, forKey: .keyDetail)
         prodLoc = try values.decodeIfPresent(ProdLoc.self, forKey: .prodLoc)
         blockers = try values.decodeIfPresent([ReviewBlocker].self, forKey: .blockers)
+        verdict = try values.decodeIfPresent(String.self, forKey: .verdict)
     }
 }
 

@@ -132,6 +132,7 @@ class ReviewCardRecord:
     keyDetail: str | None = None
     prodLoc: tuple[int, int] | None = None
     blockers: tuple[tuple[str, str], ...] | None = None
+    verdict: str | None = None
 
 
 @dataclass(frozen=True)
@@ -182,6 +183,8 @@ def _review_card(record):
         if type(record.blockers) is not tuple or any(type(row) is not tuple or len(row) != 2 for row in record.blockers):
             return None
         details["blockers"] = [{"kind": kind, "label": label} for kind, label in record.blockers]
+    if record.verdict is not None:
+        details["verdict"] = record.verdict
     details = _validated_details(details)
     if details is None:
         return None

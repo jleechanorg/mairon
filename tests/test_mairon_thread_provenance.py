@@ -32,6 +32,30 @@ class ThreadProvenanceNegotiationTests(Fixture):
         self.assertNotIn("transcript_proof", page)
         self.assertEqual(page["items"], legacy["items"])
 
+    def test_stock_runner_does_not_advertise_proof_or_review_links(self):
+        import subprocess
+        from unittest.mock import patch
+        from mairon_chat import create_handler
+        from test_mairon_thread import TOKEN, PEER
+
+        # Stock runner identity, with a synthetic chat DB and mocked read-only
+        # chat lookup. No external imsg process or native message is touched.
+        self.runner = subprocess.run
+        self.chat.msg("https://github.com/fixture/review/pull/42 APPROVED")
+        with patch("mairon_chat.Imessage.chat_id", return_value=1), \
+                patch("mairon_reviews.handle", side_effect=AssertionError("no account-wide review fetch")):
+            self.serve()
+            code, lanes = self.post({"op": "lanes"})
+            self.assertEqual(code, 200)
+            self.assertNotIn("transcript_scope", next(lane for lane in lanes["lanes"] if lane["id"] == "instinct"))
+            legacy = self.thread()
+            page = self.thread(transcript_contract="scope-receipts-v1")
+            self.assertEqual(page["items"], legacy["items"])
+            self.assertNotIn("review_links", page)
+            self.assertNotIn("transcript_proof", page)
+        with self.assertRaisesRegex(ValueError, "stock imsg does not support transcript provenance"):
+            create_handler(self.state, TOKEN, PEER, thread_provenance_source=ProviderFixture())
+
     def test_requester_cannot_self_attest_a_guid_or_scope(self):
         self.serve()
         code, _ = self.post({"op": "thread", "lane": "instinct", "transcript_contract": "scope-receipts-v1", "scope": {"verified": True}, "confirmed_guid": "G00001"})
@@ -304,7 +328,7 @@ class ReviewLinkWireTests(Fixture):
         self.claim = ReviewAssociation(self.route, self.guid, self.row_revision, self.identity)
         self.card = ReviewCardRecord(self.identity, "Synthetic review",
                                      ("Synthetic receipt",), "Preserves reply target", (0, 0),
-                                     (("hold", "Awaiting review"), ("hold", "Second hold")))
+                                     (("hold", "Awaiting review"), ("hold", "Second hold")), "Approved (reported)")
         self.source.observed_reviews = ReviewSnapshot(self.route, (self.claim,), (self.card,), True)
 
     def page(self, **options):
@@ -324,6 +348,8 @@ class ReviewLinkWireTests(Fixture):
             self.assertEqual(card["keyDetail"], "Preserves reply target")
             self.assertEqual(card["blockers"], [{"kind": "hold", "label": "Awaiting review"},
                                                 {"kind": "hold", "label": "Second hold"}])
+            self.assertEqual(card["verdict"], "Approved (reported)")
+            self.assertNotIn("decision", card)
             self.assertFalse(card["decisions"])
             self.assertFalse(card["needsDecision"])
             self.assertEqual(card["url"], "https://github.com/fixture/review/pull/42")
@@ -338,13 +364,13 @@ class ReviewLinkWireTests(Fixture):
 
     def test_unknown_details_remain_unknown_and_no_prose_inference(self):
         self.chat.msg("https://github.com/fixture/review/pull/42 " + "a" * 40)
-        card = replace(self.card, prodLoc=None, keyDetail=None, blockers=None)
+        card = replace(self.card, prodLoc=None, keyDetail=None, blockers=None, verdict=None)
         self.source.observed_reviews = replace(self.source.observed_reviews, cards=(card,))
         page = self.page()
         self.assertEqual(len(page["items"]), 2)
         wire = page["review_links"]
         self.assertEqual([link["row_guid"] for link in wire["links"]], [self.guid])
-        for key in ("prodLoc", "keyDetail", "blockers"):
+        for key in ("prodLoc", "keyDetail", "blockers", "verdict"):
             self.assertNotIn(key, wire["cards"][0])
 
     def test_wrong_route_pair_epoch_and_revision_omit_optional_metadata(self):
@@ -369,7 +395,8 @@ class ReviewLinkWireTests(Fixture):
             self.assertNotIn("review_links", self.page())
         for changed in (replace(original, complete=False), replace(original, cards=(self.card, self.card)),
                         replace(original, associations=(self.claim, self.claim)),
-                        replace(original, cards=(replace(self.card, prodLoc=(-1, 0)),))):
+                        replace(original, cards=(replace(self.card, prodLoc=(-1, 0)),)),
+                        replace(original, cards=(replace(self.card, verdict="x" * 121),))):
             self.source.observed_reviews = changed
             self.assertNotIn("review_links", self.page())
         self.source.observed_reviews = original

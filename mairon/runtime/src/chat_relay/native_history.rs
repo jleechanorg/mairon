@@ -1090,6 +1090,8 @@ mod tests {
         assert_eq!(items[1]["text"], "Old saved text");
         assert_eq!(items[2]["text"], "Older native answer");
         assert!(restored.get("transcript_proof").is_none());
+        assert!(restored.get("review_links").is_none());
+        assert!(restored.get("transcript_scope").is_none());
         assert!(old.get(TURN).unwrap().get("reply_revision").is_none());
         let mut other = old.clone();
         other.get_mut(TURN).unwrap()["reply_revision"] = json!("another-pairing");

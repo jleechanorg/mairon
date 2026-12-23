@@ -332,6 +332,8 @@ fn relay_restart_reports_messages_state_separately_and_preserves_pairing() {
         assert_eq!(body["lanes"][0]["threaded_replies"], true);
         assert_eq!(body["lanes"][0]["app_history"], true);
         let lane = &body["lanes"][0];
+        // Native readiness alone does not attest a provider account or row associations.
+        assert!(lane.get("transcript_scope").is_none());
         (
             lane["online"].as_bool().unwrap(),
             lane["presence_state"].as_str().unwrap().to_owned(),

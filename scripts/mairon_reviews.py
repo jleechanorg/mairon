@@ -131,7 +131,7 @@ def _safe_text(value: Any, limit: int = 240) -> str:
 
 def _validated_details(raw: Any) -> dict[str, Any] | None:
     """Optional typed facts only. No total LOC or body prose substitution."""
-    if not isinstance(raw, dict) or set(raw) - {"keyDetail", "prodLoc", "blockers"}:
+    if not isinstance(raw, dict) or set(raw) - {"keyDetail", "prodLoc", "blockers", "verdict"}:
         return None
     clean = {}
     detail = raw.get("keyDetail")
@@ -139,6 +139,12 @@ def _validated_details(raw: Any) -> dict[str, Any] | None:
         if not isinstance(detail, str) or not detail.strip() or len(detail) > 800:
             return None
         clean["keyDetail"] = _safe_text(detail, 800)
+    # This reported verdict is a display fact, not a decision or eligibility signal.
+    verdict = raw.get("verdict")
+    if verdict is not None:
+        if not isinstance(verdict, str) or not verdict.strip() or len(verdict) > 120:
+            return None
+        clean["verdict"] = _safe_text(verdict, 120)
     loc = raw.get("prodLoc")
     if loc is not None:
         if (not isinstance(loc, dict) or set(loc) != {"added", "deleted"}

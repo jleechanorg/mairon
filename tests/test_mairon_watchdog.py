@@ -43,6 +43,7 @@ class FakeRunner:
             else (
                 "14543\t0\tcom.jleechanorg.dot-door\n"
                 "-\t0\torg.jleechan.gemini-activity\n"
+                "-\t0\torg.prw.pr-stage5-scanner\n"
             )
         )
         self.launchctl_rc = launchctl_rc
@@ -157,6 +158,7 @@ class MaironWatchdogTests(unittest.TestCase):
             "tailscale_self_offline",
             "tailscale_health_warnings",
             "launchd_missing:com.jleechanorg.dot-door",
+            "launchd_missing:org.prw.pr-stage5-scanner",
             "launchd_exit_nonzero:org.jleechan.gemini-activity",
         }
         self.assertEqual(set(snap["alerts"]), expected)

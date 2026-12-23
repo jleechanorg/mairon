@@ -28,6 +28,7 @@ DEFAULT_ORCH_NAMES = ("p0", "p1", "cloud")
 DEFAULT_LAUNCHD_LABELS = (
     "com.jleechanorg.dot-door",
     "org.jleechan.gemini-activity",
+    "org.prw.pr-stage5-scanner",
 )
 DEFAULT_CMUX_TARGETS = (
     "surface:1000500289",

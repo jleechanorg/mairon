@@ -448,6 +448,7 @@ pub fn pull(dir: &Path, filter: &PullFilter, now_ms: u64) -> Result<PullResult, 
 
 
 pub mod claims;
+pub mod cursor;
 pub const MAX_SNAPSHOT_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -641,7 +642,7 @@ pub fn snapshot(
 /// requires the cursor returned for that same filter. No cursor is saved here.
 pub const MAX_READ_REQUEST_BYTES: usize = 16 * 1024;
 
-pub fn read_request(dir: &Path, raw: &str, now_ms: u64) -> Result<String, String> {
+fn parse_read_request(raw: &str, managed: bool) -> Result<(String, PullFilter, Option<String>), String> {
     if raw.len() > MAX_READ_REQUEST_BYTES {
         return Err("read request exceeds 16 KiB".into());
     }
@@ -674,10 +675,20 @@ pub fn read_request(dir: &Path, raw: &str, now_ms: u64) -> Result<String, String
     // Error diagnostics name only the fixed contract, never caller-supplied keys.
     let ReadFields(map) = serde_json::from_str(raw)
         .map_err(|_| "invalid or ambiguous read request JSON")?;
-    let op = req_str(&map, "op")?;
+    let op = if managed {
+        if map.contains_key("op") || map.contains_key("after") {
+            return Err("managed read requires scope only, without op or after".into());
+        }
+        "snapshot".to_string()
+    } else {
+        req_str(&map, "op")?
+    };
     let lane = opt_str(&map, "lane")?;
     let pr_or_bead = opt_str(&map, "pr_or_bead")?;
     let reader = opt_str(&map, "reader")?;
+    if managed && reader.is_none() {
+        return Err("managed read requires a caller/session reader".into());
+    }
     if lane.is_none() && pr_or_bead.is_none() {
         return Err("read request requires lane or pr_or_bead".into());
     }
@@ -697,7 +708,11 @@ pub fn read_request(dir: &Path, raw: &str, now_ms: u64) -> Result<String, String
             .ok_or("pull requires unsigned after cursor")?,
         _ => return Err("read request op must be pull or snapshot".into()),
     };
-    let filter = PullFilter { lane, pr_or_bead, after };
+    Ok((op, PullFilter { lane, pr_or_bead, after }, reader))
+}
+
+pub fn read_request(dir: &Path, raw: &str, now_ms: u64) -> Result<String, String> {
+    let (op, filter, reader) = parse_read_request(raw, false)?;
     if op == "pull" {
         return Ok(pull_with_reader(dir, &filter, reader.as_deref(), now_ms)?.format());
     }

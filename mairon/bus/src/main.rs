@@ -1,4 +1,4 @@
-//! CLI wrapper for `mairon-bus` (`post`, `pull`, `snapshot`, `claim`, `release`, `request`).
+//! CLI wrapper for `mairon-bus` (`post`, `pull`, `snapshot`, `claim`, `release`, `request`, `consume`).
 use mairon_bus::claims::{claim_with_lane, release, ClaimOutcome, LeaseState};
 use mairon_bus::{post_json, pull_with_reader, read_request, snapshot, PullFilter, MAX_READ_REQUEST_BYTES};
 use std::io::Read;
@@ -11,7 +11,7 @@ fn now_ms() -> u64 {
 
 fn run(args: &[String]) -> Result<(String, bool), String> {
     let cmd = args.first().map(String::as_str)
-        .ok_or("usage: mairon-bus <post|pull|snapshot|claim|release|request> --dir <path> ...")?;
+        .ok_or("usage: mairon-bus <post|pull|snapshot|claim|release|request|consume> --dir <path> ...")?;
     if cmd == "request" {
         if args.len() != 3 || args[1] != "--dir" || args[2].is_empty() {
             return Err("usage: mairon-bus request --dir <path> (JSON on stdin)".into());
@@ -90,8 +90,29 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
     }
 }
 
+fn run_consume(args: &[String]) -> Result<(), String> {
+    if args.len() != 5 || args[1] != "--dir" || args[2].is_empty()
+        || args[3] != "--cursor-file" || args[4].is_empty() {
+        return Err("usage: mairon-bus consume --dir <path> --cursor-file <path.cursor> (scope JSON on stdin)".into());
+    }
+    let mut raw = String::new();
+    std::io::stdin().lock().take((MAX_READ_REQUEST_BYTES + 1) as u64)
+        .read_to_string(&mut raw).map_err(|_| "cannot read request JSON as UTF-8")?;
+    mairon_bus::cursor::consume(
+        &PathBuf::from(&args[2]), &PathBuf::from(&args[4]), &raw, now_ms(),
+        &mut std::io::stdout().lock(),
+    )
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|cmd| cmd == "consume") {
+        if let Err(err) = run_consume(&args) {
+            eprintln!("error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     match run(&args) {
         Ok((out, ok)) => {
             print!("{out}");

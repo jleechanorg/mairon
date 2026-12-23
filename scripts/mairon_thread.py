@@ -673,8 +673,8 @@ class ThreadReader:
                                 row for row in self.by_guids(connection, paired_chat, guids)
                                 if not (2000 <= row["atype"] < 4000)])
                         def fresh_review_rows(guids):
-                            if not guids:
-                                return []
+                            # Even an empty snapshot is a scoped revocation.
+                            # Recheck the native epoch before publishing it.
                             with closing(self.connect()) as current:
                                 paired_chat, paired_guid = self.chat(current)
                                 if self.epoch(paired_chat, paired_guid) != epoch:

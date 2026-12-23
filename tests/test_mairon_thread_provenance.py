@@ -302,6 +302,97 @@ class CapableTranscriptTests(Fixture):
         self.assertEqual(key.stat().st_mode & 0o777, 0o600)
         self.assertEqual(receipt["logical_id"], T1)
 
+
+    def test_duplicate_provider_event_and_replay_cannot_rebind_new_row(self):
+        from mairon_thread_provenance import ProviderAssociation, ProofScope
+
+        source = ProviderFixture()
+        _, first_guid = self.header_row(T1, "Synthesised first native row")
+        _, second_guid = self.header_row(T2, "Synthesised second native row")
+        self.serve(thread_provenance_source=source)
+        proof = self.see()
+        scope = ProofScope(proof["scope"]["binding"], proof["scope"]["epoch"])
+        first = ProviderAssociation(scope, "out", T1, first_guid, "one-event")
+        replay = ProviderAssociation(scope, "out", T2, second_guid, "one-event")
+        # Neither an exact duplicated observation nor one event claiming two
+        # distinct rows is an unambiguous first receipt.
+        for observations in ((first, first), (first, replay)):
+            source.events = list(observations)
+            self.assertEqual(self.see()["same_row_receipts"], [])
+        source.events = [first]
+        (recorded,) = self.see()["same_row_receipts"]
+        self.assertEqual(recorded["canonical_guid"], first_guid)
+        self.server.shutdown()
+        self.server.server_close()
+        again = ProviderFixture()
+        again.events = [replay]
+        self.serve(thread_provenance_source=again)
+        # The durable original is retained; the new GUID cannot borrow its event.
+        self.assertEqual(self.see()["same_row_receipts"], [recorded])
+        with sqlite3.connect(self.state / "thread-associations.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM associations").fetchone()[0], 1)
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_malformed_provider_snapshot_is_not_a_complete_tuple(self):
+        from mairon_thread_provenance import ProviderSnapshot
+
+        source = ProviderFixture()
+        self.chat.msg("Synthetic no-proof row")
+        source.snapshot = lambda scope: ProviderSnapshot(scope, [])
+        self.serve(thread_provenance_source=source)
+        page = self.thread(**self.protocol)
+        self.assertNotIn("transcript_proof", page)
+        self.assertNotIn("review_links", page)
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_tampered_event_cannot_release_reservation_for_replay_after_restart(self):
+        from mairon_thread_provenance import ProviderAssociation, ProofScope
+
+        source = ProviderFixture()
+        _, first = self.header_row(T1, "First independent row")
+        _, second = self.header_row(T2, "Second independent row")
+        self.serve(thread_provenance_source=source)
+        proof = self.see()
+        scope = ProofScope(proof["scope"]["binding"], proof["scope"]["epoch"])
+        source.events = [ProviderAssociation(scope, "out", T1, first, "first-event")]
+        self.assertEqual(len(self.see()["same_row_receipts"]), 1)
+        self.server.shutdown()
+        self.server.server_close()
+        # Changing the event to a different unique value invalidates its seal
+        # and must never free the original event for a new GUID.
+        path = self.state / "thread-associations.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE associations SET event=? WHERE guid=?", ("altered-event", first))
+        source2 = ProviderFixture()
+        source2.events = [ProviderAssociation(scope, "out", T2, second, "first-event")]
+        self.serve(thread_provenance_source=source2)
+        self.assertEqual(self.see()["same_row_receipts"], [])
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM associations").fetchone()[0], 1)
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_historic_duplicate_event_tampering_never_exposes_either_mapping(self):
+        from mairon_thread_provenance import ProviderAssociation, ProofScope
+
+        source = ProviderFixture()
+        _, first = self.header_row(T1, "First independent row")
+        _, second = self.header_row(T2, "Second independent row")
+        self.serve(thread_provenance_source=source)
+        proof = self.see()
+        scope = ProofScope(proof["scope"]["binding"], proof["scope"]["epoch"])
+        source.events = [ProviderAssociation(scope, "out", T1, first, "first-event"),
+                         ProviderAssociation(scope, "out", T2, second, "second-event")]
+        self.assertEqual(len(self.see()["same_row_receipts"]), 2)
+        # A prior/altered journal with duplicate event ownership must fail
+        # closed even on a page that contains only the original claimed row.
+        with sqlite3.connect(self.state / "thread-associations.sqlite3") as db:
+            db.execute("UPDATE associations SET event=? WHERE guid=?", ("first-event", second))
+        source.events.clear()
+        self.assertEqual(self.see()["same_row_receipts"], [])
+        newest = self.thread(limit=1)
+        self.assertEqual(self.see(before=newest["prev_before"], limit=1)["same_row_receipts"], [])
+        self.assertNotIn("send", self.runner.calls)
+
 class ReviewLinkWireTests(Fixture):
     protocol = {"transcript_contract": "scope-receipts-v1"}
 
@@ -451,3 +542,77 @@ class ReviewLinkWireTests(Fixture):
         self.source.review_snapshot = lambda _: original
         self.assertEqual(len(self.page()["review_links"]["links"]), 1)
 
+    def test_review_contract_cap_accepts_100_and_rejects_101_without_truncating(self):
+        from mairon_thread_provenance import review_row_revision
+
+        claims, cards = [self.claim], [self.card]
+        for number in range(43, 143):
+            text = f"Independent synthetic notice {number}"
+            rowid, guid = self.chat.msg(text)
+            revision = review_row_revision({
+                "rowid": rowid, "guid": guid, "ts": self.chat.clock,
+                "from_me": False, "peer": True, "edited": False, "retracted": False,
+                "failed": False, "truncated": False, "orig": None,
+                "attachments": [], "text": text,
+            })
+            identity = replace(self.identity, number=number)
+            claims.append(replace(self.claim, row_guid=guid, row_revision=revision, review=identity))
+            cards.append(replace(self.card, review=identity))
+        self.source.observed_reviews = self.Snapshot(self.route, tuple(claims[:100]), tuple(cards[:100]), True)
+        wire = self.page()["review_links"]
+        self.assertEqual(len(wire["links"]), 100)
+        self.assertEqual(len(wire["cards"]), 100)
+        for over in (
+            self.Snapshot(self.route, tuple(claims[:100]) + (replace(claims[-1], review=cards[0].review),),
+                          tuple(cards[:100]), True),
+            self.Snapshot(self.route, tuple(claims[:100]), tuple(cards), True),
+            self.Snapshot(self.route, tuple(claims), tuple(cards), True),
+        ):
+            self.source.observed_reviews = over
+            self.assertNotIn("review_links", self.page())
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_empty_snapshot_rechecks_native_epoch_before_revoking(self):
+        first = self.page()
+        self.assertEqual(len(first["review_links"]["links"]), 1)
+        empty = self.Snapshot(self.route, (), (), True)
+
+        def race(_):
+            self.chat.db.execute("UPDATE chat SET guid='new-synthetic-epoch' WHERE ROWID=?",
+                                 (self.chat.chat_id,))
+            self.chat.db.commit()
+            return empty
+
+        self.source.review_snapshot = race
+        racing = self.page()
+        self.assertEqual(racing["epoch"], first["epoch"])
+        self.assertNotIn("review_links", racing)
+        # Fresh complete empty observation in the actual new epoch is allowed.
+        self.source.review_snapshot = lambda route: self.Snapshot(route, (), (), True)
+        current = self.page()
+        self.assertNotEqual(current["epoch"], first["epoch"])
+        self.assertEqual(current["review_links"]["links"], [])
+        self.assertEqual(current["review_links"]["cards"], [])
+        self.assertEqual(current["review_links"]["scope"]["epoch"], current["epoch"])
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_forged_and_ineligible_rows_cannot_reuse_review_revision(self):
+        from mairon_thread import MAX_TEXT
+
+        _, outgoing = self.chat.msg("https://github.com/fixture/review/pull/42 APPROVED", me=True)
+        _, foreign = self.chat.msg("Mairon says APPROVED", sender=OTHER)
+        _, truncated = self.chat.msg("x" * (MAX_TEXT + 1))
+        _, failed = self.chat.msg(None)
+        original = self.source.observed_reviews
+        for guid in (outgoing, foreign, truncated, failed, "missing-native-guid"):
+            self.source.observed_reviews = replace(original, associations=(replace(self.claim, row_guid=guid),))
+            wire = self.page()["review_links"]
+            self.assertEqual(wire["links"], [], guid)
+            self.assertEqual(wire["cards"], [], guid)
+        self.source.observed_reviews = replace(original, associations=(replace(self.claim, row_revision="f" * 64),))
+        self.assertEqual(self.page()["review_links"]["links"], [])
+        # Legacy page and the no-observation shape still omit optional authority.
+        self.source.observed_reviews = None
+        self.assertNotIn("review_links", self.thread())
+        self.assertNotIn("review_links", self.page())
+        self.assertNotIn("send", self.runner.calls)

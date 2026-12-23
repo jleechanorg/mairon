@@ -345,20 +345,39 @@ class TranscriptProof:
         # recorded, sealed mappings survive ambiguous later observations.
         logical = {}
         canonical = {}
+        events = {}
         for a in accepted:
             logical[a.direction, a.logical_id] = 1 + logical.get((a.direction, a.logical_id), 0)
             canonical[a.guid] = 1 + canonical.get(a.guid, 0)
+            events[a.event] = 1 + events.get(a.event, 0)
         with closing(self._connect()) as db, db:
+            # Compare and reserve provider events under the same write transaction.
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS associations (
                 binding TEXT, epoch TEXT, direction TEXT, logical_id TEXT, guid TEXT,
                 event TEXT, ledger_hash TEXT, seal TEXT,
                 PRIMARY KEY (binding, epoch, direction, logical_id),
                 UNIQUE (binding, epoch, guid)
             )""")
+            db.execute("CREATE INDEX IF NOT EXISTS scoped_association_event ON associations(binding, epoch, event)")
+            # An altered persisted event could otherwise release its original
+            # reservation and let a replay create a different sealed receipt.
+            # Validate the entire scoped journal before trusting any reservation.
+            for values in db.execute(
+                "SELECT direction,logical_id,guid,event,ledger_hash,seal FROM associations WHERE binding=? AND epoch=?",
+                (scope.binding, scope.epoch),
+            ):
+                if not isinstance(values[-1], str) or not hmac.compare_digest(values[-1], self._seal(key, scope, values[:-1])):
+                    return []
             for a in accepted:
                 row = rows.get(a.guid)
                 if (logical[a.direction, a.logical_id] != 1 or canonical[a.guid] != 1
-                        or row is None or (a.direction == "out") != row):
+                        or events[a.event] != 1 or row is None or (a.direction == "out") != row):
+                    continue
+                # An event is one immutable observation, not a reusable receipt
+                # for another logical ID or native GUID (including after restart).
+                if db.execute("SELECT 1 FROM associations WHERE binding=? AND epoch=? AND event=? LIMIT 1",
+                              (scope.binding, scope.epoch, a.event)).fetchone():
                     continue
                 values = (a.direction, a.logical_id, a.guid, a.event, a.ledger_digest)
                 db.execute("INSERT INTO associations VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
@@ -369,7 +388,10 @@ class TranscriptProof:
                 chunk = guids[offset:offset + 300]
                 recorded.extend(db.execute(
                     "SELECT direction,logical_id,guid,event,ledger_hash,seal FROM associations "
-                    "WHERE binding=? AND epoch=? AND guid IN (" + ",".join("?" for _ in chunk) + ")",
+                    "WHERE binding=? AND epoch=? AND guid IN (" + ",".join("?" for _ in chunk) + ") "
+                    "AND NOT EXISTS (SELECT 1 FROM associations other "
+                    "WHERE other.binding=associations.binding AND other.epoch=associations.epoch "
+                    "AND other.event=associations.event AND other.guid<>associations.guid)",
                     (scope.binding, scope.epoch, *chunk),
                 ))
         return [a for a in recorded if isinstance(a[-1], str) and hmac.compare_digest(a[-1], self._seal(key, scope, a[:-1]))
@@ -397,10 +419,11 @@ class TranscriptProof:
                 return None
             snapshot = self.source.snapshot(scope)
             if (type(snapshot) is not ProviderSnapshot or snapshot.scope != scope
+                    or type(snapshot.associations) is not tuple
                     or len(snapshot.associations) > MAX_SCOPE_ASSOCIATIONS
                     or self.scope(key, peer, epoch) != scope):
                 return None
-            claims = {a for a in snapshot.associations if _valid_claim(a, scope)}
+            claims = [a for a in snapshot.associations if _valid_claim(a, scope)]
             # All same-scope claims participate in ambiguity checks, even if a
             # row is outside the requested window or native ingestion is late.
             verified_rows = lookup({a.guid for a in claims})

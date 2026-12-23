@@ -276,6 +276,24 @@ final class ConversationUITests: XCTestCase {
         }
     }
 
+    func testStaleCompactReviewDoesNotClaimDecisionOrEvidence() {
+        let app = fixtureApp("stale")
+        openTab(app, "Cards")
+        let row = app.descendants(matching: .any)["review-card-row-example/review#42@" + reviewSHA].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let decision = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Decision unavailable")).firstMatch
+        XCTAssertTrue(decision.waitForExistence(timeout: 5) || row.label.contains("Decision unavailable"))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Decision requested")).firstMatch.exists)
+        XCTAssertFalse(row.label.contains("Decision requested"))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Evidence supplied · see review details")).firstMatch.exists)
+        XCTAssertFalse(row.label.contains("Evidence supplied · see review details"))
+        row.tap()
+        XCTAssertEqual(label(app, "review-card-revision"), reviewSHA)
+        XCTAssertTrue(app.staticTexts["review-card-evidence-unavailable"].exists)
+        XCTAssertFalse(app.buttons["Approve this revision"].exists)
+        XCTAssertFalse(app.buttons["Request changes"].exists)
+    }
+
     func testReviewCardBindsLinkEvidenceAndDecisionToHeadSHA() {
         let app = fixtureApp("populated")
         openTab(app, "Cards")

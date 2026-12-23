@@ -754,7 +754,10 @@ private struct ConversationWorkspace: View {
             NavigationLink {
                 reviewDetail(card, source: source)
             } label: {
-                CompactLiveReviewCard(card: card).padding(.vertical, 5)
+                let selection = LiveReviewDetailSelection(selected: card, selectedSource: source,
+                    cards: cards, loadedSource: reviewSource, configuredSource: configuredReviewSource,
+                    fresh: reviewsFresh)
+                CompactLiveReviewCard(card: card, current: selection.current).padding(.vertical, 5)
             }
             .accessibilityIdentifier("review-card-row-\(card.id)")
         }

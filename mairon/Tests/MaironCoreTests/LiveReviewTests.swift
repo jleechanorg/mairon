@@ -102,6 +102,35 @@ final class LiveReviewTests: XCTestCase {
         XCTAssertEqual(payload["action"] as? String, "approve")
     }
 
+    func testHistoricalCompactReviewMasksProofAndDecisionWithoutErasingReportedFacts() throws {
+        let card = try reviewCard(["verdict": "WITHHELD", "needsDecision": true,
+            "keyDetail": "Historical detail", "prodLoc": ["added": 0, "deleted": 2],
+            "blockers": [["kind": "hold", "label": "Review required"]]])
+        let source = LiveReviewSource(origin: "https://example.test", pairing: "fixture")
+        let selections = [
+            LiveReviewDetailSelection(selected: card, selectedSource: source, cards: [card],
+                loadedSource: source, configuredSource: source, fresh: true),
+            LiveReviewDetailSelection(selected: card, selectedSource: source, cards: [card],
+                loadedSource: source, configuredSource: source, fresh: false),
+            LiveReviewDetailSelection(selected: card, selectedSource: source, cards: [card],
+                loadedSource: source, configuredSource: .init(origin: source.origin, pairing: "changed"), fresh: true),
+            LiveReviewDetailSelection(selected: card, selectedSource: source, cards: [card, card],
+                loadedSource: source, configuredSource: source, fresh: true)
+        ]
+        for (index, selection) in selections.enumerated() {
+            let current = index == 0
+            XCTAssertEqual(selection.current, current)
+            let facts = LiveReviewPresentation(card: selection.card, current: selection.current)
+            XCTAssertTrue(facts.decision.hasSuffix(current ? "Decision requested" : "Decision unavailable"))
+            XCTAssertEqual(facts.proof, current ? "Evidence supplied · see review details" : "unknown")
+            XCTAssertEqual(facts.reportedVerdict, "WITHHELD")
+            XCTAssertEqual(facts.keyDetail, "Historical detail")
+            XCTAssertEqual(facts.prodLOC, "+0 / −2")
+            XCTAssertEqual(facts.blockers.first?.label, "Review required")
+        }
+        XCTAssertEqual(LiveReviewPresentation(card: card), LiveReviewPresentation(card: card, current: true))
+    }
+
     func testNullProdLocRemainsUnknownAndExplicitZeroRemainsZero() throws {
         XCTAssertNil(try reviewCard(["prodLoc": NSNull()]).prodLoc)
         let zero = try reviewCard(["prodLoc": ["added": 0, "deleted": 0]])

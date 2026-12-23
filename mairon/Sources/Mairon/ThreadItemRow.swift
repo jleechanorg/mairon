@@ -168,9 +168,10 @@ struct ThreadItemRow: View {
 /// Shared display-only card. Existing verified review navigation owns proof and decisions.
 struct CompactLiveReviewCard: View {
     let card: LiveCard
+    var current: Bool = true
 
     var body: some View {
-        let summary = LiveReviewPresentation(card: card)
+        let summary = LiveReviewPresentation(card: card, current: current)
         VStack(alignment: .leading, spacing: 7) {
             field("Decision", summary.decision)
             if let verdict = summary.reportedVerdict {

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { threadMedia } from "./api";
 import { ChatLinkText } from "./ChatLinkText";
+import { reviewFacts, type Card } from "./model";
 import { orderVisibleThreadRows, reactionChips, trackLabel, turnDeliveryLabel } from "./chatState";
 import type { ChatTurn, ThreadAttachment, ThreadItem } from "./chatState";
 
@@ -137,6 +138,7 @@ export function ThreadMessages({
   canRevealQuote,
   onRevealQuote,
   depthByGUID,
+  reviewCard,
 }: {
   items: ThreadItem[];
   visibleTurns: ChatTurn[];
@@ -146,6 +148,7 @@ export function ThreadMessages({
   canRevealQuote?: (guid: string) => boolean;
   onRevealQuote?: (guid: string) => void;
   depthByGUID?: ReadonlyMap<string, number>;
+  reviewCard?: (row: ThreadItem) => Card | undefined;
   retractedGUIDs?: readonly string[];
   lane: string;
   laneName: string;
@@ -184,6 +187,8 @@ export function ThreadMessages({
         const { item } = row;
         const canOpen = onReply && canReply?.(item.guid) && !item.retracted;
         const depth = depthByGUID?.get(item.guid);
+        const card = !item.retracted && !item.from_me ? reviewCard?.(item) : undefined;
+        const facts = card ? reviewFacts(card) : undefined;
         return (
         <div key={item.turn && !item.turn.answers ? "t:" + item.turn.id : "g:" + item.guid} className="chat-exchange"
           data-thread-depth={depth} style={depth && depth > 1 ? {boxSizing: "border-box", paddingInline: Math.min(depth - 1, 4) * 16} : undefined}>
@@ -238,6 +243,22 @@ export function ThreadMessages({
                   {item.truncated ? item.text + "…" : <ChatLinkText text={item.text} />}
                 </span>
               )
+            )}
+            {card && facts && (
+              <section className="chat-review-card" aria-label="Verified review context" data-testid="inline-review-card">
+                <strong>{card.title}</strong>
+                <small>{card.repository} · #{card.number} · {card.head.slice(0, 12)} · {card.workflow}</small>
+                <span className="review-facts">
+                  <span>Decision: {facts.decision}</span>
+                  <span>Proof: {facts.proof}</span>
+                  <span>Key technical detail: {facts.keyDetail}</span>
+                  <span>Prod LOC: {facts.prodLoc}</span>
+                  {facts.blockers.map((blocker, index) => (
+                    <span className="review-blocker" key={index}>{blocker.kind}: {blocker.label}</span>
+                  ))}
+                </span>
+                <small>Read-only context · Decisions stay in Work.</small>
+              </section>
             )}
             {!item.retracted &&
               item.attachments.map((attachment) => (

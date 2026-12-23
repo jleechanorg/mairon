@@ -19,6 +19,7 @@ import {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -29,6 +30,7 @@ import { ChatLinkText } from "./ChatLinkText";
 import { ImagePreview, ThreadMessages } from "./ThreadMessages";
 import { projectReadback, readVerifiedReplyPage } from "./syncedReplyReadback";
 import type { NegotiatedReadback, VerifiedReplyPage } from "./syncedReplyReadback";
+import { ReviewLinkSession, prepareThreadPage, reviewCardFor, type ReviewBindings, type ReviewRequest } from "./reviewLinkSession";
 import {
   deliveryCause,
   ChatReplyTarget,
@@ -47,9 +49,7 @@ import {
   loadComposer,
   loadThread,
   loadTurns,
-  mergeThread,
   mergeTurn,
-  parseThreadPage,
   saveComposer,
   saveThread,
   saveTurns,
@@ -100,6 +100,12 @@ const POLL_MAX = 30000;
 const POLL_ERROR_MIN = 2000;
 const THREAD_LANE = "instinct";
 const THREAD_STALE_MS = 60_000;
+function laneReviewRoute(entry?: Lane): string {
+  const scope = entry?.transcript_scope;
+  return JSON.stringify([entry?.revision, entry?.online, entry?.threaded_replies, scope?.contract,
+    scope?.lane, scope?.account, scope?.conversation, scope?.epoch, scope?.revision,
+    scope?.pairingGeneration, scope?.provenanceBinding]);
+}
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -381,6 +387,8 @@ export default function Chat({ icon }: { icon: string }) {
   // Only a live accepted timeline page can authorize a separately fetched receipt.
   const timelineAuthority = useRef<{ epoch: string | null; generation: number }>({epoch: null, generation: 0});
   const [liveTimeline, setLiveTimeline] = useState(timelineAuthority.current);
+  const reviewSession = useRef(new ReviewLinkSession());
+  const [reviewBindings, setReviewBindings] = useState<ReviewBindings>(() => reviewSession.current.clear());
   const needsNewest = useRef<false | "anchor" | "reset">(false);
   const [syncedProof, setSyncedProof] = useState<{ request: string; page: VerifiedReplyPage; generation: number } | null>(null);
   const [syncedSelection, setSyncedSelection] = useState<{ guid: string; key: string } | null>(null);
@@ -433,6 +441,10 @@ export default function Chat({ icon }: { icon: string }) {
             provenanceBinding, revision: receiptRevision};
   }, [relayReachable, threadMode, savedOpen, lane?.online, lane?.threaded_replies, lane?.revision,
       account, conversation, epoch, pairingGeneration, provenanceBinding, receiptRevision, receiptContract, receiptLane]);
+  const cardForRow = (row: ThreadItem) => liveTimeline.epoch === thread.epoch &&
+    timelineAuthority.current === liveTimeline
+    ? reviewCardFor(reviewBindings, row, currentScope, thread.epoch, thread.retractedGUIDs ?? [])
+    : undefined;
   const activeProof = syncedProof?.generation === liveTimeline.generation ? syncedProof : null;
   const syncedProjection = useMemo(() => projectReadback({
     rows: threadItems, withdrawnGUIDs: thread.retractedGUIDs ?? [],
@@ -440,6 +452,8 @@ export default function Chat({ icon }: { icon: string }) {
     currentScope, newestRequest: activeProof?.request ?? "", verifiedPage: activeProof?.page ?? null,
   }), [currentScope, activeProof, thread.epoch, thread.retractedGUIDs, threadItems, liveTimeline]);
   const scopeKey = currentScope ? JSON.stringify(currentScope) : null;
+  const reviewRouteKey = JSON.stringify([selectedLane, threadSupported, savedOpen, relayReachable, laneReviewRoute(lane)]);
+  const lastReviewScopeKey = useRef<string | null>(null);
   const syncedTarget = syncedSelection && scopeKey && syncedSelection.key === JSON.stringify([scopeKey, syncedSelection.guid]) &&
     syncedProjection.replyTargets.has(syncedSelection.guid) ? threadItems.find(item => item.guid === syncedSelection.guid) : undefined;
   const syncedDescendants = useMemo(() => {
@@ -609,27 +623,46 @@ export default function Chat({ icon }: { icon: string }) {
     timelineAuthority.current = denied;
     setLiveTimeline(denied);
     setSyncedProof(null);
+    setReviewBindings(reviewSession.current.clear());
     setThreadStale(true);
   }, []);
 
-  const applyThread = useCallback((raw: unknown, mode: ThreadMode) => {
-    const page = parseThreadPage(raw);
+  useLayoutEffect(() => {
+    const cleared = reviewSession.current.bind(currentScope, reviewRouteKey);
+    if (cleared) setReviewBindings(cleared);
+    // A newly negotiated scope may have the same epoch as the legacy cache or
+    // previous pairing. Its first snapshot must not bind rows from that cache.
+    if (scopeKey && scopeKey !== lastReviewScopeKey.current) {
+      needsNewest.current = "reset";
+      threadRef.current = emptyThread();
+      clearThread();
+      setThread(threadRef.current);
+      invalidateTimeline();
+    }
+    lastReviewScopeKey.current = scopeKey;
+  }, [currentScope, scopeKey, reviewRouteKey, invalidateTimeline]);
+  useLayoutEffect(() => () => { reviewSession.current.bind(null, "unmounted"); }, []);
+
+  const applyThread = useCallback((raw: unknown, mode: ThreadMode, reviewRequest: ReviewRequest) => {
     const state = threadRef.current;
-    if (page.stale || page.reset || (mode !== "newest" && state.epoch !== null && state.epoch !== page.epoch)) {
+    const prepared = prepareThreadPage(raw, state, mode, reviewRequest, reviewSession.current, needsNewest.current === "reset");
+    if (prepared.kind === "ignored") return "ignored";
+    const {page} = prepared;
+    if (prepared.kind === "invalid") {
       // A same-epoch stale read is incomplete, not a rejected cursor. Anchor
       // to regain authority, then drain the original forward cursor to avoid gaps.
       needsNewest.current = needsNewest.current === "reset" || page.reset || state.epoch !== page.epoch
         ? "reset" : "anchor";
       invalidateTimeline();
-      return false;
+      return "invalid";
     }
-    // Discard cursors only for a true reset or replacement epoch.
-    const next = mergeThread(needsNewest.current === "reset" && mode === "newest"
-      ? {...state, after: null, before: null, hasEarlier: false} : state, page, mode);
+    const {next} = prepared;
     if (mode === "newest") needsNewest.current = false;
     threadRef.current = next;
     setThread(next);
     saveThread(next);
+    const binding = reviewSession.current.accept(raw, page, threadList(next), reviewRequest, mode === "before");
+    if (binding) setReviewBindings(binding);
     if (mode !== "before") {
       const authority = timelineAuthority.current;
       if (authority.epoch !== page.epoch) {
@@ -639,7 +672,7 @@ export default function Chat({ icon }: { icon: string }) {
         setSyncedProof(null);
       }
     }
-    return true;
+    return "applied";
   }, [invalidateTimeline]);
 
   useEffect(() => {
@@ -658,13 +691,15 @@ export default function Chat({ icon }: { icon: string }) {
         }
         const cursor = threadRef.current.after;
         const mode: ThreadMode = catchUp || needsNewest.current || !cursor ? "newest" : "after";
+        const reviewRequest = reviewSession.current.request();
         try {
           const page = await chat<unknown>({
             op: "thread", lane: THREAD_LANE, limit: catchUp ? 200 : 100,
+            ...(reviewRequest.scope ? { transcript_contract: "scope-receipts-v1" } : {}),
             ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
           }, signal);
           if (signal.aborted) break;
-          if (!applyThread(page, mode)) {
+          if (applyThread(page, mode, reviewRequest) !== "applied") {
             await pause(POLL_ERROR_MIN, signal);
             continue;
           }
@@ -674,6 +709,7 @@ export default function Chat({ icon }: { icon: string }) {
           setThreadStale(false);
         } catch (error) {
           if (signal.aborted) break;
+          if (!reviewSession.current.owns(reviewRequest)) continue;
           invalidateTimeline();
           const failure = error as { status?: number; body?: { error?: string } };
           if (failure.status === 400 && failure.body?.error === "invalid operation") {
@@ -724,12 +760,14 @@ export default function Chat({ icon }: { icon: string }) {
     const cursor = threadRef.current.before;
     if (!cursor || loadingEarlier || needsNewest.current) return;
     const authority = timelineAuthority.current;
+    const reviewRequest = reviewSession.current.request();
     setLoadingEarlier(true);
     try {
-      const raw = await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100 });
-      if (authority === timelineAuthority.current) applyThread(raw, "before");
+      const raw = await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100,
+        ...(reviewRequest.scope ? { transcript_contract: "scope-receipts-v1" } : {}) });
+      if (authority === timelineAuthority.current) applyThread(raw, "before", reviewRequest);
     } catch {
-      if (authority === timelineAuthority.current) invalidateTimeline();
+      if (authority === timelineAuthority.current && reviewSession.current.owns(reviewRequest)) invalidateTimeline();
     } finally {
       setLoadingEarlier(false);
     }
@@ -787,6 +825,14 @@ export default function Chat({ icon }: { icon: string }) {
       const next = decodeCompleteLanes(result);
       fullReady = true;
       scopeRequest.abort();
+      // Close the request fence synchronously, before React commits new route
+      // discovery. No late old response may repopulate the changed timeline.
+      const beforeInstinct = currentLanes.current.find(entry => entry.id === THREAD_LANE);
+      const afterInstinct = next.find(entry => entry.id === THREAD_LANE);
+      if (laneReviewRoute(beforeInstinct) !== laneReviewRoute(afterInstinct)) {
+        const cleared = reviewSession.current.bind(null, "discovery-changed");
+        if (cleared) setReviewBindings(cleared);
+      }
       const changed = new Set(currentLanes.current.filter((old) => old.id !== THREAD_LANE &&
         old.revision !== next.find((entry) => entry.id === old.id)?.revision).map((old) => old.id));
       currentLanes.current = next;
@@ -812,6 +858,8 @@ export default function Chat({ icon }: { icon: string }) {
         // evidence that any other lane is online, offline, or even configured.
         setLaneError("Couldn’t check the other destinations. Retry to refresh the list.");
       } else {
+        const cleared = reviewSession.current.bind(null, "discovery-unavailable");
+        if (cleared) setReviewBindings(cleared);
         setRelayReachable(false);
         setLaneError(request.signal.aborted
           ? "Checking destinations timed out. Retry when the relay is available."
@@ -1755,6 +1803,7 @@ export default function Chat({ icon }: { icon: string }) {
               {threadMode ? (
                 <ThreadMessages
                   items={[...syncedProjection.topLevel]}
+                  reviewCard={cardForRow}
                   canReply={guid => syncedProjection.replyTargets.has(guid)}
                   onReply={openSyncedReply}
                   canRevealQuote={guid => quoteOwner(guid) !== undefined}
@@ -1779,12 +1828,12 @@ export default function Chat({ icon }: { icon: string }) {
           <>
             <section aria-label="Original message" className="chat-synced-thread__original">
               <h3>Original message</h3>
-              <ThreadMessages items={[syncedTarget]} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
+              <ThreadMessages items={[syncedTarget]} reviewCard={cardForRow} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
                 visibleTurns={[]} renderTurn={() => null} />
             </section>
             <section aria-label="Thread replies" className="chat-synced-thread__replies">
               <h3>Replies</h3>
-              <ThreadMessages items={syncedDescendants.rows} depthByGUID={syncedDescendants.depth}
+              <ThreadMessages items={syncedDescendants.rows} reviewCard={cardForRow} depthByGUID={syncedDescendants.depth}
                 retractedGUIDs={thread.retractedGUIDs} lane={THREAD_LANE} laneName={lane?.name ?? "Conversation"}
                 visibleTurns={[]} renderTurn={() => null} />
             </section>

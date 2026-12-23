@@ -970,3 +970,14 @@
 .chat-synced-thread__note { margin-bottom: 0; font-size: .8rem; }
 .chat-synced-reply-menu { padding: .3rem; background: white; border: 1px solid #bfcac7; border-radius: 6px; color: #101917; }
 .chat-synced-reply-menu button { padding: .25rem .55rem; }
+
+.chat-review-card {
+  display: grid;
+  gap: 6px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 10px;
+  margin-block: 8px;
+  overflow-wrap: anywhere;
+}
+.chat-review-card small { font-size: 12px; }

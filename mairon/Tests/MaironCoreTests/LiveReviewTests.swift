@@ -131,6 +131,38 @@ final class LiveReviewTests: XCTestCase {
         XCTAssertEqual(LiveReviewPresentation(card: card), LiveReviewPresentation(card: card, current: true))
     }
 
+    func testDecisionRevalidationRejectsSamePairChangedEligibilityBeforeSend() throws {
+        let requested = try reviewCard(["needsDecision": true])
+        let source = LiveReviewSource(origin: "https://example.test", pairing: "fixture")
+        func select(_ cards: [LiveCard], fresh: Bool = true, active: Bool = true,
+                    configured: LiveReviewSource? = nil) -> LiveCard? {
+            LiveReviewDetailSelection(selected: requested, selectedSource: source,
+                cards: cards, loadedSource: source, configuredSource: configured ?? source,
+                fresh: fresh).decisionCard(active: active)
+        }
+        // A tap sees a valid request, then a same-pair refresh or foreground
+        // transition changes it before the queued send starts.
+        XCTAssertEqual(select([requested]), requested)
+        XCTAssertNil(select([requested], fresh: false))
+        XCTAssertNil(select([requested], active: false))
+        XCTAssertNil(select([]))
+        XCTAssertNil(select([requested, requested]))
+        XCTAssertNil(select([requested], configured: .init(origin: source.origin, pairing: "changed")))
+        let changedCards: [[String: Any]] = [
+            ["needsDecision": false],
+            ["needsDecision": true, "decisions": false],
+            ["needsDecision": true, "decision": "approve"],
+            ["needsDecision": true, "decision": " "],
+            ["needsDecision": true, "workflow": "different"],
+            ["needsDecision": true, "head": String(repeating: "b", count: 40)]
+        ]
+        for changed in changedCards {
+            XCTAssertNil(select([try reviewCard(changed)]))
+        }
+        let updated = try reviewCard(["needsDecision": true, "verdict": "WITHHELD"])
+        XCTAssertEqual(select([updated]), updated) // display-only verdict is not authority
+    }
+
     func testReviewRefreshFenceRejectsDelayedPreBackgroundCompletion() throws {
         var fence = LiveReviewRefreshFence()
         let beforeBackground = try XCTUnwrap(fence.begin(active: true))

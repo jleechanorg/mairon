@@ -782,6 +782,7 @@ private struct ConversationWorkspace: View {
 
     /// Bound to the live snapshot even after the navigation link is opened.
     private struct LiveReviewDetail: View {
+        @Environment(\.scenePhase) private var scenePhase
         @State private var selected: LiveCard
         @State private var selectedSource: LiveReviewSource?
         @Binding var cards: [LiveCard]
@@ -826,9 +827,8 @@ private struct ConversationWorkspace: View {
         private func requestDecision(_ action: DecisionAction) {
             // Recheck at the tap, not just when the button was created.
             let current = selection
-            guard current.current, current.card.needsDecision, current.card.decisions,
-                  current.card.decision == nil else { return }
-            onDecide(action, current.card)
+            guard let card = current.decisionCard(active: scenePhase == .active) else { return }
+            onDecide(action, card)
         }
 
         var body: some View {
@@ -878,17 +878,23 @@ private struct ConversationWorkspace: View {
     }
 
     private func decide(_ action: DecisionAction, _ card: LiveCard) {
-        guard reviewsFresh, card.needsDecision, card.decisions, card.decision == nil,
-              !deciding, let bridge = InstinctChatClient.paired(), bridge.origin == reviewOrigin,
+        guard !deciding, let bridge = InstinctChatClient.paired(), bridge.origin == reviewOrigin,
               let source = reviewSource,
               source == LiveReviewSource(origin: bridge.origin, pairing: bridge.currentReplyPairing),
-              source == configuredReviewSource else { return }
+              let current = LiveReviewDetailSelection(selected: card, selectedSource: source,
+                  cards: cards, loadedSource: reviewSource, configuredSource: configuredReviewSource,
+                  fresh: reviewsFresh).decisionCard(active: scenePhase == .active) else { return }
         deciding = true
-        decidingID = card.id
+        decidingID = current.id
         Task {
             defer { deciding = false }
             do {
-                guard source == reviewSource, source == configuredReviewSource else { return }
+                // The Task may begin after a refresh or scene change. Rebind to
+                // the current unique identity and eligibility before dispatch.
+                guard source == LiveReviewSource(origin: bridge.origin, pairing: bridge.currentReplyPairing),
+                      let card = LiveReviewDetailSelection(selected: current, selectedSource: source,
+                          cards: cards, loadedSource: reviewSource, configuredSource: configuredReviewSource,
+                          fresh: reviewsFresh).decisionCard(active: scenePhase == .active) else { return }
                 if let previous = try await bridge.decide(action, card: card, expectedPairing: source.pairing) {
                     let result = previous == .approve ? "Approved" : "Changes requested"
                     decisionNotice = "\(result) previously for \(card.head.prefix(12)). No new decision was recorded."

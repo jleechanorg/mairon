@@ -1,0 +1,106 @@
+name: Review UX preflight 0838
+on:
+  push:
+    branches: [test/jlc-wa-review-ux-0838]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-and-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = f0e378dca39691959d200eb53f81a6a49c8842d6
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/review-ux-preflight.yml
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Test approval extensions
+        run: |
+          node extensions/shared/sync.js --check
+          node --test extensions/shared/test/*.test.js \
+            extensions/dot-auto-approve/test/*.test.mjs \
+            extensions/duet-auto-approve/test/*.test.mjs \
+            extensions/gemini-agent-auto-approve/test/*.test.js \
+            extensions/muse-auto-approve/test/*.test.js \
+            extensions/whatsapp-nudger/test/*.test.js \
+            extensions/telegram-nudger/test/*.test.js
+      - name: Build and test desktop UI
+        working-directory: mairon/desktop
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+      - name: Test mounted review UX in isolated Chromium
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.51.0
+          mkdir -p "$RUNNER_TEMP/review-ux"
+          python mairon/desktop/tests/browser_synced_parent.py --repo "$GITHUB_WORKSPACE" --case review-drawer --case review-visibility --screenshot-dir "$RUNNER_TEMP/review-ux"
+      - name: Retain synthetic review drawer screenshots
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: review-ux-synthetic
+          path: ${{ runner.temp }}/review-ux/*.png
+          retention-days: 2
+          if-no-files-found: error
+      - name: Test desktop proxy and integration tools
+        run: |
+          python -m unittest discover -s tests -p 'test_mairon_*.py'
+          python -m unittest mairon.desktop.test_server
+          python3 -m unittest discover -s tests -p test_heartbeat_cli_probes.py -v
+      - name: Check skill budgets and model metadata
+        run: |
+          python3 scripts/skill_lint_check.py .claude/skills --max-lines 300
+          python3 -m unittest discover -s tests -p test_skill_lint_check.py -v
+          python3 -m unittest discover -s tests -p test_skill_model_eval.py -v
+      - name: Test Rust runtime
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml
+      - name: Test Rust bus offline
+        run: cargo +1.89.0 test --locked --offline --manifest-path mairon/bus/Cargo.toml
+
+  iphone-simulator:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = f0e378dca39691959d200eb53f81a6a49c8842d6
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/review-ux-preflight.yml
+      - name: Test Swift package
+        run: |
+          xcodebuild -version
+          rustup toolchain install 1.89.0 --profile minimal
+          bash mairon/Tests/run_native_review_wire_synthetic.sh
+          bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Build and run offline launch and reply smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sim="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d.get("isAvailable") and d["name"] == "iPhone 17"))')"
+          sim_arch="$(uname -m)"
+          xcodebuild test -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination "platform=iOS Simulator,id=$sim,arch=$sim_arch" -parallel-testing-enabled NO \
+            -only-testing:MaironUITests/ConversationUITests/testChatIsFirstAndSelectedOnLaunch \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionSendsFlatAndKeepsAssociationOnLane \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionFocusesIntendedComposerWithoutTap \
+            ARCHS="$sim_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO

@@ -132,6 +132,16 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         legacy, verified = ({**view, "items": [*view["items"], quote_row]} for view in (legacy, verified))
     requests = []
     browser_sends = []
+    browser_decisions = []
+    review_media = []
+    review_reads = []
+    review_drawer_phase = "ready"
+    drawer_card = {"repository": "example/repo", "number": 7, "head": "a" * 40,
+                   "workflow": "review", "title": "Original review revision", "url": "https://github.com/example/repo/pull/7",
+                   "decisions": True, "needsDecision": True, "decision": " ",
+                   "evidence": ["Synthetic old receipt"],
+                   "media": [{"lane": "instinct", "turnID": "synthetic-review-turn",
+                              "attachments": [{"kind": "image", "id": "old-proof", "label": "Synthetic old proof"}]}]}
     external = []
     errors = []
     served_verified = []
@@ -213,7 +223,24 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             if lane_reads == 2:
                 refresh_started.set()
         elif op == "reviews":
-            await request.fulfill(json={"cards": [], "history": [], "errors": []})
+            if mode == "review-drawer":
+                review_reads.append(review_drawer_phase)
+                if review_drawer_phase == "stale":
+                    await request.fulfill(status=503, json={"error": "synthetic review refresh unavailable"})
+                else:
+                    cards = [drawer_card]
+                    if review_drawer_phase == "replaced":
+                        cards = [{**drawer_card, "head": "b" * 40, "title": "Replacement review revision",
+                                  "evidence": ["Synthetic replacement receipt"], "media": []}]
+                    await request.fulfill(json={"cards": cards, "history": [], "errors": []})
+            else:
+                await request.fulfill(json={"cards": [], "history": [], "errors": []})
+        elif op == "media" and mode == "review-drawer":
+            review_media.append(body)
+            await request.fulfill(status=503, json={"error": "synthetic media unavailable"})
+        elif op == "decide":
+            browser_decisions.append(body)
+            await request.fulfill(status=409, json={"error": "this fixture cannot decide"})
         elif op == "thread":
             requests.append(body.get("transcript_contract"))
             if mode == "review-visibility":
@@ -364,12 +391,61 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                     document.dispatchEvent(new Event('visibilitychange'));
                 };
             """)
+        if mode == "review-drawer":
+            await page.clock.install()
         await page.goto(base)
+        if mode == "review-drawer":
+            await page.get_by_role("button", name="Cards", exact=True).click()
+            await page.get_by_role("button", name=re.compile("Original review revision")).click()
+            drawer = page.get_by_role("dialog")
+            await expect(drawer).to_contain_text("Decision: Decision unavailable")
+            await expect(drawer).to_contain_text("Proof: Evidence supplied")
+            await expect(drawer.get_by_text("Synthetic old receipt", exact=True)).to_be_visible()
+            await expect(drawer.get_by_role("button", name="Media unavailable · Retry")).to_be_visible()
+            await expect(drawer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+            await expect(drawer.get_by_role("button", name="Request changes", exact=True)).to_have_count(0)
+            assert len(review_media) == 1 and review_media[0]["attachment"] == "old-proof"
+            if screenshot_dir:
+                await page.screenshot(path=screenshot_dir / "review-drawer-current.png")
+
+            # The real periodic refresh fires while its detail drawer is open.
+            # Advance the browser clock deterministically, no external requests.
+            review_drawer_phase = "stale"
+            await page.clock.fast_forward(45000)
+            await expect(drawer).to_contain_text("Historical / unverified review context")
+            await expect(drawer).to_contain_text("Proof: unknown")
+            await expect(drawer.get_by_text("Synthetic old receipt", exact=True)).to_have_count(0)
+            await expect(drawer.get_by_role("button", name="Media unavailable · Retry")).to_have_count(0)
+            await expect(drawer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+            assert review_reads[-1] == "stale" and len(review_media) == 1
+
+            review_drawer_phase = "replaced"
+            await page.clock.fast_forward(45000)
+            await expect(page.get_by_text("Replacement review revision", exact=True)).to_be_visible()
+            await expect(drawer).to_contain_text("Original review revision")
+            await expect(drawer.get_by_text("a" * 40, exact=True)).to_be_visible()
+            await expect(drawer).to_contain_text("Historical / unverified review context")
+            await expect(drawer).to_contain_text("Decision: Decision unavailable")
+            await expect(drawer).to_contain_text("Proof: unknown")
+            await expect(drawer.get_by_text("Synthetic old receipt", exact=True)).to_have_count(0)
+            await expect(drawer.get_by_text("Synthetic replacement receipt", exact=True)).to_have_count(0)
+            await expect(drawer.get_by_role("button", name="Media unavailable · Retry")).to_have_count(0)
+            await expect(drawer.get_by_role("button", name="Request changes", exact=True)).to_have_count(0)
+            assert review_reads[-1] == "replaced" and len(review_media) == 1
+            if screenshot_dir:
+                await page.screenshot(path=screenshot_dir / "review-drawer-historical.png")
+            assert not browser_sends and not browser_decisions and not external and not errors, (browser_sends, browser_decisions, external, errors)
+            print(json.dumps({"case": mode, "pass": True, "blank_decision_unavailable": True,
+                              "stale_proof_removed": True, "replacement_identity_not_adopted": True,
+                              "media_calls_before_stale": 1, "media_calls_total": len(review_media),
+                              "browser_send_calls": len(browser_sends), "browser_decide_calls": len(browser_decisions)}), flush=True)
+            return True
         if mode == "review-visibility":
             await page.get_by_role("button", name="Chat", exact=True).click()
             row = page.locator('[data-guid="fixture-generic-incoming"]')
             inline = row.get_by_test_id("inline-review-card")
             await expect(inline).to_contain_text("Old review fixture")
+            await expect(row.get_by_text("Synthetic duplicated answer", exact=True)).to_be_visible()
             await expect(inline).to_contain_text("Decision: Read only")
             await expect(inline).to_contain_text("Reported verdict: APPROVED")
             await expect(inline).to_contain_text("Proof: unknown")
@@ -384,6 +460,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                 await expect(inline).to_have_count(0)
                 await expect(reply_action).to_have_count(0)
                 await expect(row).to_be_visible()
+                await expect(row.get_by_text("Synthetic duplicated answer", exact=True)).to_be_visible()
                 before = len(visibility_reads)
                 await page.wait_for_timeout(200)
                 assert len(visibility_reads) == before, "unexpected hidden transcript reads"
@@ -399,6 +476,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                 await expect(draft).to_have_value("Keep this draft while hidden")
                 release_visibility_new.set()
                 await expect(inline).to_contain_text("Fresh review fixture")
+                await expect(row.get_by_text("Synthetic duplicated answer", exact=True)).to_be_visible()
                 await expect(inline).to_contain_text("Decision: Read only")
                 await expect(inline).to_contain_text("Reported verdict: WITHHELD")
                 await expect(inline).not_to_contain_text("Reported verdict: APPROVED")
@@ -621,7 +699,7 @@ async def run(args):
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
                     for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
-                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback", "review-visibility")):
+                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback", "review-visibility", "review-drawer")):
                         results.append(await browser_case(browser, url, mode,
                                                           nested_pages if mode in ("nested", "quote-jump") else (incoming_pages if mode.startswith("incoming") or mode == "review-visibility" else fixture_pages),
                                                           args.screenshot_dir))

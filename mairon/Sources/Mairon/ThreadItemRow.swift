@@ -15,6 +15,7 @@ struct ThreadItemRow: View {
     var reviewCard: LiveCard? = nil
 
     var body: some View {
+        let content = ThreadReviewRowContent(item: item, boundCard: reviewCard)
         VStack(alignment: item.fromMe ? .trailing : .leading, spacing: 4) {
             if showQuote, let quote = item.replyTo {
                 quoteHeader(quote)
@@ -22,10 +23,7 @@ struct ThreadItemRow: View {
             if item.retracted {
                 Text("Message unsent").font(.callout.italic()).foregroundStyle(.secondary)
                     .accessibilityIdentifier("thread-retracted-\(item.guid)")
-            } else if let reviewCard {
-                CompactLiveReviewCard(card: reviewCard)
-                    .padding(.trailing, 36)
-            } else if let text = item.text, !text.isEmpty {
+            } else if let text = content.text {
                 if item.fromMe {
                     HStack {
                         Spacer(minLength: 40)
@@ -38,6 +36,20 @@ struct ThreadItemRow: View {
                     messageContent(text).font(.body)
                         .padding(.trailing, 36)
                 }
+            }
+            if let card = content.card {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Verified review context").font(.caption.weight(.semibold))
+                    CompactLiveReviewCard(card: card)
+                    if let url = card.pullRequest {
+                        Link("Open pull request", destination: url).font(.caption)
+                            .accessibilityIdentifier("inline-review-details-\(item.guid)")
+                    }
+                    Text("Read-only context · Decisions stay in Work.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.trailing, 36)
+                .accessibilityIdentifier("inline-review-context-\(item.guid)")
             }
             if !item.attachments.isEmpty && !item.retracted {
                 ThreadMedia(

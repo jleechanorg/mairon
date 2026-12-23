@@ -210,6 +210,19 @@ public struct AppReplyLinkSession: Sendable {
     }
 }
 
+/// Display-only row content. The card must already come from the exact
+/// ReviewLinkSession binding; the original authored message is never replaced.
+public struct ThreadReviewRowContent: Sendable {
+    public let text: String?
+    public let card: LiveCard?
+
+    public init(item: ThreadItem, boundCard: LiveCard?) {
+        text = item.retracted ? nil : item.text.flatMap { $0.isEmpty ? nil : $0 }
+        card = !item.retracted && !item.fromMe && !item.isPlaceholder &&
+            !item.guid.hasPrefix("placeholder:") ? boundCard : nil
+    }
+}
+
 /// Optional authenticated live metadata. The relay must supply a complete, exact
 /// scope-bound `review_links` object (scope, links with row_guid and exact review
 /// identity, cards, complete=true). No message text or URL is interpreted as authority.

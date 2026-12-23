@@ -906,6 +906,37 @@ final class ReviewLinkSessionTests: XCTestCase {
         #endif
     }
 
+    func testBoundReviewRowKeepsOriginalAuthoredLinkAndReadOnlyContext() throws {
+        let exact = try page()
+        var session = session()
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        let row = exact.items[0]
+        let bound = try XCTUnwrap(resolve(session, row))
+        let content = ThreadReviewRowContent(item: row, boundCard: bound)
+        XCTAssertEqual(content.text, "https://github.com/example/review/pull/42")
+        XCTAssertEqual(content.card, bound)
+        XCTAssertEqual(content.card?.pullRequest?.absoluteString, content.text)
+
+        let ordinary = ThreadItem(guid: "other", ts: 1, text: content.text)
+        let unbound = ThreadReviewRowContent(item: ordinary, boundCard: resolve(session, ordinary))
+        XCTAssertEqual(unbound.text, content.text)
+        XCTAssertNil(unbound.card)
+        let edited = ThreadItem(guid: row.guid, ts: row.ts, text: "Edited original")
+        let changed = ThreadReviewRowContent(item: edited, boundCard: resolve(session, edited))
+        XCTAssertEqual(changed.text, "Edited original")
+        XCTAssertNil(changed.card)
+        let tombstone = ThreadItem(guid: row.guid, ts: row.ts, text: content.text, retracted: true)
+        let retired = ThreadReviewRowContent(item: tombstone, boundCard: bound)
+        XCTAssertNil(retired.text)
+        XCTAssertNil(retired.card)
+        let outgoing = ThreadItem(guid: "out", ts: 1, fromMe: true, text: "Outgoing")
+        XCTAssertNil(ThreadReviewRowContent(item: outgoing, boundCard: bound).card)
+        session.accept(try page(metadata: false), requestedAt: session.generation, visibleRows: exact.items)
+        let revoked = ThreadReviewRowContent(item: row, boundCard: resolve(session, row))
+        XCTAssertEqual(revoked.text, content.text)
+        XCTAssertNil(revoked.card)
+    }
+
     func testExactUniqueTypedLinkShowsCardWhileLegacyTextNeverInfersOne() throws {
         var session = session()
         let legacy = try page(metadata: false)

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardKey, decisionPayload, requiresHumanDecision, decodeCard, decodeSnapshot, reviewFacts, currentReviewCard } from "../src/model.ts";
+import { cardKey, decisionPayload, requiresHumanDecision, decodeCard, decodeSnapshot, reviewFacts, currentReviewCard, reviewDetailSelection } from "../src/model.ts";
 test("approval retains the full displayed revision", () => {
   const card = {
     repository: "example/project",
@@ -77,9 +77,21 @@ test("supplied media counts as evidence without claiming verified proof", () => 
   assert.equal(reviewFacts(decodeCard({ ...legacy, media: null })).proof, "unknown");
 });
 
-test("decision is consistent with Swift, including whitespace and read-only requests", () => {
+test("present blank decision is unavailable and never becomes a pending request", () => {
   assert.equal(reviewFacts(decodeCard({ ...legacy, decisions: false, needsDecision: true })).decision, "Read only");
-  assert.equal(reviewFacts(decodeCard({ ...legacy, decision: "  ", needsDecision: true })).decision, "Decision requested");
+  for (const decision of ["", "  ", "\t\n"]) {
+    const card = decodeCard({ ...legacy, decision, needsDecision: true });
+    assert.equal(card.decision, decision); // never normalize into absent authority
+    assert.equal(reviewFacts(card).decision, "Decision unavailable");
+    assert.equal(requiresHumanDecision(card), false);
+    assert.throws(() => decisionPayload(card, "approve"), /Decision unavailable/);
+    assert.equal(reviewFacts({ ...card, decisions: false }).decision, "Decision unavailable");
+  }
+  for (const decision of [undefined, null]) {
+    const card = decodeCard({ ...legacy, decision, needsDecision: true });
+    assert.equal(reviewFacts(card).decision, "Decision requested");
+    assert.equal(requiresHumanDecision(card), true);
+  }
   assert.equal(reviewFacts(decodeCard({ ...legacy, decision: " approved " })).decision, "approved");
 });
 
@@ -116,4 +128,31 @@ test("reported verdict is backward compatible, bounded by Unicode code points, a
   assert.equal(reviewFacts(recorded).reportedVerdict, "WITHHELD");
   assert.deepEqual(decisionPayload(recorded, "approve"), decisionPayload(decodeCard(legacy), "approve"));
   assert.equal("verdict" in decisionPayload(recorded, "approve"), false);
+});
+
+test("historic drawer fallback cannot expose stale proof or decision authority", () => {
+  const selected = decodeCard({...legacy, needsDecision: true, evidence: ["old receipt"],
+    media: [{lane: "instinct", turnID: "synthetic", attachments: [{kind: "image", id: "old"}]}]});
+  const updated = decodeCard({...selected, evidence: ["current receipt"]});
+  const mismatches = [
+    [],
+    [{...updated, head: "b".repeat(40)}],
+    [{...updated, workflow: "other"}],
+  ];
+  for (const cards of mismatches) {
+    const detail = reviewDetailSelection(cards, selected, true);
+    assert.equal(detail.card, selected);
+    assert.equal(detail.current, false);
+    assert.equal(reviewFacts(detail.card, detail.current).proof, "unknown");
+    assert.equal(reviewFacts(detail.card, detail.current).decision, "Decision unavailable");
+  }
+  const staleExact = reviewDetailSelection([updated], selected, false);
+  assert.equal(staleExact.card, updated);
+  assert.equal(staleExact.current, false);
+  assert.equal(reviewFacts(staleExact.card, staleExact.current).proof, "unknown");
+  const fresh = reviewDetailSelection([updated], selected, true);
+  assert.equal(fresh.card, updated);
+  assert.equal(fresh.current, true);
+  assert.equal(reviewFacts(fresh.card, fresh.current).proof, "Evidence supplied · see review details");
+  assert.equal(reviewFacts(fresh.card, fresh.current).decision, "Decision requested");
 });

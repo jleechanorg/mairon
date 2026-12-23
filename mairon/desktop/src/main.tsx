@@ -32,7 +32,7 @@ import {
   active,
   cardKey,
   decodeSnapshot,
-  currentReviewCard,
+  reviewDetailSelection,
   reviewFacts,
   decisionPayload,
   requiresHumanDecision,
@@ -333,8 +333,8 @@ function CmuxWorkspaceSection({
     </section>
   );
 }
-function ReviewFacts({ card }: { card: Card }) {
-  const facts = reviewFacts(card);
+function ReviewFacts({ card, current = true }: { card: Card; current?: boolean }) {
+  const facts = reviewFacts(card, current);
   return (
     <span className="review-facts">
       <span>Decision: {facts.decision}</span>
@@ -552,9 +552,10 @@ function App() {
     }, 45000);
     return () => clearInterval(timer);
   }, []);
-  const selectedCard = selected && typeof selected === "object" && "head" in selected
-    ? currentReviewCard(data.cards, selected) ?? selected
+  const selectedReview = selected && typeof selected === "object" && "head" in selected
+    ? reviewDetailSelection(data.cards, selected, cardState === "ready")
     : undefined;
+  const selectedCard = selectedReview?.card;
   const pending = cardState === "ready" ? data.cards.filter(requiresHumanDecision) : [];
   const live = jobs.filter(active),
     queued = jobs.filter((j) => j.status === "queued"),
@@ -768,25 +769,32 @@ function App() {
             Open pull request <ArrowUpRight size={14} />
           </a>
         )}
-        <ReviewFacts card={selectedCard} />
-        <h3>Evidence</h3>
-        {selectedCard.evidence.map((s, i) => (
-          <p key={i} className="evidence">
-            {s}
-          </p>
-        ))}
-        {selectedCard.media?.map((group) => (
-          <div className="mediaPair" key={group.lane + group.turnID}>
-            {group.attachments.map((item) => (
-              <Preview
-                key={item.id}
-                item={item}
-                lane={group.lane}
-                id={group.turnID}
-              />
+        {!selectedReview?.current && (
+          <p className="alert" role="status">Historical / unverified review context. This revision is not currently verified; evidence is unavailable.</p>
+        )}
+        <ReviewFacts card={selectedCard} current={selectedReview?.current === true} />
+        {selectedReview?.current && (
+          <>
+            <h3>Evidence</h3>
+            {selectedCard.evidence.map((s, i) => (
+              <p key={i} className="evidence">
+                {s}
+              </p>
             ))}
-          </div>
-        ))}
+            {selectedCard.media?.map((group) => (
+              <div className="mediaPair" key={group.lane + group.turnID}>
+                {group.attachments.map((item) => (
+                  <Preview
+                    key={item.id}
+                    item={item}
+                    lane={group.lane}
+                    id={group.turnID}
+                  />
+                ))}
+              </div>
+            ))}
+          </>
+        )}
         {pending.some((c) => c.repository === selectedCard.repository && c.number === selectedCard.number && c.head === selectedCard.head && c.workflow === selectedCard.workflow) && (
           <>
             <h3>Requested decision</h3>

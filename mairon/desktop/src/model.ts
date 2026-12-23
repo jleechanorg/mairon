@@ -41,13 +41,15 @@ export type Snapshot = { cards: Card[]; history: Decision[]; errors: string[] };
 export const cardKey = (c: Pick<Card, "repository" | "number" | "head">) =>
   c.repository + "#" + c.number + "@" + c.head;
 export const requiresHumanDecision = (c: Card) =>
-  c.needsDecision === true && c.decisions && !c.decision;
+  c.needsDecision === true && c.decisions && c.decision == null;
 export const active = (j: Job) =>
   ["running", "claimed", "stop_requested"].includes(j.status);
 export const decisionPayload = (
   c: Card,
   action: "approve" | "request changes",
 ) => {
+  if (c.decision != null && !c.decision.trim())
+    throw new Error("Decision unavailable for this review.");
   if (!c.decisions || !/^[a-f0-9]{40}([a-f0-9]{24})?$/i.test(c.head))
     throw new Error("A current full revision is required.");
   return {
@@ -122,11 +124,21 @@ export function currentReviewCard(cards: Card[], selected: Card): Card | undefin
   return cards.find((card) => cardKey(card) === cardKey(selected) && card.workflow === selected.workflow);
 }
 
-export function reviewFacts(card: Card) {
+/** Keep the originally selected identity visible, but a cached/removed
+ * revision is not current authority to open review evidence. */
+export function reviewDetailSelection(cards: Card[], selected: Card, ready: boolean) {
+  const currentCard = currentReviewCard(cards, selected);
+  return { card: currentCard ?? selected, current: ready && currentCard !== undefined };
+}
+
+export function reviewFacts(card: Card, current = true) {
+  const decision = card.decision != null
+    ? card.decision.trim() || "Decision unavailable"
+    : card.needsDecision && card.decisions ? "Decision requested" : "Read only";
   return {
-    decision: card.decision?.trim() || (card.needsDecision && card.decisions ? "Decision requested" : "Read only"),
+    decision: current ? decision : "Decision unavailable",
     reportedVerdict: card.verdict?.trim() || undefined,
-    proof: card.evidence.some((item) => item.trim()) || card.media?.some((item) => item.attachments.length)
+    proof: current && (card.evidence.some((item) => item.trim()) || card.media?.some((item) => item.attachments.length))
       ? "Evidence supplied · see review details" : "unknown",
     keyDetail: card.keyDetail?.trim() || "unknown",
     prodLoc: card.prodLoc ? `+${card.prodLoc.added} / −${card.prodLoc.deleted}` : "unknown",

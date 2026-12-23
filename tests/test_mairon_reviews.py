@@ -90,6 +90,55 @@ class MaironReviewTests(unittest.TestCase):
         fields = calls[0][calls[0].index("--json") + 1]
         self.assertIn("isDraft", fields)
 
+
+    def test_structured_details_exact_identity_and_missing_zero(self):
+        repo = "example-org/mairon"
+        path = self.state / "review-card-details.json"
+        base = {"repository": repo, "number": 12, "head": self.head,
+                "workflow": self.repositories[repo]["workflow"]}
+        def gh(*args):
+            repository = args[args.index("--repo") + 1]
+            return [{"number": 12, "title": "Fixture", "headRefOid": self.head,
+                     "url": f"https://github.com/{repository}/pull/12", "body": "Prod LOC +999",
+                     "additions": 999, "deletions": 99, "isDraft": True, "statusCheckRollup": []}]
+        def cards(rows=None):
+            if rows is not None:
+                path.write_text(json.dumps(rows))
+                path.chmod(0o600)
+            with patch("scripts.mairon_reviews._run_gh", side_effect=gh):
+                return handle(self.state, {"op": "reviews"})[1]["cards"]
+        old = cards()
+        self.assertNotIn("prodLoc", old[0])
+        self.assertNotIn("keyDetail", old[0])
+        self.assertNotIn("blockers", old[0])
+        details = {**base, "prodLoc": {"added": 0, "deleted": 0}, "keyDetail": "Exact evidence detail",
+                   "blockers": [{"kind": "hold", "label": "A"}, {"kind": "hold", "label": "B"}]}
+        new = cards([details])
+        for field in ("prodLoc", "keyDetail", "blockers"):
+            self.assertEqual(new[0][field], details[field])
+            self.assertNotIn(field, new[1])
+        self.assertEqual(new[0]["needsDecision"], old[0]["needsDecision"])
+        for changed in ({**details, "head": "b" * 40}, {**details, "workflow": "other"},
+                        {**details, "prodLoc": None}, {**details, "prodLoc": {"added": True, "deleted": 0}}):
+            self.assertNotIn("prodLoc", cards([changed])[0])
+        self.assertNotIn("prodLoc", cards([details, details])[0])
+        path.write_text(json.dumps([details]).replace('"added": 0', '"added": 0, "added": 1'))
+        self.assertNotIn("prodLoc", cards()[0])
+        path.chmod(0o644)
+        path.write_text(json.dumps([details]))
+        self.assertNotIn("prodLoc", cards()[0])
+        self.assertIn("prodLoc", cards([details])[0])
+        alias = self.state / "details-hardlink"
+        alias.hardlink_to(path)
+        self.assertNotIn("prodLoc", cards()[0])
+        alias.unlink()
+        # Distinct exact workflow identities normalize to the same display text.
+        self.repositories[repo]["workflow"] = " " + base["workflow"] + " "
+        (self.state / "repositories.json").write_text(json.dumps(self.repositories))
+        self.assertEqual(cards([details])[0]["workflow"], base["workflow"])
+        self.assertNotIn("prodLoc", cards([details])[0])
+        self.assertNotIn("prodLoc", cards([{**details, "workflow": self.repositories[repo]["workflow"]}])[0])
+
     def test_different_workflow_on_same_head_does_not_record_decision(self):
         request = {
             "op": "decide",

@@ -277,3 +277,150 @@ class CapableTranscriptTests(Fixture):
         self.assertEqual(key.stat().st_size, 32)
         self.assertEqual(key.stat().st_mode & 0o777, 0o600)
         self.assertEqual(receipt["logical_id"], T1)
+
+class ReviewLinkWireTests(Fixture):
+    protocol = {"transcript_contract": "scope-receipts-v1"}
+
+    def setUp(self):
+        super().setUp()
+        from mairon_thread_provenance import (ReviewAssociation, ReviewCardRecord, ReviewIdentity,
+                                              ReviewRoute, ReviewSnapshot, review_row_revision)
+        self.Association, self.Snapshot = ReviewAssociation, ReviewSnapshot
+        self.source = ProviderFixture()
+        self.chat.db.execute("PRAGMA journal_mode=WAL")
+        self.source.observed_reviews = None
+        self.source.review_snapshot = lambda route: self.source.observed_reviews
+        self.rowid, self.guid = self.chat.msg("Exact synthetic review notification")
+        # Independent synthetic transport observation of the inserted native row.
+        self.row_revision = review_row_revision({
+            "rowid": self.rowid, "guid": self.guid, "ts": BASE_MS + 1000,
+            "from_me": False, "peer": True, "edited": False, "retracted": False,
+            "failed": False, "truncated": False, "orig": None, "attachments": [],
+            "text": "Exact synthetic review notification",
+        })
+        self.serve(thread_provenance_source=self.source)
+        self.route = ReviewRoute(**self.post({"op": "lanes"})[1]["lanes"][0]["transcript_scope"])
+        self.identity = ReviewIdentity("fixture/review", 42, "a" * 40, "review")
+        self.claim = ReviewAssociation(self.route, self.guid, self.row_revision, self.identity)
+        self.card = ReviewCardRecord(self.identity, "Synthetic review",
+                                     ("Synthetic receipt",), "Preserves reply target", (0, 0),
+                                     (("hold", "Awaiting review"), ("hold", "Second hold")))
+        self.source.observed_reviews = ReviewSnapshot(self.route, (self.claim,), (self.card,), True)
+
+    def page(self, **options):
+        return self.thread(**self.protocol, **options)
+
+    def test_exact_wire_and_complete_empty_poll_and_explicit_revocation(self):
+        from unittest.mock import patch
+        with patch("mairon_reviews.handle", side_effect=AssertionError("no account-wide reviews")):
+            self.assertNotIn("review_links", self.thread())
+            first = self.page()
+            wire = first["review_links"]
+            self.assertTrue(wire["complete"])
+            self.assertEqual(wire["scope"], vars(self.route))
+            self.assertEqual(wire["links"], [{"row_guid": self.guid, **vars(self.identity)}])
+            (card,) = wire["cards"]
+            self.assertEqual(card["prodLoc"], {"added": 0, "deleted": 0})
+            self.assertEqual(card["keyDetail"], "Preserves reply target")
+            self.assertEqual(card["blockers"], [{"kind": "hold", "label": "Awaiting review"},
+                                                {"kind": "hold", "label": "Second hold"}])
+            self.assertFalse(card["decisions"])
+            self.assertFalse(card["needsDecision"])
+            self.assertEqual(card["url"], "https://github.com/fixture/review/pull/42")
+            idle = self.page(after=first["next_after"])
+            self.assertEqual(idle["items"], [])
+            self.assertEqual(idle["review_links"], wire)
+            self.source.observed_reviews = self.Snapshot(self.route, (), (), True)
+            cleared = self.page(after=idle["next_after"])
+            self.assertEqual(cleared["review_links"], {"scope": vars(self.route), "complete": True,
+                                                        "links": [], "cards": []})
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_unknown_details_remain_unknown_and_no_prose_inference(self):
+        self.chat.msg("https://github.com/fixture/review/pull/42 " + "a" * 40)
+        card = replace(self.card, prodLoc=None, keyDetail=None, blockers=None)
+        self.source.observed_reviews = replace(self.source.observed_reviews, cards=(card,))
+        page = self.page()
+        self.assertEqual(len(page["items"]), 2)
+        wire = page["review_links"]
+        self.assertEqual([link["row_guid"] for link in wire["links"]], [self.guid])
+        for key in ("prodLoc", "keyDetail", "blockers"):
+            self.assertNotIn(key, wire["cards"][0])
+
+    def test_wrong_route_pair_epoch_and_revision_omit_optional_metadata(self):
+        original = self.source.observed_reviews
+        for field in ("pairingGeneration", "epoch", "revision", "account", "conversation", "provenanceBinding"):
+            wrong = replace(self.route, **{field: "b" * 64})
+            self.source.observed_reviews = replace(original, route=wrong)
+            self.assertNotIn("review_links", self.page(), field)
+            self.source.observed_reviews = replace(original, associations=(replace(self.claim, route=wrong),))
+            self.assertNotIn("review_links", self.page(), field)
+        self.source.observed_reviews = original
+        self.source.review_snapshot = lambda _: (setattr(self.source, "verified_account", "switched-account") or original)
+        self.assertNotIn("review_links", self.page())
+        code, _ = self.post({"op": "thread", "lane": "instinct", **self.protocol}, token="wrong-token")
+        self.assertEqual(code, 401)
+
+    def test_wrong_head_workflow_duplicate_and_partial_snapshot_fail_closed(self):
+        original = self.source.observed_reviews
+        for identity in (replace(self.identity, head="b" * 40), replace(self.identity, workflow="other"),
+                         replace(self.identity, head="abc")):
+            self.source.observed_reviews = replace(original, cards=(replace(self.card, review=identity),))
+            self.assertNotIn("review_links", self.page())
+        for changed in (replace(original, complete=False), replace(original, cards=(self.card, self.card)),
+                        replace(original, associations=(self.claim, self.claim)),
+                        replace(original, cards=(replace(self.card, prodLoc=(-1, 0)),))):
+            self.source.observed_reviews = changed
+            self.assertNotIn("review_links", self.page())
+        self.source.observed_reviews = original
+        first = self.page()
+        self.chat.msg("new one")
+        self.chat.msg("new two")
+        partial = self.page(after=first["next_after"], limit=1)
+        self.assertTrue(partial["has_more"])
+        self.assertNotIn("review_links", partial)
+        self.assertEqual(len(self.page(after=partial["next_after"])["review_links"]["links"]), 1)
+
+    def test_edit_retract_and_duplicate_native_rows_do_not_reuse_review_authority(self):
+        self.assertEqual(len(self.page()["review_links"]["links"]), 1)
+        self.chat.db.execute("UPDATE message SET text=?,date_edited=123 WHERE ROWID=?",
+                             ("Edited text", self.rowid))
+        self.chat.db.commit()
+        self.assertEqual(self.page()["review_links"]["links"], [])
+        self.chat.db.execute("UPDATE message SET date_retracted=124 WHERE ROWID=?", (self.rowid,))
+        self.chat.db.commit()
+        self.assertEqual(self.page()["review_links"]["links"], [])
+        self.chat.msg("duplicate GUID", guid=self.guid)
+        self.assertNotIn("review_links", self.page())
+
+    def test_earlier_page_and_foreign_row_controls(self):
+        _, foreign = self.chat.msg("foreign row", chat=self.chat.chat(OTHER), sender=OTHER)
+        self.chat.msg("newest row")
+        self.source.observed_reviews = replace(self.source.observed_reviews,
+            associations=(self.claim, replace(self.claim, row_guid=foreign)))
+        latest = self.page(limit=1)
+        self.assertEqual(len(latest["items"]), 1)
+        self.assertEqual([link["row_guid"] for link in latest["review_links"]["links"]], [self.guid])
+        earlier = self.page(before=latest["prev_before"], limit=1)
+        self.assertEqual(earlier["items"][0]["guid"], self.guid)
+        self.assertEqual(earlier["review_links"], latest["review_links"])
+
+    def test_concurrent_native_edit_or_retract_during_observation_drops_metadata(self):
+        original = self.source.observed_reviews
+        self.assertEqual(len(self.page()["review_links"]["links"]), 1)
+        for column in ("date_edited", "date_retracted"):
+            # The thread reader already holds its native snapshot by the time
+            # the explicit adapter is consulted. WAL permits this racing commit.
+            def racing_snapshot(_):
+                self.chat.db.execute(f"UPDATE message SET {column}=123 WHERE ROWID=?", (self.rowid,))
+                self.chat.db.commit()
+                return original
+            self.source.review_snapshot = racing_snapshot
+            page = self.page()
+            self.assertNotIn("review_links", page)
+            self.assertEqual(len(page["items"]), 1)
+            self.chat.db.execute("UPDATE message SET date_edited=0,date_retracted=0 WHERE ROWID=?", (self.rowid,))
+            self.chat.db.commit()
+        self.source.review_snapshot = lambda _: original
+        self.assertEqual(len(self.page()["review_links"]["links"]), 1)
+

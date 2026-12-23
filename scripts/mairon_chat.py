@@ -1071,7 +1071,18 @@ def create_handler(
                 snapshot = store.snapshot()
                 legacy = {key: value for key, value in snapshot.items()
                           if not (isinstance(value, dict) and value.get("app_history"))}
-                response, updates = reader.page(legacy, after, before, limit, proof=proof if negotiated else None)
+                revision = lane_revision(destinations.lane("instinct")) if negotiated else None
+                response, updates = reader.page(legacy, after, before, limit, proof=proof if negotiated else None,
+                                                review_revision=revision)
+                if "review_links" in response:
+                    # Recheck the route after the provider observation, before emitting metadata.
+                    try:
+                        current_revision = lane_revision(destinations.lane("instinct"))
+                        current_scope = proof.negotiation(peer, reader.proof_epoch(), current_revision)
+                    except (ChatUnavailable, sqlite3.Error):
+                        current_scope = None
+                    if response["review_links"]["scope"] != current_scope:
+                        response.pop("review_links", None)
                 if before is None and not response["stale"] and not response["reset"]:
                     links = logical_reply_snapshot(legacy, destinations.lane("instinct"))
                     if links["edges"]:

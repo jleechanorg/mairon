@@ -94,6 +94,107 @@ def _valid_claim(association, scope):
     return True
 
 
+
+@dataclass(frozen=True)
+class ReviewRoute:
+    """Exact negotiated route identity; never supplied by an HTTP caller."""
+    contract: str
+    lane: str
+    account: str
+    conversation: str
+    epoch: str
+    revision: str
+    pairingGeneration: str
+    provenanceBinding: str
+
+
+@dataclass(frozen=True)
+class ReviewIdentity:
+    repository: str
+    number: int
+    head: str
+    workflow: str
+
+
+@dataclass(frozen=True)
+class ReviewAssociation:
+    route: ReviewRoute
+    row_guid: str
+    row_revision: str
+    review: ReviewIdentity
+
+
+@dataclass(frozen=True)
+class ReviewCardRecord:
+    review: ReviewIdentity
+    title: str
+    evidence: tuple[str, ...] = ()
+    keyDetail: str | None = None
+    prodLoc: tuple[int, int] | None = None
+    blockers: tuple[tuple[str, str], ...] | None = None
+
+
+@dataclass(frozen=True)
+class ReviewSnapshot:
+    """Complete current route observations, not an account-wide PR listing."""
+    route: ReviewRoute
+    associations: tuple[ReviewAssociation, ...]
+    cards: tuple[ReviewCardRecord, ...]
+    complete: bool
+
+
+def review_row_revision(row):
+    """Fingerprint an exact native row observation; never infer a review from its text."""
+    if (row["from_me"] or not row["peer"] or row["edited"] or row["retracted"]
+            or row["failed"] or row["truncated"] or row["guid"].startswith(("turn:", "placeholder:"))):
+        return None
+    return hashlib.sha256(_encode([row["guid"], row["rowid"], row["ts"], row["text"],
+                                   row["orig"], row["attachments"]])).hexdigest()
+
+
+def _valid_review_identity(identity):
+    return (type(identity) is ReviewIdentity and isinstance(identity.repository, str)
+            and re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}", identity.repository)
+            and not any(part in (".", "..") for part in identity.repository.split("/"))
+            and type(identity.number) is int and 0 < identity.number <= 2**63 - 1
+            and isinstance(identity.head, str) and re.fullmatch(r"[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?", identity.head)
+            and isinstance(identity.workflow, str) and 0 < len(identity.workflow) <= 120
+            and bool(identity.workflow.strip()))
+
+
+def _review_card(record):
+    try:
+        from .mairon_reviews import _safe_text, _validated_details
+    except ImportError:
+        from mairon_reviews import _safe_text, _validated_details
+    if (type(record) is not ReviewCardRecord or not _valid_review_identity(record.review)
+            or not isinstance(record.title, str) or len(record.title) > 200 or not isinstance(record.evidence, tuple)
+            or len(record.evidence) > 50 or not all(isinstance(item, str) and len(item) <= 800 for item in record.evidence)):
+        return None
+    details = {}
+    if record.keyDetail is not None:
+        details["keyDetail"] = record.keyDetail
+    if record.prodLoc is not None:
+        if type(record.prodLoc) is not tuple or len(record.prodLoc) != 2:
+            return None
+        details["prodLoc"] = dict(zip(("added", "deleted"), record.prodLoc))
+    if record.blockers is not None:
+        if type(record.blockers) is not tuple or any(type(row) is not tuple or len(row) != 2 for row in record.blockers):
+            return None
+        details["blockers"] = [{"kind": kind, "label": label} for kind, label in record.blockers]
+    details = _validated_details(details)
+    if details is None:
+        return None
+    identity = record.review
+    if _safe_text(identity.workflow, 120) != identity.workflow:
+        return None  # A scrubbed/collapsed workflow is not an exact identity.
+    return {**vars(identity), "title": _safe_text(record.title, 200),
+            "url": f"https://github.com/{identity.repository}/pull/{identity.number}",
+            "decisions": False, "needsDecision": False,
+            "evidence": [_safe_text(item, 800) for item in record.evidence],
+            **details}
+
+
 class TranscriptProof:
     contract = CONTRACT
 
@@ -157,6 +258,68 @@ class TranscriptProof:
             "epoch": scope.epoch,
             "revision": revision,
         }
+
+
+    def review_links(self, peer, epoch, revision, lookup, fresh_lookup):
+        """Emit optional read-only metadata from an independently typed local adapter."""
+        try:
+            advertised = self.negotiation(peer, epoch, revision)
+            if advertised is None:
+                return None
+            route = ReviewRoute(**advertised)
+            snapshot = self.source.review_snapshot(route)
+            if (type(snapshot) is not ReviewSnapshot or snapshot.route != route
+                    or snapshot.complete is not True or type(snapshot.associations) is not tuple
+                    or type(snapshot.cards) is not tuple or len(snapshot.associations) > 100
+                    or len(snapshot.cards) > 100):
+                return None
+            claims, cards = {}, {}
+            for claim in snapshot.associations:
+                if (type(claim) is not ReviewAssociation or claim.route != route
+                        or not isinstance(claim.row_guid, str) or not _OPAQUE.fullmatch(claim.row_guid)
+                        or claim.row_guid.startswith(("turn:", "placeholder:"))
+                        or not isinstance(claim.row_revision, str) or not _HEX.fullmatch(claim.row_revision)
+                        or not _valid_review_identity(claim.review) or claim.row_guid in claims):
+                    return None
+                claims[claim.row_guid] = claim
+            for record in snapshot.cards:
+                card = _review_card(record)
+                if card is None or record.review in cards:
+                    return None
+                cards[record.review] = card
+            if any(claim.review not in cards for claim in claims.values()):
+                return None
+            rows = {}
+            for row in lookup(claims):
+                guid = row["guid"]
+                if guid in rows:
+                    return None
+                rows[guid] = row
+            links, used = [], set()
+            for guid, claim in claims.items():
+                row = rows.get(guid)
+                if row is None or review_row_revision(row) != claim.row_revision:
+                    continue
+                links.append({"row_guid": guid, **vars(claim.review)})
+                used.add(claim.review)
+            # A WAL edit/retract can commit while the first native snapshot is
+            # open. Recheck every linked row in a fresh read before emission.
+            linked = {link["row_guid"] for link in links}
+            refreshed = {}
+            for row in fresh_lookup(linked):
+                guid = row["guid"]
+                if guid in refreshed:
+                    return None
+                refreshed[guid] = review_row_revision(row)
+            if refreshed != {guid: claims[guid].row_revision for guid in linked}:
+                return None
+            if self.negotiation(peer, epoch, revision) != advertised:
+                return None
+            return {"scope": advertised, "complete": True, "links": links,
+                    "cards": [card for identity, card in cards.items() if identity in used]}
+        except Exception:
+            # Optional adapter failure must never break the ordinary transcript.
+            return None
 
     @staticmethod
     def _seal(key, scope, values):

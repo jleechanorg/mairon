@@ -513,7 +513,7 @@ class ThreadReader:
             output[guid] = text[:EXCERPT] if text else None
         return output
 
-    def page(self, ledger, after=None, before=None, limit=100, *, proof=None):
+    def page(self, ledger, after=None, before=None, limit=100, *, proof=None, review_revision=None):
         with closing(self.connect()) as db:
             chat, chat_guid = self.chat(db)
             top = self.top(db, chat)
@@ -667,6 +667,22 @@ class ThreadReader:
                 proof_page = proof.render(self.peer, epoch, normal, ledger, verified_directions)
                 if proof_page is not None:
                     response["transcript_proof"] = proof_page
+                    if review_revision is not None and not stale and not reset and not has_more:
+                        def review_rows(guids, connection=db, paired_chat=chat):
+                            return self.normalise(connection, paired_chat, [
+                                row for row in self.by_guids(connection, paired_chat, guids)
+                                if not (2000 <= row["atype"] < 4000)])
+                        def fresh_review_rows(guids):
+                            if not guids:
+                                return []
+                            with closing(self.connect()) as current:
+                                paired_chat, paired_guid = self.chat(current)
+                                if self.epoch(paired_chat, paired_guid) != epoch:
+                                    raise ChatUnavailable("review scope changed")
+                                return review_rows(guids, current, paired_chat)
+                        review_links = proof.review_links(self.peer, epoch, review_revision, review_rows, fresh_review_rows)
+                        if (review_links is not None and review_links["scope"]["provenanceBinding"] == proof_page["scope"]["binding"]):
+                            response["review_links"] = review_links
             return response, updates
 
     def attachment(self, guid, token):

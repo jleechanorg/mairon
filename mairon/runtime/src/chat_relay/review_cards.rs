@@ -4,7 +4,9 @@ use super::{
     review_delivery,
     review_state::{self, Failure},
 };
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 
 const BAD_MEDIA: &str = "Ignored invalid review media metadata";
 const GH_FAILED: [&str; 8] = [
@@ -17,6 +19,87 @@ const GH_FAILED: [&str; 8] = [
     "startup_failure",
     "stale",
 ];
+
+
+type ReviewKey = (String, u64, String, String);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProdLoc {
+    added: u64,
+    deleted: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Blocker {
+    kind: String,
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReviewDetails {
+    repository: String,
+    number: u64,
+    head: String,
+    workflow: String,
+    key_detail: Option<String>,
+    prod_loc: Option<ProdLoc>,
+    blockers: Option<Vec<Blocker>>,
+}
+
+fn bounded_text(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= limit
+}
+
+/// Private owner-managed display metadata, never a route association or
+/// decision grant. Missing/invalid/duplicate snapshots keep facts unknown.
+fn details_index(root: &Profile) -> HashMap<ReviewKey, Map<String, Value>> {
+    let Ok(Some(bytes)) = root.read_private_file(c"review-card-details.json", 1024 * 1024) else {
+        return HashMap::new();
+    };
+    let Ok(records) = serde_json::from_slice::<Vec<ReviewDetails>>(&bytes) else {
+        return HashMap::new();
+    };
+    if records.len() > 1000 {
+        return HashMap::new();
+    }
+    let mut result = HashMap::new();
+    for record in records {
+        if !review_state::valid_repo(&record.repository)
+            || record.number == 0
+            || record.number > i64::MAX as u64
+            || !review_state::valid_sha(&record.head)
+            || !bounded_text(&record.workflow, 120)
+            || record.key_detail.as_ref().is_some_and(|value| !bounded_text(value, 800))
+            || record.prod_loc.as_ref().is_some_and(|loc| loc.added > i64::MAX as u64 || loc.deleted > i64::MAX as u64)
+            || record.blockers.as_ref().is_some_and(|rows| {
+                rows.len() > 100 || rows.iter().any(|row| !bounded_text(&row.kind, 80) || !bounded_text(&row.label, 800))
+            })
+        {
+            return HashMap::new();
+        }
+        let key = (record.repository, record.number, record.head, record.workflow);
+        let mut details = Map::new();
+        if let Some(value) = record.key_detail {
+            details.insert("keyDetail".into(), json!(review_state::text(&json!(value), 800)));
+        }
+        if let Some(loc) = record.prod_loc {
+            details.insert("prodLoc".into(), json!({"added": loc.added, "deleted": loc.deleted}));
+        }
+        if let Some(rows) = record.blockers {
+            details.insert("blockers".into(), json!(rows.into_iter().map(|row| json!({
+                "kind": review_state::text(&json!(row.kind), 80),
+                "label": review_state::text(&json!(row.label), 800),
+            })).collect::<Vec<_>>()));
+        }
+        if result.insert(key, details).is_some() {
+            return HashMap::new();
+        }
+    }
+    result
+}
 
 pub(crate) fn list(
     root: &Profile,
@@ -32,6 +115,7 @@ pub(crate) fn list(
         Err((_, reason)) => (Vec::new(), vec![reason.to_owned()]),
     };
     let media = media_index(root, &config, &mut errors);
+    let details = details_index(root);
     let mut cards = Vec::new();
     for (repository, settings) in &config {
         let incoming = match source(repository) {
@@ -92,6 +176,14 @@ pub(crate) fn list(
                 });
             let mut card = json!({"repository":repository,"number":number,"title":review_state::text(&pr["title"],200),"head":head,"url":url,
                 "workflow":review_state::text(&settings["workflow"],120),"decisions":settings["decisions"],"needsDecision":eligible,"evidence":evidence});
+            // Display sanitization may collapse distinct configured workflows.
+            // Attach exact facts only when the displayed identity is unchanged.
+            if let Some(workflow) = settings["workflow"].as_str().filter(|workflow| card["workflow"] == *workflow) {
+                let key = (repository.clone(), number, head.to_owned(), workflow.to_owned());
+                if let (Some(facts), Some(object)) = (details.get(&key), card.as_object_mut()) {
+                    object.extend(facts.clone());
+                }
+            }
             if let Some(files) = media.get(&format!("{repository}#{number}@{head}")) {
                 card["media"] = files.clone();
             }
@@ -323,6 +415,68 @@ mod tests {
         fs::write(&file, serde_json::to_vec(&value).unwrap()).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
     }
+
+    #[test]
+    fn structured_details_exact_identity_unknown_and_zero() {
+        let root = crate::chat_relay::tests::fixture_temp_root()
+            .join(format!("mairon-review-details-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let profile = Profile::open(&root).unwrap();
+        let head = "a".repeat(40);
+        write(&root, "repositories.json", json!({(REPO):{"workflow":"Review","decisions":false}}));
+        let source = |_: &str| Ok(json!([{
+            "number":7,"title":"Fixture PR","headRefOid":head,"url":"https://github.com/fixture/repo/pull/7",
+            "body":"Prod LOC +999","additions":999,"deletions":99,"isDraft":false,"statusCheckRollup":[]
+        }]));
+        let card = || list(&profile, &json!({"op":"reviews"}), source).unwrap()["cards"][0].clone();
+        let old = card();
+        assert!(old.get("prodLoc").is_none());
+        assert!(old.get("keyDetail").is_none());
+        assert!(old.get("blockers").is_none());
+        let record = json!({"repository":REPO,"number":7,"head":head,"workflow":"Review",
+            "prodLoc":{"added":0,"deleted":0},"keyDetail":"Exact detail",
+            "blockers":[{"kind":"hold","label":"A"},{"kind":"hold","label":"B"}]});
+        write(&root, "review-card-details.json", json!([record]));
+        let current = card();
+        for key in ["prodLoc", "keyDetail", "blockers"] {
+            assert_eq!(current[key], record[key]);
+        }
+        assert_eq!(old["needsDecision"], current["needsDecision"]);
+        for (key, value) in [
+            ("head", json!("b".repeat(40))), ("workflow", json!("Other")),
+            ("prodLoc", Value::Null), ("prodLoc", json!({"added":true,"deleted":0})),
+        ] {
+            let mut changed = record.clone();
+            changed[key] = value;
+            write(&root, "review-card-details.json", json!([changed]));
+            assert!(card().get("prodLoc").is_none());
+        }
+        write(&root, "review-card-details.json", json!([record, record]));
+        assert!(card().get("prodLoc").is_none());
+        write(&root, "review-card-details.json", json!([record]));
+        let file = root.join("review-card-details.json");
+        let repeated = json!([record]).to_string().replace("\"added\":0", "\"added\":0,\"added\":1");
+        fs::write(&file, repeated).unwrap();
+        assert!(card().get("prodLoc").is_none());
+        write(&root, "review-card-details.json", json!([record]));
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(card().get("prodLoc").is_none());
+        // The configured identity changed but sanitization yields the old label.
+        write(&root, "repositories.json", json!({(REPO):{"workflow":" Review ","decisions":false}}));
+        write(&root, "review-card-details.json", json!([record]));
+        assert_eq!(card()["workflow"], "Review");
+        assert!(card().get("prodLoc").is_none());
+        let mut exact_unsanitized = record;
+        exact_unsanitized["workflow"] = json!(" Review ");
+        write(&root, "review-card-details.json", json!([exact_unsanitized]));
+        assert!(card().get("prodLoc").is_none());
+    }
+
     #[test]
     fn exact_review_card_and_local_decision_never_emit_or_record_stale_approval() {
         let root = crate::chat_relay::tests::fixture_temp_root()

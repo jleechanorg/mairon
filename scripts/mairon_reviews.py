@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import stat
 import tempfile
 import time
 import uuid
@@ -125,6 +126,82 @@ def _safe_text(value: Any, limit: int = 240) -> str:
     value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
     value = re.sub(r"\s+", " ", value).strip()
     return value[:limit]
+
+
+
+def _validated_details(raw: Any) -> dict[str, Any] | None:
+    """Optional typed facts only. No total LOC or body prose substitution."""
+    if not isinstance(raw, dict) or set(raw) - {"keyDetail", "prodLoc", "blockers"}:
+        return None
+    clean = {}
+    detail = raw.get("keyDetail")
+    if detail is not None:
+        if not isinstance(detail, str) or not detail.strip() or len(detail) > 800:
+            return None
+        clean["keyDetail"] = _safe_text(detail, 800)
+    loc = raw.get("prodLoc")
+    if loc is not None:
+        if (not isinstance(loc, dict) or set(loc) != {"added", "deleted"}
+                or any(type(value) is not int or not 0 <= value <= 2**63 - 1 for value in loc.values())):
+            return None
+        clean["prodLoc"] = loc
+    blockers = raw.get("blockers")
+    if blockers is not None:
+        if (not isinstance(blockers, list) or len(blockers) > 100
+                or any(not isinstance(row, dict) or set(row) != {"kind", "label"}
+                       or any(not isinstance(value, str) or not value.strip()
+                              or len(value) > (80 if key == "kind" else 800)
+                              for key, value in row.items()) for row in blockers)):
+            return None
+        clean["blockers"] = [{"kind": _safe_text(row["kind"], 80),
+                              "label": _safe_text(row["label"], 800)} for row in blockers]
+    return clean
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate review metadata field")
+        result[key] = value
+    return result
+
+
+def _card_details(root: Path) -> dict[tuple, dict[str, Any]]:
+    """Local owner-managed, exact review identity metadata; not route authority."""
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(root / "review-card-details.json", flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 1024 * 1024):
+                return {}
+            data = stream.read(1024 * 1024 + 1)
+        if len(data) > 1024 * 1024:
+            return {}
+        rows = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_json_object)
+        if not isinstance(rows, list) or len(rows) > 1000:
+            return {}
+        result = {}
+        for row in rows:
+            fields = {"repository", "number", "head", "workflow"}
+            if not isinstance(row, dict) or not fields <= set(row):
+                return {}
+            repo, number, head, workflow = (row[key] for key in ("repository", "number", "head", "workflow"))
+            if (not isinstance(repo, str) or not _REPOSITORY.fullmatch(repo)
+                    or any(part in (".", "..") or len(part) > 100 for part in repo.split("/"))
+                    or type(number) is not int or not 0 < number <= 2**63 - 1
+                    or not isinstance(head, str) or not _FULL_SHA.fullmatch(head)
+                    or not isinstance(workflow, str) or not workflow.strip() or len(workflow) > 120):
+                return {}
+            key = (repo, number, head, workflow)
+            details = _validated_details({key: value for key, value in row.items() if key not in fields})
+            if key in result or details is None:
+                return {}
+            result[key] = details
+        return result
+    except (OSError, UnicodeError, ValueError, TypeError, RecursionError):
+        return {}
 
 
 def _body_evidence(body: Any) -> list[str]:
@@ -525,6 +602,13 @@ def _reviews(
         for entry in _history_for_cards(root)
         if entry["repository"] in repositories
     ]
+    details = _card_details(root)
+    for card in cards:
+        workflow = repositories[card["repository"]]["workflow"]
+        # The display field may be collapsed or scrubbed; it cannot identify
+        # an exact configured workflow when normalization changes its bytes.
+        if card["workflow"] == workflow:
+            card.update(details.get((card["repository"], card["number"], card["head"], workflow), {}))
     latest = {}
     for entry in history:
         latest.setdefault((entry["repository"], entry["number"], entry["head"]), entry)

@@ -1394,18 +1394,57 @@ final class ConversationUITests: XCTestCase {
         continueAfterFailure = false
         let app = fixtureApp("populated", lanes: true, extraEnv: ["MAIRON_UI_FIXTURE_REPLY_THREAD": "1", "MAIRON_UI_FIXTURE_SEND": "accept"])
         openTab(app, "Chat")
-        let reply = app.buttons["reply-incoming"].firstMatch
-        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        let roots = app.descendants(matching: .any).matching(identifier: "lane-thread-root")
+        let parent = roots.containing(.staticText, identifier: "Parent answer").firstMatch
+        let reply = parent.buttons["reply-incoming"]
+        let initialViewport = app.scrollViews.firstMatch
+        XCTAssertTrue(initialViewport.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !reply.isHittable { initialViewport.swipeDown() }
+        if !reply.isHittable { print("REPLY TARGET DEBUG", app.debugDescription); snap("reply-target-failure") }
+        XCTAssertTrue(reply.isHittable, "The selected reply action must belong to Parent answer")
         reply.tap()
+        let cancel = app.buttons["cancel-reply"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Replying to Parent answer"].exists)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Reply itself must focus the composer")
         let input = app.descendants(matching: .any)["lane-composer"].firstMatch
+        XCTAssertTrue(input.isHittable)
         input.typeText("answer in thread")
-        app.buttons["lane-send"].tap()
-        XCTAssertTrue(app.staticTexts["answer in thread"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "lane-thread-child").count, 2)
-        let gone = NSPredicate(format: "exists == false")
-        expectation(for: gone, evaluatedWith: app.keyboards.firstMatch)
-        waitForExpectations(timeout: 8)
+        XCTAssertEqual(input.value as? String, "answer in thread")
+        let send = app.buttons["lane-send"]
+        XCTAssertTrue(send.isEnabled && send.isHittable)
+        send.tap()
+
+        // Check submission independently of the lazy transcript's viewport.
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value != %@", "answer in thread"), object: input)
+        let bannerGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cancel)
+        let keyboardGone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: keyboard)
+        let submission = XCTWaiter.wait(for: [cleared, bannerGone, keyboardGone], timeout: 8)
+        if submission != .completed { print("REPLY SUBMISSION DEBUG", app.debugDescription); snap("reply-submission-failure") }
+        XCTAssertEqual(submission, .completed, "One tap must clear the draft and reply target, then the accepted receipt must dismiss the keyboard")
         XCTAssertFalse(app.staticTexts["Sending…"].exists)
+
+        func verifyNestedReply() {
+            let children = app.descendants(matching: .any).matching(identifier: "lane-thread-child")
+            let answer = children.containing(.staticText, identifier: "answer in thread").firstMatch
+            let viewport = app.scrollViews.firstMatch
+            XCTAssertTrue(viewport.exists)
+            // A reply is inserted below its parent, not necessarily at the live tail.
+            // Search the bounded synthetic transcript only after acceptance.
+            for _ in 0..<3 where !answer.exists { viewport.swipeDown() }
+            for _ in 0..<3 where !answer.exists { viewport.swipeUp() }
+            if !answer.waitForExistence(timeout: 5) {
+                print("REPLY VIEWPORT DEBUG", app.debugDescription)
+                snap("reply-nested-row-failure")
+            }
+            XCTAssertTrue(answer.exists, "The sent text must belong to a nested child")
+            XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == %@", "answer in thread")).count, 1)
+            XCTAssertEqual(children.count, 2)
+            XCTAssertTrue(parent.staticTexts["2 replies in thread"].exists, "Both replies must belong to the selected parent")
+        }
+
+        verifyNestedReply()
         snap("reply-sent-in-thread")
         func waitForRecipient(_ name: String) {
             let label = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", "lane-recipient", name)).firstMatch
@@ -1419,9 +1458,7 @@ final class ConversationUITests: XCTestCase {
         snap("reply-isolated-from-other-lane")
         chooseLane(app, "Instinct")
         waitForRecipient("Instinct")
-        XCTAssertTrue(app.staticTexts["answer in thread"].waitForExistence(timeout: 8),
-                      "The reply must still belong to its original lane")
-        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "lane-thread-child").count, 2)
+        verifyNestedReply()
     }
 
     func testOwnerReplyAssociationSurvivesLocalRelaunch() {

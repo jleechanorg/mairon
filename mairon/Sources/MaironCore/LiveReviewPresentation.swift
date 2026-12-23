@@ -67,3 +67,25 @@ public struct LiveReviewDetailSelection: Equatable, Sendable {
         current = fresh && sameSource && matches.count == 1
     }
 }
+
+/// Review requests are scoped to one foreground generation. A response can
+/// publish a current snapshot only while active and still the latest request.
+public struct LiveReviewRefreshFence: Sendable {
+    private var generation = UUID()
+
+    public init() {}
+
+    public mutating func begin(active: Bool) -> UUID? {
+        guard active else { return nil }
+        generation = UUID()
+        return generation
+    }
+
+    public mutating func invalidate() {
+        generation = UUID()
+    }
+
+    public func accepts(_ request: UUID, active: Bool) -> Bool {
+        active && request == generation
+    }
+}

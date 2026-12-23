@@ -349,7 +349,16 @@ private struct ConversationWorkspace: View {
                 }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active && startedWork { refreshAll() }
+                guard Self.uiFixtureState == nil else { return }
+                if phase == .active {
+                    if startedWork { refreshAll() }
+                } else {
+                    // Keep retained history, but never treat a response from
+                    // before suspension as current on the next foreground.
+                    reviewRefreshFence.invalidate()
+                    reviewsFresh = false
+                    reviewSnapshotState = hasReviewSnapshot ? .stale : .loading
+                }
             }
         }
     }
@@ -486,7 +495,7 @@ private struct ConversationWorkspace: View {
         if Self.uiFixtureState != nil { return Self.fixtureReviewSource }
         return .configured(origin: configuredReviewOrigin, pairing: configuredReviewPairing)
     }
-    @State private var reloadID = UUID()
+    @State private var reviewRefreshFence = LiveReviewRefreshFence()
     @State private var deciding = false
     @State private var decidingID = ""
     @State private var decisionNotice = ""
@@ -692,9 +701,8 @@ private struct ConversationWorkspace: View {
     }
 
     private func loadReviews() async {
-        guard Self.uiFixtureState == nil else { return }
-        let current = UUID()
-        reloadID = current
+        guard Self.uiFixtureState == nil,
+              let current = reviewRefreshFence.begin(active: scenePhase == .active) else { return }
         reviewSnapshotState = hasReviewSnapshot ? .refreshing : .loading
         reviewsFresh = false
         guard let bridge = InstinctChatClient.paired() else {
@@ -723,7 +731,7 @@ private struct ConversationWorkspace: View {
         }
         do {
             let snapshot = try await bridge.reviews(expectedPairing: source.pairing)
-            guard current == reloadID else { return }
+            guard reviewRefreshFence.accepts(current, active: scenePhase == .active) else { return }
             guard source == configuredReviewSource, bridge.currentReplyPairing == source.pairing else {
                 reviewNotice = "Waiting for the paired Mac."
                 reviewSnapshotState = hasReviewSnapshot ? .stale : .offline
@@ -742,7 +750,7 @@ private struct ConversationWorkspace: View {
             reviewSnapshotState = .loaded
             reviewsFresh = true
         } catch {
-            guard current == reloadID else { return }
+            guard reviewRefreshFence.accepts(current, active: scenePhase == .active) else { return }
             reviewNotice = "Couldn’t update reviews. Pull down to retry."
             reviewSnapshotState = hasReviewSnapshot ? .stale : .offline
         }

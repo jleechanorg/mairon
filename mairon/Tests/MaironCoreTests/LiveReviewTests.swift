@@ -131,6 +131,24 @@ final class LiveReviewTests: XCTestCase {
         XCTAssertEqual(LiveReviewPresentation(card: card), LiveReviewPresentation(card: card, current: true))
     }
 
+    func testReviewRefreshFenceRejectsDelayedPreBackgroundCompletion() throws {
+        var fence = LiveReviewRefreshFence()
+        let beforeBackground = try XCTUnwrap(fence.begin(active: true))
+        XCTAssertTrue(fence.accepts(beforeBackground, active: true))
+        XCTAssertFalse(fence.accepts(beforeBackground, active: false))
+        fence.invalidate()
+        XCTAssertNil(fence.begin(active: false))
+        XCTAssertFalse(fence.accepts(beforeBackground, active: false))
+        // Resuming does not restore freshness before a new request starts.
+        XCTAssertFalse(fence.accepts(beforeBackground, active: true))
+        let resumed = try XCTUnwrap(fence.begin(active: true))
+        XCTAssertFalse(fence.accepts(beforeBackground, active: true))
+        XCTAssertTrue(fence.accepts(resumed, active: true))
+        let newer = try XCTUnwrap(fence.begin(active: true))
+        XCTAssertFalse(fence.accepts(resumed, active: true))
+        XCTAssertTrue(fence.accepts(newer, active: true))
+    }
+
     func testNullProdLocRemainsUnknownAndExplicitZeroRemainsZero() throws {
         XCTAssertNil(try reviewCard(["prodLoc": NSNull()]).prodLoc)
         let zero = try reviewCard(["prodLoc": ["added": 0, "deleted": 0]])

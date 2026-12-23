@@ -1,0 +1,56 @@
+name: Combined preflight (temporary test ref only)
+on:
+  push:
+    branches: [test/jlc-wa-combined-2038]
+permissions:
+  contents: read
+jobs:
+  bus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 3d83fa4fb8bdd30047b3cdf3c132d6cccb673a17
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/combined-preflight.yml
+      - name: Test standalone Rust bus
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 test --locked --manifest-path mairon/bus/Cargo.toml
+
+  iphone-simulator:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 3d83fa4fb8bdd30047b3cdf3c132d6cccb673a17
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/combined-preflight.yml
+      - name: Test Swift package
+        run: |
+          xcodebuild -version
+          swift test --package-path mairon
+          bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Build and run offline launch and reply smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sim="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d.get("isAvailable") and d["name"] == "iPhone 17"))')"
+          sim_arch="$(uname -m)"
+          xcodebuild test -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination "platform=iOS Simulator,id=$sim,arch=$sim_arch" -parallel-testing-enabled NO \
+            -only-testing:MaironUITests/ConversationUITests/testChatIsFirstAndSelectedOnLaunch \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionSendsFlatAndKeepsAssociationOnLane \
+            ARCHS="$sim_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO

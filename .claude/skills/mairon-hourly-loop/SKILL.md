@@ -41,6 +41,7 @@ Single entry point for Mairon's hourly coordinator pass. Composes the existing r
 - **Canonical `br` beads:** record one bead per distinct actionable operator ask in `~/roadmap` via `br` (and note local-only vs pushed to `origin/main` honestly).
 - **Disk hygiene (`diskm` / `disk-magician`):** check free % on Mac and Linux (`jeff-ubuntu`) opportunistically; at `<= 5%` free, trigger `diskm-emergency` on `/tmp` and Scratch until **`25%` of total disk capacity** is reclaimed (checking active `cmux` owners first).
 - **Zero-context user-milestone rule (mandatory):** NEVER dump process noise (check counts, drafts, reviewers, bare PR/bead/SHA lists). Group every status by **product area** with only two lines per item: **(1) User-facing milestone** (what players get), and **(2) Next step to ship it** — PR # / bead ID only in tiny parentheses at the end.
+- **Standing `6/6` Dot refill rule (2026-12-23):** Never refill Dots reactively 1-by-1 on a 30-min drip. Keep **each healthy Dot (`jlc-wa`, `jlc-mini`, etc.) loaded with a standing batch of `6+` active/queued items plus a backup queue** so workers pull the next item immediately on finish instead of sitting at `0/6–2/6` between ticks. For Gemini Agents (`G1/G2/G3`), track cumulative observed progress separately from concurrent `X/6` slot counts (never equate them).
 
 5. **Scoped `/harness --fix` (`jleechanorg/mairon` ONLY)**
    - Automatically verify and fix drift **strictly inside `jleechanorg/mairon`**:

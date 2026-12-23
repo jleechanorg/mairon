@@ -28,6 +28,8 @@ Do NOT just monitor and flag degraded seats — **actively attempt safe, documen
 - **`G2` / `G1` / `G3` `unverified`:** check `org.jleechan.gemini-activity`, inspect receipts/selector in background Aside if reachable, and kickstart the job if stale (never extend `approved_until` past live human renewal).
 - **`jlc-mini` / `jlc-wa` / `TestDot`:** verify Tailscale + `dot-door` service, run safe read-only health check, diagnose HTTP `401`/offline cause (never print tokens/secrets).
 - **`Instinct` `ConnectionRefusedError`:** check local listener/port owner, verify whether iMessage bridge works as backup.
+- **Claude Duet 30-min poll, auto-unblock & refill (`https://claude.ai/duet`, `$480` hard cap / `$500` wk grant):** check Duet tasks and refresh `claude.ai/code#settings/usage` via background Aside `u0` (zero focus stealing, never `focusTab`). Auto-approve routine **`Needs input`** prompts (installing repo Python/Node packages, Firestore emulator, running tests, pushing branch, opening a draft PR) — **never** auto-approve billing, Prod deploy, force-push, 2FA, or secret changes. Report finished tasks + remaining cap to `coord`/`p1-orch` for immediate P0 refill.
+- **Stale-alert hygiene & hysteresis:** clear resolved alerts immediately (e.g. `mac_disk_low_6gb` once `df -h /Volumes/diskm-scratch` is `>= 20 GiB` free). Do not escalate single-tick transient scrapes (`btn0_x1`); escalate only after `>= 2` consecutive failed ticks.
 - Escalate to `coord` / Jeffrey **ONLY** when a fix truly requires human action (2FA, credential rotation, physical Chrome restart, or expired 8h window).
 - On **every cron tick**, run `cmux agent inbox --surface surface:1000500289` first (`cmux agent message` does NOT auto-wake `agy` CLI!).
 

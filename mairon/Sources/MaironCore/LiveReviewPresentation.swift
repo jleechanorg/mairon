@@ -54,6 +54,12 @@ public struct LiveReviewDetailSelection: Equatable, Sendable {
     public var evidence: [String] { current ? card.evidence : [] }
     public var media: [ReviewMedia] { current ? card.media ?? [] : [] }
 
+    /// A fresh, uniquely bound review can be acted on only in the foreground.
+    public func decisionCard(active: Bool) -> LiveCard? {
+        guard active, current, card.needsDecision, card.decisions, card.decision == nil else { return nil }
+        return card
+    }
+
     public init(selected: LiveCard, selectedSource: LiveReviewSource?,
                 cards: [LiveCard], loadedSource: LiveReviewSource?,
                 configuredSource: LiveReviewSource?, fresh: Bool) {

@@ -419,6 +419,190 @@ pub fn pull(dir: &Path, filter: &PullFilter, now_ms: u64) -> Result<PullResult, 
     Ok(PullResult { cards: matched, cursor, more, damaged })
 }
 
+
+pub mod claims;
+pub const MAX_SNAPSHOT_BYTES: usize = 2048;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotResult {
+    pub text: String,
+    pub cursor: u64,
+    pub omitted: usize,
+    pub damaged: usize,
+    pub item_count: usize,
+}
+
+fn append_read_log(
+    dir: &Path,
+    reader: &str,
+    op: &str,
+    cursor: u64,
+    count: usize,
+    now_ms: u64,
+) -> Result<(), String> {
+    check_clean("reader", reader, false)?;
+    let lock_file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(dir.join("reads.lock")).map_err(|e| format!("open reads lock: {e}"))?;
+    // SAFETY: lock_file is a valid open descriptor held by _guard.
+    if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        return Err(format!("reads flock failed: {}", std::io::Error::last_os_error()));
+    }
+    let _guard = LockGuard(lock_file);
+    let path = dir.join(format!("reads-{}.jsonl", utc_date_from_ms(now_ms)));
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)
+        .map_err(|e| format!("open reads log: {e}"))?;
+    let mut line = json!({
+        "ts": now_ms,
+        "reader": reader,
+        "op": op,
+        "cursor": cursor,
+        "count": count,
+    }).to_string();
+    line.push('\n');
+    file.write_all(line.as_bytes()).map_err(|e| format!("write reads log: {e}"))?;
+    file.sync_all().map_err(|e| format!("sync reads log: {e}"))
+}
+
+pub fn pull_with_reader(
+    dir: &Path,
+    filter: &PullFilter,
+    reader: Option<&str>,
+    now_ms: u64,
+) -> Result<PullResult, String> {
+    let res = pull(dir, filter, now_ms)?;
+    if let Some(r) = reader {
+        if !res.cards.is_empty() || res.damaged > 0 {
+            append_read_log(dir, r, "pull", res.cursor, res.cards.len(), now_ms)?;
+        }
+    }
+    Ok(res)
+}
+
+fn latest_shas_by_base(cards: &[Card]) -> std::collections::HashMap<String, String> {
+    let mut latest = std::collections::HashMap::new();
+    for c in cards {
+        if let Some((base, Some(sha))) = c.pr_or_bead.as_deref().and_then(|p| parse_pr_or_bead(p).ok()) {
+            latest.insert(base.to_string(), sha.to_string());
+        }
+    }
+    latest
+}
+
+fn hide_superseded_heads(cards: Vec<Card>) -> Vec<Card> {
+    let latest = latest_shas_by_base(&cards);
+    cards.into_iter().filter(|c| {
+        if let Some((base, Some(sha))) = c.pr_or_bead.as_deref().and_then(|p| parse_pr_or_bead(p).ok()) {
+            return latest.get(base).is_none_or(|newest| newest == sha);
+        }
+        true
+    }).collect()
+}
+
+pub fn snapshot(
+    dir: &Path,
+    filter: &PullFilter,
+    reader: Option<&str>,
+    now_ms: u64,
+) -> Result<SnapshotResult, String> {
+    if let Some(ref p) = filter.pr_or_bead { parse_pr_or_bead(p)?; }
+    let (cards, damaged, active_claims) = {
+        let _guard = acquire_lock(dir, false)?;
+        let (cards, damaged) = read_cards_unlocked(dir)?;
+        let claims = claims::active_claims_unlocked(dir, now_ms)?;
+        (cards, damaged, claims)
+    };
+    let live: Vec<Card> = hide_superseded_heads(
+        cards
+            .into_iter()
+            .filter(|c| c.ts.saturating_add(c.ttl.saturating_mul(1000)) > now_ms)
+            .filter(|c| matches_filter(c, filter))
+            .collect(),
+    );
+
+    enum Item {
+        CardItem { ts: u64, line: String },
+        ClaimItem { line: String },
+    }
+    let mut ordered: Vec<Item> = Vec::new();
+    for c in live.iter().filter(|c| c.kind == "blocker") {
+        ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
+    }
+    for c in live.iter().filter(|c| c.kind == "handoff") {
+        ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
+    }
+    for cl in &active_claims {
+        ordered.push(Item::ClaimItem { line: cl.render() });
+    }
+    for c in live.iter().filter(|c| c.kind == "review_ready") {
+        ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
+    }
+    for c in live.iter().filter(|c| c.kind == "fact") {
+        ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
+    }
+
+    let dmg = if damaged > 0 { format!(" damaged={damaged}") } else { String::new() };
+    let render_text = |included: &[usize], omitted: usize, cursor: u64| -> String {
+        let mut s = String::from(PULL_HEADER);
+        s.push('\n');
+        for &idx in included {
+            match &ordered[idx] {
+                Item::CardItem { line, .. } | Item::ClaimItem { line } => {
+                    s.push_str(line);
+                    s.push('\n');
+                }
+            }
+        }
+        s.push_str(&format!("cursor={cursor} omitted={omitted}{dmg}
+"));
+        s
+    };
+
+    let compute_cursor = |included: &[usize]| -> u64 {
+        let mut oldest_omitted: Option<u64> = None;
+        let mut newest_included: u64 = 0;
+        let inc_set: HashSet<usize> = included.iter().copied().collect();
+        for (i, item) in ordered.iter().enumerate() {
+            if let Item::CardItem { ts, .. } = item {
+                if inc_set.contains(&i) {
+                    newest_included = newest_included.max(*ts);
+                } else {
+                    oldest_omitted = Some(oldest_omitted.map_or(*ts, |m| m.min(*ts)));
+                }
+            }
+        }
+        match oldest_omitted {
+            Some(ts) => ts.saturating_sub(1),
+            None => newest_included,
+        }
+    };
+
+    let mut included: Vec<usize> = Vec::new();
+    for i in 0..ordered.len() {
+        included.push(i);
+        let omitted = ordered.len() - included.len();
+        let cursor = compute_cursor(&included);
+        if render_text(&included, omitted, cursor).len() > MAX_SNAPSHOT_BYTES {
+            included.pop();
+        }
+    }
+    let mut omitted = ordered.len() - included.len();
+    let mut cursor = compute_cursor(&included);
+    let mut text = render_text(&included, omitted, cursor);
+    while text.len() > MAX_SNAPSHOT_BYTES && !included.is_empty() {
+        included.pop();
+        omitted = ordered.len() - included.len();
+        cursor = compute_cursor(&included);
+        text = render_text(&included, omitted, cursor);
+    }
+
+    if let Some(r) = reader {
+        if !included.is_empty() || damaged > 0 {
+            append_read_log(dir, r, "snapshot", cursor, included.len(), now_ms)?;
+        }
+    }
+    Ok(SnapshotResult { text, cursor, omitted, damaged, item_count: included.len() })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,6 +759,251 @@ mod tests {
         let empty = pull(&dir, &PullFilter { after: res.cursor, ..PullFilter::default() }, AFTER_MIDNIGHT + 6000).unwrap();
         assert!(empty.cards.is_empty());
         assert!(empty.format().contains("damaged=1"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_fits() {
+        let dir = temp_dir("snap-fits");
+        for i in 0..25 {
+            let mut inp = sample_input(&format!("entry-{i:02} {}", "a".repeat(80)));
+            inp.kind = match i % 4 {
+                0 => "blocker",
+                1 => "handoff",
+                2 => "review_ready",
+                _ => "fact",
+            }
+            .into();
+            post(&dir, inp, BEFORE_MIDNIGHT + i * 10).unwrap();
+        }
+        let snap = snapshot(&dir, &PullFilter::default(), Some("reader-1"), BEFORE_MIDNIGHT + 5000).unwrap();
+        assert!(snap.text.len() <= MAX_SNAPSHOT_BYTES, "len={}", snap.text.len());
+        assert!(snap.text.starts_with(PULL_HEADER));
+        assert!(snap.omitted > 0);
+        assert!(snap.text.contains(&format!("omitted={}", snap.omitted)));
+        assert!(snap.text.contains(&format!("cursor={}", snap.cursor)));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_then_pull_loses_nothing() {
+        let dir = temp_dir("snap-pull");
+        let mut all_bodies = Vec::new();
+        for i in 0..20 {
+            let body = format!("msg-{i:02} {}", "z".repeat(90));
+            let mut inp = sample_input(&body);
+            inp.kind = if i == 19 { "blocker" } else { "fact" }.into();
+            post(&dir, inp, BEFORE_MIDNIGHT + i * 10).unwrap();
+            all_bodies.push(body);
+        }
+        let snap = snapshot(&dir, &PullFilter::default(), Some("reader-2"), BEFORE_MIDNIGHT + 5000).unwrap();
+        assert!(snap.omitted > 0);
+        assert!(snap.text.len() <= MAX_SNAPSHOT_BYTES);
+
+        let mut seen = Vec::new();
+        for body in &all_bodies {
+            if snap.text.contains(body) {
+                seen.push(body.clone());
+            }
+        }
+        let mut after = snap.cursor;
+        loop {
+            let p = pull(&dir, &PullFilter { after, ..PullFilter::default() }, BEFORE_MIDNIGHT + 6000).unwrap();
+            if p.cards.is_empty() {
+                break;
+            }
+            for c in &p.cards {
+                if !seen.contains(&c.body) {
+                    seen.push(c.body.clone());
+                }
+            }
+            after = p.cursor;
+        }
+        for body in &all_bodies {
+            assert!(seen.contains(body), "lost body: {body}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_head_is_hidden_in_snapshot() {
+        let dir = temp_dir("snap-old-head");
+        let mut old_card = sample_input("stale sha note");
+        old_card.pr_or_bead = Some(format!("jleechanorg/mairon#99@{SHA_A}"));
+        old_card.kind = "review_ready".into();
+        post(&dir, old_card, BEFORE_MIDNIGHT).unwrap();
+
+        let mut new_card = sample_input("fresh sha note");
+        new_card.pr_or_bead = Some(format!("jleechanorg/mairon#99@{SHA_B}"));
+        new_card.kind = "review_ready".into();
+        post(&dir, new_card, BEFORE_MIDNIGHT + 100).unwrap();
+
+        let snap = snapshot(&dir, &PullFilter::default(), None, BEFORE_MIDNIGHT + 200).unwrap();
+        assert!(snap.text.contains("fresh sha note"));
+        assert!(!snap.text.contains("stale sha note"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claims_are_visible() {
+        let dir = temp_dir("snap-claims");
+        let key = format!("review:jleechanorg/mairon#5@{SHA_A}");
+        let res = claims::claim(&dir, &key, "seat-a", BEFORE_MIDNIGHT).unwrap();
+        assert!(matches!(res, claims::ClaimOutcome::Granted { .. }));
+
+        let mut fact = sample_input("ordinary fact");
+        fact.kind = "fact".into();
+        post(&dir, fact, BEFORE_MIDNIGHT + 1).unwrap();
+        let mut blocker = sample_input("critical blocker");
+        blocker.kind = "blocker".into();
+        post(&dir, blocker, BEFORE_MIDNIGHT + 2).unwrap();
+
+        let snap = snapshot(&dir, &PullFilter::default(), None, BEFORE_MIDNIGHT + 10).unwrap();
+        assert!(snap.text.contains("[claim]"));
+        assert!(snap.text.contains("seat-a"));
+        let b_pos = snap.text.find("critical blocker").unwrap();
+        let c_pos = snap.text.find("[claim]").unwrap();
+        let f_pos = snap.text.find("ordinary fact").unwrap();
+        assert!(b_pos < c_pos && c_pos < f_pos);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reads_are_logged() {
+        let dir = temp_dir("reads-log");
+        post(&dir, sample_input("hello read log"), BEFORE_MIDNIGHT).unwrap();
+        let p = pull_with_reader(&dir, &PullFilter::default(), Some("alice"), BEFORE_MIDNIGHT + 10).unwrap();
+        assert_eq!(p.cards.len(), 1);
+        let _s = snapshot(&dir, &PullFilter::default(), Some("bob"), BEFORE_MIDNIGHT + 20).unwrap();
+        let log_path = dir.join("reads-2026-12-22.jsonl");
+        let content = fs::read_to_string(&log_path).unwrap();
+        assert!(content.contains("\"reader\":\"alice\""));
+        assert!(content.contains("\"op\":\"pull\""));
+        assert!(content.contains("\"reader\":\"bob\""));
+        assert!(content.contains("\"op\":\"snapshot\""));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn twenty_racing_claims_give_two_winners() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+        let dir = Arc::new(temp_dir("race20"));
+        let key = Arc::new(format!("review:jleechanorg/mairon#77@{SHA_A}"));
+        let barrier = Arc::new(Barrier::new(20));
+        let mut handles = Vec::new();
+        for i in 0..20 {
+            let d = Arc::clone(&dir);
+            let k = Arc::clone(&key);
+            let b = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                b.wait();
+                claims::claim(&d, &k, &format!("seat-{i}"), BEFORE_MIDNIGHT).unwrap()
+            }));
+        }
+        let mut winners = 0;
+        let mut denied = 0;
+        for h in handles {
+            match h.join().unwrap() {
+                claims::ClaimOutcome::Granted { .. } => winners += 1,
+                claims::ClaimOutcome::Denied { .. } => denied += 1,
+            }
+        }
+        assert_eq!(winners, 2);
+        assert_eq!(denied, 18);
+        fs::remove_dir_all(&*dir).unwrap();
+    }
+
+    #[test]
+    fn one_seat_gets_one_review_slot() {
+        let dir = temp_dir("one-seat");
+        let key = format!("review:jleechanorg/mairon#8@{SHA_A}");
+        let r1 = claims::claim(&dir, &key, "seat-x", BEFORE_MIDNIGHT).unwrap();
+        assert!(matches!(r1, claims::ClaimOutcome::Granted { .. }));
+        let r2 = claims::claim(&dir, &key, "seat-x", BEFORE_MIDNIGHT + 1000).unwrap();
+        assert!(matches!(r2, claims::ClaimOutcome::Denied { .. }));
+        let r3 = claims::claim(&dir, &key, "seat-y", BEFORE_MIDNIGHT + 2000).unwrap();
+        assert!(matches!(r3, claims::ClaimOutcome::Granted { .. }));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finished_review_keeps_its_slot() {
+        let dir = temp_dir("finished-review");
+        let key = format!("review:jleechanorg/mairon#9@{SHA_A}");
+        let l1 = match claims::claim(&dir, &key, "seat-1", BEFORE_MIDNIGHT).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            other => panic!("expected grant, got {other:?}"),
+        };
+        let l2 = match claims::claim(&dir, &key, "seat-2", BEFORE_MIDNIGHT + 10).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            other => panic!("expected grant, got {other:?}"),
+        };
+        let rel1 = claims::release(&dir, &key, &l1, Some("seat-1"), claims::LeaseState::Done, BEFORE_MIDNIGHT + 1000).unwrap();
+        assert!(rel1.applied);
+        let rel2 = claims::release(&dir, &key, &l2, Some("seat-2"), claims::LeaseState::Done, BEFORE_MIDNIGHT + 1010).unwrap();
+        assert!(rel2.applied);
+        // Within 24h, finished reviews keep their slots even past the 45m active lease
+        let d = claims::claim(&dir, &key, "seat-3", BEFORE_MIDNIGHT + 3_600_000).unwrap();
+        assert!(matches!(d, claims::ClaimOutcome::Denied { .. }));
+        // After 24h, slot frees up
+        let ok = claims::claim(&dir, &key, "seat-3", BEFORE_MIDNIGHT + 1000 + claims::DONE_HOLD_MS + 1).unwrap();
+        assert!(matches!(ok, claims::ClaimOutcome::Granted { .. }));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_key_has_one_slot() {
+        let dir = temp_dir("edit-slot");
+        let key = "edit:jleechanorg/mairon:main";
+        let r1 = claims::claim(&dir, key, "seat-1", BEFORE_MIDNIGHT).unwrap();
+        assert!(matches!(r1, claims::ClaimOutcome::Granted { .. }));
+        let r2 = claims::claim(&dir, key, "seat-2", BEFORE_MIDNIGHT + 100).unwrap();
+        assert!(matches!(r2, claims::ClaimOutcome::Denied { .. }));
+        // Abandoned frees slot immediately
+        let l1 = match r1 {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => unreachable!(),
+        };
+        let rel = claims::release(&dir, key, &l1, Some("seat-1"), claims::LeaseState::Abandoned, BEFORE_MIDNIGHT + 200).unwrap();
+        assert!(rel.applied);
+        let r3 = claims::claim(&dir, key, "seat-2", BEFORE_MIDNIGHT + 250).unwrap();
+        assert!(matches!(r3, claims::ClaimOutcome::Granted { .. }));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn expired_lease_names_previous_holder() {
+        let dir = temp_dir("expired-holder");
+        let key = "edit:jleechanorg/mairon:feat";
+        let r1 = claims::claim(&dir, key, "old-seat", BEFORE_MIDNIGHT).unwrap();
+        assert!(matches!(r1, claims::ClaimOutcome::Granted { previous_holder: None, .. }));
+        let r2 = claims::claim(&dir, key, "new-seat", BEFORE_MIDNIGHT + claims::EDIT_LEASE_MS + 1).unwrap();
+        assert!(matches!(
+            r2,
+            claims::ClaimOutcome::Granted { previous_holder: Some(ref prev), .. } if prev == "old-seat"
+        ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn late_release_is_harmless() {
+        let dir = temp_dir("late-release");
+        let key = "edit:jleechanorg/mairon:release-test";
+        let old_lease = match claims::claim(&dir, key, "seat-old", BEFORE_MIDNIGHT).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => panic!("expected grant"),
+        };
+        let new_time = BEFORE_MIDNIGHT + claims::EDIT_LEASE_MS + 100;
+        let _new_lease = match claims::claim(&dir, key, "seat-new", new_time).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => panic!("expected grant"),
+        };
+        let rel = claims::release(&dir, key, &old_lease, Some("seat-old"), claims::LeaseState::Abandoned, new_time + 10).unwrap();
+        assert!(!rel.applied);
+        // New lease must still hold the slot
+        let blocked = claims::claim(&dir, key, "seat-third", new_time + 20).unwrap();
+        assert!(matches!(blocked, claims::ClaimOutcome::Denied { .. }));
         fs::remove_dir_all(dir).unwrap();
     }
 }

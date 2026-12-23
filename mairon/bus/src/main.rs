@@ -1,5 +1,6 @@
-//! CLI wrapper for `mairon-bus` (`post` and `pull`).
-use mairon_bus::{post_json, pull, PullFilter};
+//! CLI wrapper for `mairon-bus` (`post`, `pull`, `snapshot`, `claim`, `release`).
+use mairon_bus::claims::{claim, release, ClaimOutcome, LeaseState};
+use mairon_bus::{post_json, pull_with_reader, snapshot, PullFilter};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -7,10 +8,16 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
-fn run(args: &[String]) -> Result<String, String> {
-    let cmd = args.first().map(String::as_str).ok_or("usage: mairon-bus <post|pull> --dir <path> ...")?;
+fn run(args: &[String]) -> Result<(String, bool), String> {
+    let cmd = args.first().map(String::as_str)
+        .ok_or("usage: mairon-bus <post|pull|snapshot|claim|release> --dir <path> ...")?;
     let mut dir: Option<PathBuf> = None;
     let mut json: Option<String> = None;
+    let mut reader: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut seat: Option<String> = None;
+    let mut lease_id: Option<String> = None;
+    let mut state: Option<String> = None;
     let mut filter = PullFilter::default();
     let mut i = 1;
     while i < args.len() {
@@ -21,6 +28,11 @@ fn run(args: &[String]) -> Result<String, String> {
             "--lane" => filter.lane = Some(val.clone()),
             "--pr" | "--pr-or-bead" => filter.pr_or_bead = Some(val.clone()),
             "--after" => filter.after = val.parse().map_err(|_| "invalid --after cursor")?,
+            "--reader" => reader = Some(val.clone()),
+            "--key" => key = Some(val.clone()),
+            "--seat" => seat = Some(val.clone()),
+            "--lease-id" => lease_id = Some(val.clone()),
+            "--state" => state = Some(val.clone()),
             other => return Err(format!("unknown flag: {other}")),
         }
         i += 2;
@@ -29,9 +41,41 @@ fn run(args: &[String]) -> Result<String, String> {
     match cmd {
         "post" => {
             let card = post_json(&dir, json.as_deref().ok_or("missing --json <payload>")?, now_ms())?;
-            Ok(format!("{}\n", card.render()))
+            Ok((format!("{}\n", card.render()), true))
         }
-        "pull" => Ok(pull(&dir, &filter, now_ms())?.format()),
+        "pull" => {
+            let out = pull_with_reader(&dir, &filter, reader.as_deref(), now_ms())?.format();
+            Ok((out, true))
+        }
+        "snapshot" => {
+            let out = snapshot(&dir, &filter, reader.as_deref(), now_ms())?.text;
+            Ok((out, true))
+        }
+        "claim" => {
+            let k = key.as_deref().ok_or("missing --key <key>")?;
+            let s = seat.as_deref().ok_or("missing --seat <seat>")?;
+            match claim(&dir, k, s, now_ms())? {
+                ClaimOutcome::Granted { lease_id, key, seat, expires_at, previous_holder } => {
+                    let prev = previous_holder.map(|p| format!(" prev_holder={p}")).unwrap_or_default();
+                    Ok((format!("granted lease_id={lease_id} key={key} seat={seat} expires={expires_at}{prev}\n"), true))
+                }
+                ClaimOutcome::Denied { key, seat, reason } => {
+                    Ok((format!("denied key={key} seat={seat} reason={reason}\n"), false))
+                }
+            }
+        }
+        "release" => {
+            let k = key.as_deref().ok_or("missing --key <key>")?;
+            let lid = lease_id.as_deref().ok_or("missing --lease-id <id>")?;
+            let st = match state.as_deref().ok_or("missing --state <done|abandoned>")? {
+                "done" => LeaseState::Done,
+                "abandoned" => LeaseState::Abandoned,
+                other => return Err(format!("invalid release state: {other}")),
+            };
+            let res = release(&dir, k, lid, seat.as_deref(), st, now_ms())?;
+            let applied = if res.applied { "applied" } else { "noop" };
+            Ok((format!("{applied} lease_id={} key={} state={}\n", res.lease_id, res.key, res.state.as_str()), true))
+        }
         other => Err(format!("unknown command: {other}")),
     }
 }
@@ -39,7 +83,10 @@ fn run(args: &[String]) -> Result<String, String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(out) => print!("{out}"),
+        Ok((out, ok)) => {
+            print!("{out}");
+            if !ok { std::process::exit(1); }
+        }
         Err(err) => {
             eprintln!("error: {err}");
             std::process::exit(1);

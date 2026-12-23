@@ -48,7 +48,7 @@ Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens pri
 - **Door-first CLI checks (Dots):** Dots run `gh`, `gcloud`, `bq`, `firestore`, and `run` checks (`--project_id=worldarchitecture-ai` / `--project=worldarchitecture-ai`) via their authorized Tailscale `POST /exec` Mac door — not inside OpenAI containers where Google CLIs are absent.
 - **No stale-401 / unverified caching:** Never carry forward an old HTTP `401` or `unverified` hold from memory. Always run one fresh `POST /exec` probe and inspect `dot-door/audit.log` (or script stderr/DOM reason) before marking a seat `BLOCKED`.
 - **Sent != Verified for hourly CLI heartbeats:** Sending a probe tag (`cliProbeAction: "sent"`) proves delivery only. A seat is `HEALTHY` only after its reply for that exact hour tag is read back with exit codes; classify seats hourly as `HEALTHY` / `DEGRADED` / `BLOCKED` per `docs/operations/cloud-sat-orch-brief.md`.
-- **Claude Duet credit policy (Jeffrey, 2026-12-22):** `https://claude.ai/duet` has **`$500` weekly free credits** with a **`$480` hard cap** (never exceed `$480`). Focus Duet on **reviewing work** (specs, PRs, code, evidence) rather than coding.
+- **Claude Duet credit policy (Jeffrey, 2026-12-23):** `https://claude.ai/duet` has **`$500` weekly free credits** with a **`$480` hard cap** (never exceed `$480`). Check remaining credits via **`/browser` Aside background mode** first; when credits are available, use Duet for **P0 self-contained coding tasks, review, or browser tasks**.
 
 ## Closing Receipt (End Every Turn)
 - Mode (`MUTATION` / `PROBE` / `BLOCKED`) · Target (repo/PR/branch @ exact SHA) · Artifact (commands, test counts, links) · Exact blocker or `NONE` · `Refill: N/6 active`.

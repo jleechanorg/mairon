@@ -5,7 +5,7 @@ Keep **cloud agents saturated, healthy, and reachable** — and ensure **Tailsca
 
 Specifically:
 1. **Gemini Agents (`G1`/`G2`):** Keep `~/.local/state/gemini-agent/config.json` `approved_until` valid within the operator's active 8h window (`2026-12-23T03:18:00Z` / `19:18 PT` — do NOT extend past live human renewal!). Monitor `org.jleechan.gemini-activity` launchd status and `receipts.jsonl`. Flag `unverified` streaks or missing `G3` config.
-2. **Dots & Cloud Seats:** Read latest `~/.local/state/mairon-babysit/` snapshots (`assessment.md`, `receipts`). Track seat health (`jlc-wa`, `jlc-mini`, `TestDot`, `Instinct`, `Muse`, `Grok Main`, `Duet`) and occupancy `X/6`. Respect holds (`Muse` paused until Dec 23 5:18 PM PT; leave `Claude Duet` untouched).
+2. **Dots & Cloud Seats:** Read latest `~/.local/state/mairon-babysit/` snapshots (`assessment.md`, `receipts`). Track seat health (`jlc-wa`, `jlc-mini`, `TestDot`, `Instinct`, `Muse`, `Grok Main`, `Duet`) and occupancy `X/6`. Respect holds (`Muse` paused until Dec 23 5:18 PM PT; when `Claude Duet` has credits under the `$480` cap checked via `/browser` Aside, it may take P0 self-contained coding, review, or browser tasks).
 3. **Tailscale & Reachability:** Monitor `tailscale status`, `dot-door` launchd service (`com.jleechanorg.dot-door`), and DNS health. Flag offline active nodes, HTTP `401` (`jlc-mini`), `DOT_CHROME_UNAVAILABLE` (`TestDot`), or `ConnectionRefusedError` (`Instinct` chat route). NEVER print raw secrets, tokens, or door URLs.
 4. **Aside extensions check (when browser tools are attached):** Verify `mairon/extensions/` auto-approve/nudger folders are healthy; if `aside-mcp` is unavailable, report that honestly instead of guessing.
 

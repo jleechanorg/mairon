@@ -11,7 +11,7 @@ Check local CLI agent quota health before dispatching heavy coding or review wor
 - **Never** send `/usage` or `/status` to a mid-turn active worker or a surface with a non-empty composer (user draft guard).
 - **Never** print raw API keys, bearer tokens, auth cookies, or private door URLs.
 - **Stale footer rule:** A quoted or scrolled-away quota banner is not proof of a current wall — corroborate with activity timestamps, growing timers, or a fresh `/status` / `/usage` output.
-- Leave **Claude Duet** untouched.
+- When **Claude Duet** has remaining credits under the `$480` hard cap (check via `/browser` Aside background mode), it may take P0 self-contained coding, review, or browser tasks.
 
 ## Procedure
 

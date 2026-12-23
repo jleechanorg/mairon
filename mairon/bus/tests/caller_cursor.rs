@@ -5,7 +5,8 @@ use serde_json::json;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static ID: AtomicU64 = AtomicU64::new(0);
@@ -276,4 +277,188 @@ fn missing_or_replaced_board_at_same_path_rejects_saved_cursor() {
     assert_eq!(fs::read(f.cursor()).unwrap(), old);
     let result = cli(&f, SCOPE);
     assert!(!result.status.success() && result.stdout.is_empty());
+}
+
+// These small-output CLI probes must not hang the entire suite if a lock or
+// child protocol regresses. Child ownership starts before stdin is written.
+const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
+struct BoundedChild(Option<Child>);
+impl BoundedChild {
+    fn spawn(f: &Fixture, scope: &str, stdout: Stdio) -> Self {
+        let mut owned = Self(Some(Command::new(env!("CARGO_BIN_EXE_mairon-bus"))
+            .args(["consume", "--dir"]).arg(f.board()).arg("--cursor-file").arg(f.cursor())
+            .stdin(Stdio::piped()).stdout(stdout).stderr(Stdio::piped()).spawn().unwrap()));
+        owned.child().stdin.take().unwrap().write_all(scope.as_bytes()).unwrap();
+        owned
+    }
+    fn child(&mut self) -> &mut Child { self.0.as_mut().unwrap() }
+    fn finish(mut self) -> Output {
+        until("CLI completion", || self.child().try_wait().unwrap().is_some());
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+impl Drop for BoundedChild {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+fn until(label: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + CHILD_TIMEOUT;
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+fn bounded_cli(f: &Fixture, scope: &str) -> Output {
+    BoundedChild::spawn(f, scope, Stdio::piped()).finish()
+}
+
+#[test]
+fn real_cli_refuses_wrong_scope_and_corrupt_cursor_without_replacement() {
+    let f = Fixture::new();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    post(&f.board(), "review", "first-fixture", now);
+    let first = bounded_cli(&f, SCOPE);
+    assert!(first.status.success() && first.stderr.is_empty());
+    let original = fs::read(f.cursor()).unwrap();
+    post(&f.board(), "review", "second-fixture", now + 1);
+    let board_bytes = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        fs::read_dir(f.board()).unwrap().map(|entry| {
+            let p = entry.unwrap().path();
+            (p.clone(), fs::read(p).unwrap())
+        }).collect()
+    };
+    let before = board_bytes();
+    let reject = |scope: &str, expected: &[u8]| {
+        let result = bounded_cli(&f, scope);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(result.stderr.as_slice(), b"error: caller cursor corrupt or scope mismatch\n");
+        assert_eq!(fs::read(f.cursor()).unwrap(), expected);
+        assert_eq!(board_bytes(), before, "rejected read must not append a board record");
+    };
+    for wrong in [
+        r#"{"lane":"other","reader":"session-1"}"#,
+        r#"{"lane":"review","reader":"session-2"}"#,
+        r#"{"lane":"review","reader":"session-1","pr_or_bead":"bd-7q7u"}"#,
+    ] {
+        reject(wrong, &original);
+    }
+
+    let mut corrupt = original.clone();
+    let index = corrupt.len() - 2; // final hex digest digit, before newline
+    corrupt[index] = if corrupt[index] == b'0' { b'1' } else { b'0' };
+    fs::write(f.cursor(), &corrupt).unwrap();
+    reject(SCOPE, &corrupt);
+
+    // The test owner restores the original valid record; the unsent note is
+    // still available, and the successful continuation advances it once.
+    fs::write(f.cursor(), &original).unwrap();
+    let recovered = bounded_cli(&f, SCOPE);
+    assert!(recovered.status.success() && recovered.stderr.is_empty());
+    let text = String::from_utf8(recovered.stdout).unwrap();
+    assert!(text.contains("second-fixture") && !text.contains("first-fixture"));
+    let saved = fs::read(f.cursor()).unwrap();
+    assert_ne!(saved, original);
+    let empty = bounded_cli(&f, SCOPE);
+    assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
+    assert_eq!(fs::read(f.cursor()).unwrap(), saved);
+}
+
+// The Linux hosted bus suite can witness actual kernel lock ownership and a
+// blocked peer, not merely two processes launched near one another. The
+// holder blocks at its real output write while still owning the cursor lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn real_cli_peer_waits_for_held_cursor_flock_then_observes_saved_progress() {
+    use std::io::{ErrorKind, Read};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::MetadataExt;
+
+    let f = Fixture::new();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    post(&f.board(), "review", "first-fixture", now);
+    let first = bounded_cli(&f, SCOPE);
+    assert!(first.status.success() && first.stderr.is_empty());
+    let old = fs::read(f.cursor()).unwrap();
+    let note = post_json(&f.board(), &json!({"from":"fixture","seat_class":"local",
+        "lane":"review","kind":"fact","body":"second-fixture"}).to_string(), now + 1).unwrap();
+
+    // Fill a private pipe before the holder starts, then make its write end
+    // blocking. No dependence on stdout capacity or a scheduler sleep.
+    let mut fds = [-1; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) }, 0);
+    // SAFETY: successful pipe2 returned two distinct owned descriptors.
+    let mut read_end = unsafe { fs::File::from_raw_fd(fds[0]) };
+    let mut write_end = unsafe { fs::File::from_raw_fd(fds[1]) };
+    let cap = unsafe { libc::fcntl(write_end.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    assert!((1..=1024 * 1024).contains(&cap));
+    let prefix = vec![b'~'; cap as usize];
+    write_end.write_all(&prefix).unwrap();
+    let flags = unsafe { libc::fcntl(write_end.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0);
+    assert_eq!(unsafe { libc::fcntl(write_end.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) }, 0);
+
+    let mut holder = BoundedChild::spawn(&f, SCOPE, Stdio::from(write_end));
+    let holder_pid = holder.child().id();
+    let inode = fs::metadata(f.0.join("session.cursor.lock")).unwrap().ino();
+    let lock_seen = |pid: u32, waiting: bool| {
+        // Inspect only records belonging to our two synthetic children and
+        // our exact private lock inode. Never report other process records.
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        locks.lines().any(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let blocked = fields.get(1) == Some(&"->");
+            let offset = if blocked { 2 } else { 1 };
+            blocked == waiting && fields.get(offset..offset + 3) == Some(&["FLOCK", "ADVISORY", "WRITE"][..])
+                && fields.get(offset + 3).and_then(|s| s.parse::<u32>().ok()) == Some(pid)
+                && fields.get(offset + 4).and_then(|s| s.rsplit(':').next())
+                    .and_then(|s| s.parse::<u64>().ok()) == Some(inode)
+        })
+    };
+    until("holder kernel flock", || {
+        assert!(holder.child().try_wait().unwrap().is_none(), "holder exited before contention");
+        lock_seen(holder_pid, false)
+    });
+    let mut peer = BoundedChild::spawn(&f, SCOPE, Stdio::piped());
+    let peer_pid = peer.child().id();
+    until("peer waiting on exact cursor flock", || {
+        assert!(holder.child().try_wait().unwrap().is_none());
+        assert!(peer.child().try_wait().unwrap().is_none(), "peer bypassed cursor flock");
+        lock_seen(holder_pid, false) && lock_seen(peer_pid, true)
+    });
+    assert_eq!(fs::read(f.cursor()).unwrap(), old, "cursor advanced before output drained");
+
+    // Drain the private pipe with a deadline. This unblocks holder's real
+    // stdout write, which must flush/save before peer re-reads the cursor.
+    let mut received = Vec::new();
+    let mut chunk = [0; 4096];
+    until("holder pipe EOF", || match read_end.read(&mut chunk) {
+        Ok(0) => true,
+        Ok(n) => {
+            received.extend_from_slice(&chunk[..n]);
+            assert!(received.len() <= prefix.len() + MAX_SNAPSHOT_BYTES);
+            false
+        }
+        Err(error) if error.kind() == ErrorKind::WouldBlock || error.kind() == ErrorKind::Interrupted => false,
+        Err(error) => panic!("holder pipe read: {error}"),
+    });
+    let done = holder.finish();
+    assert!(done.status.success() && done.stdout.is_empty() && done.stderr.is_empty());
+    assert!(received.starts_with(&prefix));
+    let text = String::from_utf8(received.split_off(prefix.len())).unwrap();
+    let expected = format!("{PULL_HEADER}\n{}\ncursor={} more=0\n", note.render(), note.ts);
+    assert_eq!(text, expected);
+    let after = peer.finish();
+    assert!(after.status.success() && after.stdout.is_empty() && after.stderr.is_empty(),
+        "same-cursor peer must not replay the holder's completed page");
+    let saved = fs::read(f.cursor()).unwrap();
+    assert_ne!(saved, old);
+    assert_eq!(std::str::from_utf8(&saved).unwrap().split_whitespace().nth(2).unwrap().parse::<u64>().unwrap(), note.ts);
+    let empty = bounded_cli(&f, SCOPE);
+    assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
+    assert_eq!(fs::read(f.cursor()).unwrap(), saved);
 }

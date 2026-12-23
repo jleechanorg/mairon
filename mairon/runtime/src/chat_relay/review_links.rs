@@ -6,6 +6,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+pub(crate) const REVIEW_ROW_VERSION: &str = "review-row-v2";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReviewScope {
@@ -39,6 +41,7 @@ pub(crate) struct ReviewClaim {
     pub route: ReviewRoute,
     pub row_guid: String,
     pub row_revision: String,
+    pub row_revision_version: Option<String>,
     pub review: ReviewIdentity,
 }
 
@@ -143,6 +146,7 @@ pub(crate) fn receive(
     let mut guids = HashSet::new();
     for claim in &snapshot.claims {
         if claim.route != *route || !guid(&claim.row_guid) || !seal(&claim.row_revision)
+            || claim.row_revision_version.as_deref() != Some(REVIEW_ROW_VERSION)
             || !cards.contains_key(&claim.review) || !guids.insert(claim.row_guid.clone()) { return None; }
     }
     let requested: Vec<_> = snapshot.claims.iter().map(|c| c.row_guid.clone()).collect();
@@ -175,7 +179,7 @@ mod tests {
         fn snapshot(&self, route: &ReviewRoute) -> Option<ReviewSnapshot> {
             let review = ReviewIdentity{repository:"example/repo".into(),number:1,head:"f".repeat(40),workflow:"review".into()};
             Some(ReviewSnapshot{route:route.clone(),complete:true,
-                claims:vec![ReviewClaim{route:route.clone(),row_guid:"row".into(),row_revision:"a".repeat(64),review:review.clone()}],
+                claims:vec![ReviewClaim{route:route.clone(),row_guid:"row".into(),row_revision:"a".repeat(64),row_revision_version:Some(REVIEW_ROW_VERSION.into()),review:review.clone()}],
                 cards:vec![ReviewCard{review,title:"Synthetic review".into(),evidence:vec![],key_detail:None,
                     prod_loc:None,blockers:None,verdict:None}]})
         }

@@ -431,6 +431,56 @@ class ThreadReader:
                 )
         return result
 
+    def review_attachments(self, db, rowid, has_att):
+        """Private native v2 observation, independent of display descriptors.
+
+        LEFT JOIN exposes missing rows rather than silently dropping them.
+        SQL type/size sentinels prevent oversized raw fields being materialized.
+        """
+        found = db.execute(
+            "SELECT CASE WHEN typeof(j.attachment_id)='integer' THEN j.attachment_id ELSE NULL END,"
+            " a.ROWID,"
+            " CASE WHEN typeof(a.transfer_name)='null' OR (typeof(a.transfer_name)='text'"
+            " AND length(CAST(a.transfer_name AS BLOB))<=4096) THEN a.transfer_name ELSE 0 END,"
+            " CASE WHEN typeof(a.filename)='null' OR (typeof(a.filename)='text'"
+            " AND length(CAST(a.filename AS BLOB))<=4096) THEN a.filename ELSE 0 END,"
+            " CASE WHEN typeof(a.mime_type)='null' OR (typeof(a.mime_type)='text'"
+            " AND length(CAST(a.mime_type AS BLOB))<=256) THEN a.mime_type ELSE 0 END,"
+            " CASE WHEN typeof(a.total_bytes) IN ('integer','null') THEN a.total_bytes ELSE 'invalid' END"
+            " FROM message_attachment_join j LEFT JOIN attachment a ON a.ROWID=j.attachment_id"
+            " WHERE j.message_id=? ORDER BY a.ROWID LIMIT 33", (rowid,),
+        ).fetchall()
+        if len(found) > 32 or bool(found) != bool(has_att):
+            return None
+        result, seen = [], set()
+        for joined, ident, name, filename, mime, size in found:
+            if (type(joined) is not int or type(ident) is not int or joined != ident or ident <= 0
+                    or ident in seen or any(value is not None and type(value) is not str
+                                            for value in (name, filename, mime))
+                    or (size is not None and (type(size) is not int or size < 0))):
+                return None
+            seen.add(ident)
+            result.append((ident, name, filename, mime, size))
+        return result
+
+    def review_row_observation(self, db, row):
+        text, failed = row_text(row)
+        observation = {
+            "rowid": row["rowid"], "guid": row["guid"], "ts": apple_ms(row["date"]),
+            "from_me": bool(row["is_from_me"]), "peer": row["handle"] == self.peer,
+            "text": text, "failed": failed and not row["has_att"],
+            "truncated": bool(text) and len(text.encode()) > MAX_TEXT,
+            "orig": row["orig"], "edited": bool(row["edited"]), "retracted": bool(row["retracted"]),
+        }
+        if (observation["from_me"] or not observation["peer"] or observation["edited"]
+                or observation["retracted"] or observation["failed"] or observation["truncated"]):
+            return observation
+        raw = self.review_attachments(db, row["rowid"], row["has_att"])
+        if raw is None:
+            raise ChatUnavailable("native review attachment observation unavailable")
+        observation["review_attachments"] = raw
+        return observation
+
     def normalise(self, db, chat, rows):
         guids = [r["guid"] for r in rows]
         reactions = self.reactions(db, chat, guids)
@@ -669,9 +719,9 @@ class ThreadReader:
                     response["transcript_proof"] = proof_page
                     if review_revision is not None and not stale and not reset and not has_more:
                         def review_rows(guids, connection=db, paired_chat=chat):
-                            return self.normalise(connection, paired_chat, [
-                                row for row in self.by_guids(connection, paired_chat, guids)
-                                if not (2000 <= row["atype"] < 4000)])
+                            return [self.review_row_observation(connection, row)
+                                    for row in self.by_guids(connection, paired_chat, guids)
+                                    if not (2000 <= row["atype"] < 4000)]
                         def fresh_review_rows(guids):
                             # Even an empty snapshot is a scoped revocation.
                             # Recheck the native epoch before publishing it.

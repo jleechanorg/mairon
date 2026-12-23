@@ -66,6 +66,46 @@ pub(crate) fn attachment_descriptors(
     Ok(descriptors)
 }
 
+/// Private review digest inputs, deliberately separate from public descriptors.
+/// Preserve raw nullable fields; a dangling/invalid join is not an empty list.
+pub(crate) type ReviewAttachment = (i64, Option<String>, Option<String>, Option<String>, Option<i64>);
+
+pub(crate) fn review_attachments(
+    db: &Connection,
+    row: i64,
+    has_attachments: bool,
+) -> Result<Vec<ReviewAttachment>, HistoryError> {
+    let mut stmt = db.prepare(
+        "SELECT CASE WHEN typeof(j.attachment_id)='integer' THEN j.attachment_id ELSE NULL END,
+            a.ROWID,
+            CASE WHEN typeof(a.transfer_name)='null' OR (typeof(a.transfer_name)='text'
+                AND length(CAST(a.transfer_name AS BLOB))<=4096) THEN a.transfer_name ELSE 0 END,
+            CASE WHEN typeof(a.filename)='null' OR (typeof(a.filename)='text'
+                AND length(CAST(a.filename AS BLOB))<=4096) THEN a.filename ELSE 0 END,
+            CASE WHEN typeof(a.mime_type)='null' OR (typeof(a.mime_type)='text'
+                AND length(CAST(a.mime_type AS BLOB))<=256) THEN a.mime_type ELSE 0 END,
+            CASE WHEN typeof(a.total_bytes) IN ('integer','null') THEN a.total_bytes ELSE 'invalid' END
+        FROM message_attachment_join j LEFT JOIN attachment a ON a.ROWID=j.attachment_id
+        WHERE j.message_id=?1 ORDER BY a.ROWID LIMIT 33",
+    )?;
+    let mut rows = stmt.query([row])?;
+    let mut raw = Vec::new();
+    let mut previous = 0i64;
+    while let Some(row) = rows.next()? {
+        let joined: i64 = row.get(0)?;
+        let id: i64 = row.get(1)?;
+        let size: Option<i64> = row.get(5)?;
+        if raw.len() >= MAX_ATTACHMENTS || id <= previous || joined != id
+            || size.is_some_and(|n| n < 0) {
+            return Err(HistoryError::Unavailable);
+        }
+        raw.push((id, row.get(2)?, row.get(3)?, row.get(4)?, size));
+        previous = id;
+    }
+    if has_attachments != !raw.is_empty() { return Err(HistoryError::Unavailable); }
+    Ok(raw)
+}
+
 pub(crate) fn reaction_target(raw: &str) -> Option<&str> {
     let direct = if let Some(target) = raw.strip_prefix("bp:") {
         target

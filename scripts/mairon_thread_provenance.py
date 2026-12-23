@@ -21,6 +21,7 @@ import uuid
 
 
 CONTRACT = "scope-receipts-v1"
+REVIEW_ROW_VERSION = "review-row-v2"
 MAX_SCOPE_ASSOCIATIONS = 2048
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _OPAQUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}\Z")
@@ -122,6 +123,7 @@ class ReviewAssociation:
     row_guid: str
     row_revision: str
     review: ReviewIdentity
+    row_revision_version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,13 +146,39 @@ class ReviewSnapshot:
     complete: bool
 
 
-def review_row_revision(row):
-    """Fingerprint an exact native row observation; never infer a review from its text."""
+def review_row_bytes(row):
+    """Private v2 digest input: native attachment tuples, never display descriptors."""
     if (row["from_me"] or not row["peer"] or row["edited"] or row["retracted"]
             or row["failed"] or row["truncated"] or row["guid"].startswith(("turn:", "placeholder:"))):
         return None
-    return hashlib.sha256(_encode([row["guid"], row["rowid"], row["ts"], row["text"],
-                                   row["orig"], row["attachments"]])).hexdigest()
+    attachments = row.get("review_attachments")
+    if type(attachments) not in (list, tuple) or len(attachments) > 32:
+        return None  # Missing/native-invalid data is not an empty observation.
+    seen, ordered = set(), []
+    for entry in attachments:
+        if type(entry) not in (list, tuple) or len(entry) != 5:
+            return None
+        ident, name, filename, mime, size = entry
+        if (type(ident) is not int or not 0 < ident <= 2**63 - 1 or ident in seen
+                or (size is not None and (type(size) is not int or not 0 <= size <= 2**63 - 1))):
+            return None
+        for value, limit in ((name, 4096), (filename, 4096), (mime, 256)):
+            if value is not None and (type(value) is not str or len(value.encode("utf-8")) > limit):
+                return None
+        seen.add(ident)
+        ordered.append(entry)
+    ordered.sort(key=lambda entry: entry[0])
+    return _encode([REVIEW_ROW_VERSION, row["guid"], row["rowid"], row["ts"], row["text"],
+                    row["orig"], ordered])
+
+
+def review_row_revision(row):
+    """Fingerprint exact native v2 observation without exposing private inputs."""
+    try:
+        data = review_row_bytes(row)
+        return hashlib.sha256(data).hexdigest() if data is not None else None
+    except (TypeError, ValueError, UnicodeError):
+        return None
 
 
 def _valid_review_identity(identity):
@@ -281,6 +309,7 @@ class TranscriptProof:
                 if (type(claim) is not ReviewAssociation or claim.route != route
                         or not isinstance(claim.row_guid, str) or not _OPAQUE.fullmatch(claim.row_guid)
                         or claim.row_guid.startswith(("turn:", "placeholder:"))
+                        or type(claim.row_revision_version) is not str or claim.row_revision_version != REVIEW_ROW_VERSION
                         or not isinstance(claim.row_revision, str) or not _HEX.fullmatch(claim.row_revision)
                         or not _valid_review_identity(claim.review) or claim.row_guid in claims):
                     return None

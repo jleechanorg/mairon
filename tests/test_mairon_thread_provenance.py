@@ -1,7 +1,10 @@
 """Wire contract probes over the production relay handler on synthetic loopback."""
 
+import hashlib
 import json
 import sqlite3
+import unittest
+from pathlib import Path
 from dataclasses import replace
 
 from test_mairon_thread import BASE_MS, Fixture, OTHER, Runner, T1, T2, T3
@@ -466,13 +469,89 @@ class CapableTranscriptTests(Fixture):
         self.assertNotIn("transcript_proof", self.thread(**self.protocol, before=newest["prev_before"], limit=1))
         self.assertNotIn("send", self.runner.calls)
 
+class SharedReviewRowV2Tests(unittest.TestCase):
+    def test_shared_sqlite_attachment_bytes_and_invalid_native_controls(self):
+        from mairon_thread import ChatUnavailable, ROW, ThreadReader
+        from mairon_thread_provenance import review_row_bytes, review_row_revision
+
+        fixtures = Path(__file__).parent / "fixtures"
+        expected = (fixtures / "review_row_v2.json").read_bytes()
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript((fixtures / "review_row_v2.sql").read_text(encoding="utf-8"))
+        reader = ThreadReader(None, "+12025550103", b"synthetic-review-row")
+        def observe():
+            row = db.execute(ROW + " AND m.guid=?", (1, "review-v2-fixture")).fetchone()
+            return reader.review_row_observation(db, row)
+        row = observe()
+        self.assertEqual(json.loads(json.dumps(row["review_attachments"])), json.loads(expected)[6])
+        self.assertEqual(review_row_bytes(row), expected)
+        original = hashlib.sha256(expected).hexdigest()
+        self.assertEqual(review_row_revision(row), original)
+        self.assertEqual(review_row_bytes(dict(row, review_attachments=list(reversed(row["review_attachments"])))), expected)
+        self.assertIsNone(review_row_revision({k: v for k, v in row.items() if k != "review_attachments"}))
+        for invalid in ([(True, None, None, None, 0)], [(2, 3, None, None, 0)],
+                        [(2, None, None, None, True)], [(2, None, None, None, -1)],
+                        [(2, "x" * 4097, None, None, 0)], [(2, None, None, None, 2**63)],
+                        [(2, "\ud800", None, None, 0)],
+                        [row["review_attachments"][0]] * 2,
+                        [(n, None, None, None, 0) for n in range(1, 34)]):
+            self.assertIsNone(review_row_revision(dict(row, review_attachments=invalid)))
+        for change in (
+            "UPDATE attachment SET transfer_name='quote.png' WHERE ROWID=2",
+            "UPDATE attachment SET filename='/synthetic/elsewhere/画像.png' WHERE ROWID=2",
+            "UPDATE attachment SET mime_type='image/png' WHERE ROWID=2",
+            "UPDATE attachment SET total_bytes=0 WHERE ROWID=2",
+            "UPDATE attachment SET total_bytes=NULL WHERE ROWID=10",
+        ):
+            with self.subTest(change=change):
+                db.execute("SAVEPOINT changed")
+                db.execute(change)
+                self.assertNotEqual(review_row_revision(observe()), original)
+                db.execute("ROLLBACK TO changed")
+                db.execute("RELEASE changed")
+        for invalid in (
+            "INSERT INTO message_attachment_join VALUES (7,2)",
+            "INSERT INTO message_attachment_join VALUES (7,999)",
+            "UPDATE message_attachment_join SET attachment_id='2' WHERE attachment_id=2",
+            "UPDATE attachment SET total_bytes=-1 WHERE ROWID=2",
+            "UPDATE attachment SET total_bytes=1.5 WHERE ROWID=2",
+            "UPDATE attachment SET transfer_name=x'ff' WHERE ROWID=2",
+            "UPDATE attachment SET filename=CAST(x'ff' AS TEXT) WHERE ROWID=2",
+            "UPDATE attachment SET transfer_name=printf('%04097d',0) WHERE ROWID=2",
+            "UPDATE attachment SET filename=printf('%04097d',0) WHERE ROWID=2",
+            "UPDATE attachment SET mime_type=printf('%0257d',0) WHERE ROWID=2",
+            "UPDATE message SET cache_has_attachments=0 WHERE ROWID=7",
+            "DELETE FROM message_attachment_join",
+            "INSERT INTO attachment(ROWID) VALUES (0); INSERT INTO message_attachment_join VALUES (7,0)",
+        ):
+            with self.subTest(invalid=invalid):
+                db.execute("SAVEPOINT invalid")
+                for statement in invalid.split(";"):
+                    db.execute(statement)
+                with self.assertRaises((ChatUnavailable, sqlite3.Error, UnicodeError)):
+                    observe()
+                db.execute("ROLLBACK TO invalid")
+                db.execute("RELEASE invalid")
+        db.executescript("""WITH RECURSIVE ids(n) AS (SELECT 31 UNION ALL SELECT n+1 FROM ids WHERE n<59)
+            INSERT INTO attachment(ROWID) SELECT n FROM ids;
+            INSERT INTO message_attachment_join SELECT 7,ROWID FROM attachment WHERE ROWID>=31""")
+        self.assertEqual(len(observe()["review_attachments"]), 32)
+        self.assertIsNotNone(review_row_revision(observe()))
+        db.executescript("INSERT INTO attachment(ROWID) VALUES (60); INSERT INTO message_attachment_join VALUES (7,60)")
+        with self.assertRaises(ChatUnavailable):
+            observe()
+        print(f"review-row-v2 fixture bytes={len(expected)} sha256={original}")
+
+
 class ReviewLinkWireTests(Fixture):
     protocol = {"transcript_contract": "scope-receipts-v1"}
 
     def setUp(self):
         super().setUp()
         from mairon_thread_provenance import (ReviewAssociation, ReviewCardRecord, ReviewIdentity,
-                                              ReviewRoute, ReviewSnapshot, review_row_revision)
+                                              ReviewRoute, ReviewSnapshot, review_row_revision, REVIEW_ROW_VERSION)
         self.Association, self.Snapshot = ReviewAssociation, ReviewSnapshot
         self.source = ProviderFixture()
         self.chat.db.execute("PRAGMA journal_mode=WAL")
@@ -483,13 +562,13 @@ class ReviewLinkWireTests(Fixture):
         self.row_revision = review_row_revision({
             "rowid": self.rowid, "guid": self.guid, "ts": BASE_MS + 1000,
             "from_me": False, "peer": True, "edited": False, "retracted": False,
-            "failed": False, "truncated": False, "orig": None, "attachments": [],
+            "failed": False, "truncated": False, "orig": None, "review_attachments": [],
             "text": "Exact synthetic review notification",
         })
         self.serve(thread_provenance_source=self.source)
         self.route = ReviewRoute(**self.post({"op": "lanes"})[1]["lanes"][0]["transcript_scope"])
         self.identity = ReviewIdentity("fixture/review", 42, "a" * 40, "review")
-        self.claim = ReviewAssociation(self.route, self.guid, self.row_revision, self.identity)
+        self.claim = ReviewAssociation(self.route, self.guid, self.row_revision, self.identity, REVIEW_ROW_VERSION)
         self.card = ReviewCardRecord(self.identity, "Synthetic review",
                                      ("Synthetic receipt",), "Preserves reply target", (0, 0),
                                      (("hold", "Awaiting review"), ("hold", "Second hold")), "Approved (reported)")
@@ -524,6 +603,43 @@ class ReviewLinkWireTests(Fixture):
             cleared = self.page(after=idle["next_after"])
             self.assertEqual(cleared["review_links"], {"scope": vars(self.route), "complete": True,
                                                         "links": [], "cards": []})
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_private_v2_attachment_revision_and_missing_version_fence(self):
+        from mairon_thread_provenance import review_row_revision
+
+        original = self.source.observed_reviews
+        for version in (None, "review-row-v1"):
+            self.source.observed_reviews = replace(original, associations=(replace(self.claim, row_revision_version=version),))
+            self.assertNotIn("review_links", self.page())
+        old_digest = hashlib.sha256(json.dumps([self.guid, self.rowid, BASE_MS + 1000,
+            "Exact synthetic review notification", None, []], separators=(",", ":")).encode()).hexdigest()
+        self.source.observed_reviews = replace(original, associations=(replace(self.claim, row_revision=old_digest),))
+        self.assertEqual(self.page()["review_links"]["links"], [])
+        self.source.observed_reviews = original
+        self.chat.attach(self.rowid, "report.png", size=None, filename="/synthetic/original/report.png")
+        ident = self.chat.db.execute("SELECT attachment_id FROM message_attachment_join WHERE message_id=?",
+                                     (self.rowid,)).fetchone()[0]
+        digest = review_row_revision({
+            "rowid": self.rowid, "guid": self.guid, "ts": BASE_MS + 1000,
+            "from_me": False, "peer": True, "edited": False, "retracted": False,
+            "failed": False, "truncated": False, "orig": None,
+            "text": "Exact synthetic review notification",
+            "review_attachments": [(ident, "report.png", "/synthetic/original/report.png", "image/png", None)],
+        })
+        self.source.observed_reviews = replace(original, associations=(replace(self.claim, row_revision=digest),))
+        first = self.page()
+        self.assertEqual(len(first["review_links"]["links"]), 1)
+        self.assertNotIn("/synthetic/original", json.dumps(first))
+        bound = self.source.observed_reviews
+        def race(_):
+            self.chat.db.execute("UPDATE attachment SET filename='/synthetic/other/report.png' WHERE ROWID=?", (ident,))
+            self.chat.db.commit()
+            return bound
+        self.source.review_snapshot = race
+        self.assertNotIn("review_links", self.page())
+        self.source.review_snapshot = lambda _: bound
+        self.assertEqual(self.page()["review_links"]["links"], [])
         self.assertNotIn("send", self.runner.calls)
 
     def test_unknown_details_remain_unknown_and_no_prose_inference(self):
@@ -626,7 +742,7 @@ class ReviewLinkWireTests(Fixture):
                 "rowid": rowid, "guid": guid, "ts": self.chat.clock,
                 "from_me": False, "peer": True, "edited": False, "retracted": False,
                 "failed": False, "truncated": False, "orig": None,
-                "attachments": [], "text": text,
+                "review_attachments": [], "text": text,
             })
             identity = replace(self.identity, number=number)
             claims.append(replace(self.claim, row_guid=guid, row_revision=revision, review=identity))

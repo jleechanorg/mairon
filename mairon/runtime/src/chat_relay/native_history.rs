@@ -303,7 +303,7 @@ pub(crate) fn page_with_reviews(
             if let Some(snapshot) = super::review_links::receive(reviews, &route, |guids| {
                 if first {
                     first = false;
-                    review_rows_in_snapshot(&txn, chat, peer, bearer, guids).ok()
+                    review_rows_in_snapshot(&txn, chat, peer, guids).ok()
                 } else {
                     review_row_revisions(path, peer, bearer, &epoch, guids).ok()
                 }
@@ -334,25 +334,26 @@ pub(crate) fn review_row_revisions(
     let txn = db.transaction()?;
     let (chat, chat_guid) = messages::resolve_chat(&txn, peer).map_err(|_| HistoryError::Unavailable)?;
     if thread_codec::epoch(bearer, chat, &chat_guid) != epoch { return Err(HistoryError::Unavailable); }
-    review_rows_in_snapshot(&txn, chat, peer, bearer, guids)
+    review_rows_in_snapshot(&txn, chat, peer, guids)
+}
+
+fn review_row_bytes(
+    item: &Item,
+    body: Option<&str>,
+    origin: &Option<String>,
+    attachments: &[thread_assets::ReviewAttachment],
+) -> Result<Vec<u8>, HistoryError> {
+    serde_json::to_vec(&(super::review_links::REVIEW_ROW_VERSION, &item.guid,
+        item.row, item.ts, body, origin, attachments)).map_err(|_| HistoryError::Unavailable)
 }
 
 fn review_rows_in_snapshot(
     db: &Connection,
     chat: i64,
     peer: &str,
-    bearer: &[u8],
     guids: &[String],
 ) -> Result<HashMap<String, String>, HistoryError> {
     if guids.len() > 100 { return Err(HistoryError::Unavailable); }
-    #[derive(serde::Serialize)]
-    struct Attachment<'a> {
-        id: &'a Value,
-        kind: &'a Value,
-        name: &'a Value,
-        mime: &'a Value,
-        size: &'a Value,
-    }
     let sql = format!("{ROW} AND m.guid=?2 AND NOT ({TAPBACK}) LIMIT 2");
     let mut stmt = db.prepare(&sql)?;
     let mut result = HashMap::new();
@@ -370,15 +371,8 @@ fn review_rows_in_snapshot(
         let body = item.text.as_deref().filter(|text| !text.trim().is_empty());
         if item.from_me || edited || retracted || item.undecodable || plain_len > 64*1024
             || body.is_some_and(|text| text.len() > 64*1024) { continue; }
-        let descriptors = if item.has_attachments {
-            thread_assets::attachment_descriptors(db, item.row, &item.guid, peer, bearer)?
-        } else { vec![] };
-        // The field order matches Python's compact JSON attachment descriptor.
-        let attachments: Vec<_> = descriptors.iter().map(|a| Attachment {
-            id:&a["id"],kind:&a["kind"],name:&a["name"],mime:&a["mime"],size:&a["size"]
-        }).collect();
-        let bytes = serde_json::to_vec(&(&item.guid,item.row,item.ts,body,origin,attachments))
-            .map_err(|_| HistoryError::Unavailable)?;
+        let attachments = thread_assets::review_attachments(db, item.row, item.has_attachments)?;
+        let bytes = review_row_bytes(&item, body, &origin, &attachments)?;
         let digest = format!("{:x}", Sha256::digest(bytes));
         if result.insert(item.guid,digest).is_some() { return Err(HistoryError::Unavailable); }
     }
@@ -1108,6 +1102,72 @@ mod tests {
     }
 
     #[test]
+    fn shared_review_row_v2_attachment_bytes_and_invalid_native_controls() {
+        const SQL: &str = include_str!("../../../../tests/fixtures/review_row_v2.sql");
+        const EXPECTED: &[u8] = include_bytes!("../../../../tests/fixtures/review_row_v2.json");
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SQL).unwrap();
+        let guids = ["review-v2-fixture".to_owned()];
+        let digest = || review_rows_in_snapshot(&db, 1, PEER, &guids);
+        let expected: Value = serde_json::from_slice(EXPECTED).unwrap();
+        let mut stmt = db.prepare(&format!("{ROW} AND m.guid=?2")).unwrap();
+        let mut rows = stmt.query(params![1, &guids[0]]).unwrap();
+        let row = rows.next().unwrap().unwrap();
+        let item = parse(row, PEER).unwrap();
+        let origin: Option<String> = row.get(6).unwrap();
+        let raw = thread_assets::review_attachments(&db, item.row, item.has_attachments).unwrap();
+        assert_eq!(serde_json::to_value(&raw).unwrap(), expected[6]);
+        assert_eq!(review_row_bytes(&item, item.text.as_deref(), &origin, &raw).unwrap().as_slice(), EXPECTED);
+        drop(rows);
+        drop(stmt);
+        let original = format!("{:x}", Sha256::digest(EXPECTED));
+        assert_eq!(digest().unwrap()[&guids[0]], original);
+        println!("review-row-v2 fixture bytes={} sha256={original}", EXPECTED.len());
+
+        // Every private native field is significant, even when a display
+        // descriptor or inferred MIME would be unchanged.
+        for change in [
+            "UPDATE attachment SET transfer_name='quote.png' WHERE ROWID=2",
+            "UPDATE attachment SET filename='/synthetic/elsewhere/画像.png' WHERE ROWID=2",
+            "UPDATE attachment SET mime_type='image/png' WHERE ROWID=2",
+            "UPDATE attachment SET total_bytes=0 WHERE ROWID=2",
+            "UPDATE attachment SET total_bytes=NULL WHERE ROWID=10",
+        ] {
+            db.execute_batch("SAVEPOINT changed").unwrap();
+            db.execute_batch(change).unwrap();
+            assert_ne!(digest().unwrap()[&guids[0]], original, "{change}");
+            db.execute_batch("ROLLBACK TO changed; RELEASE changed").unwrap();
+        }
+        for invalid in [
+            "INSERT INTO message_attachment_join VALUES (7,2)",
+            "INSERT INTO message_attachment_join VALUES (7,999)",
+            "UPDATE message_attachment_join SET attachment_id='2' WHERE attachment_id=2",
+            "UPDATE attachment SET total_bytes=-1 WHERE ROWID=2",
+            "UPDATE attachment SET total_bytes=1.5 WHERE ROWID=2",
+            "UPDATE attachment SET transfer_name=x'ff' WHERE ROWID=2",
+            "UPDATE attachment SET filename=CAST(x'ff' AS TEXT) WHERE ROWID=2",
+            "UPDATE attachment SET transfer_name=printf('%04097d',0) WHERE ROWID=2",
+            "UPDATE attachment SET filename=printf('%04097d',0) WHERE ROWID=2",
+            "UPDATE attachment SET mime_type=printf('%0257d',0) WHERE ROWID=2",
+            "UPDATE message SET cache_has_attachments=0 WHERE ROWID=7",
+            "DELETE FROM message_attachment_join",
+            "INSERT INTO attachment(ROWID) VALUES (0); INSERT INTO message_attachment_join VALUES (7,0)",
+        ] {
+            db.execute_batch("SAVEPOINT invalid").unwrap();
+            db.execute_batch(invalid).unwrap();
+            assert!(digest().is_err(), "{invalid}");
+            db.execute_batch("ROLLBACK TO invalid; RELEASE invalid").unwrap();
+        }
+        db.execute_batch("WITH RECURSIVE ids(n) AS (SELECT 31 UNION ALL SELECT n+1 FROM ids WHERE n<59)
+            INSERT INTO attachment(ROWID) SELECT n FROM ids;
+            INSERT INTO message_attachment_join SELECT 7,ROWID FROM attachment WHERE ROWID>=31").unwrap();
+        assert_eq!(thread_assets::review_attachments(&db,7,true).unwrap().len(),32);
+        assert!(digest().is_ok());
+        db.execute_batch("INSERT INTO attachment(ROWID) VALUES (60); INSERT INTO message_attachment_join VALUES (7,60)").unwrap();
+        assert!(digest().is_err());
+    }
+
+    #[test]
     fn negotiated_review_receiver_revalidates_scope_and_native_revision_without_stock_authority() {
         use crate::chat_relay::{http::Routes, lifecycle::Owner, review_links::*};
         use std::{cell::Cell, os::unix::fs::PermissionsExt};
@@ -1136,7 +1196,7 @@ mod tests {
         };
         let route = ReviewRoute {scope,peer:PEER.into()};
         // Independent canonical observation text uses the Python compact row digest.
-        let revision = format!("{:x}",Sha256::digest(br#"["review-row",2,978307202000,"Synthetic exact review",null,[]]"#));
+        let revision = format!("{:x}",Sha256::digest(br#"["review-row-v2","review-row",2,978307202000,"Synthetic exact review",null,[]]"#));
         assert_eq!(review_row_revisions(&fixture.path(), PEER, TOKEN.as_bytes(), &route.scope.epoch, &["review-row".into()])
             .unwrap()["review-row"],revision);
         struct Source {
@@ -1144,6 +1204,7 @@ mod tests {
             snapshot_route: ReviewRoute,
             claim_route: ReviewRoute,
             revision: String,
+            version: Option<String>,
             calls: Cell<usize>,
             revoked: bool,
             rotate: bool,
@@ -1163,7 +1224,7 @@ mod tests {
                     Connection::open(&self.database).unwrap().execute_batch(sql).unwrap();
                 }
                 let id = ReviewIdentity{repository:"example/repo".into(),number:7,head:"a".repeat(40),workflow:"review".into()};
-                let claim = || ReviewClaim{route:self.claim_route.clone(),row_guid:"review-row".into(),row_revision:self.revision.clone(),review:id.clone()};
+                let claim = || ReviewClaim{route:self.claim_route.clone(),row_guid:"review-row".into(),row_revision:self.revision.clone(),row_revision_version:self.version.clone(),review:id.clone()};
                 Some(ReviewSnapshot{route:self.snapshot_route.clone(),complete:true,
                     claims:if self.revoked {vec![]} else if self.duplicate {vec![claim(),claim()]} else {vec![claim()]},
                     cards:if self.revoked {vec![]} else {vec![ReviewCard{review:id,title:"Review fixture".into(),evidence:vec![],
@@ -1171,7 +1232,7 @@ mod tests {
             }
         }
         let mut source = Source{route:route.clone(),snapshot_route:route.clone(),claim_route:route.clone(),
-            revision,calls:Cell::new(0),revoked:false,rotate:false,duplicate:false,
+            revision,version:Some(REVIEW_ROW_VERSION.into()),calls:Cell::new(0),revoked:false,rotate:false,duplicate:false,
             database:fixture.path(),mutate_during_snapshot:None};
         let read = |source: &Source, query: &ThreadQuery| {
             let (status, page) = routes.native_thread_page_with_reviews(&fixture.path(), &fixture.0, query, Some(source));
@@ -1200,6 +1261,15 @@ mod tests {
         assert_eq!(empty["review_links"]["links"],json!([]));
         assert_eq!(empty["review_links"]["cards"],json!([]));
         source.revoked=false;
+        for version in [None, Some("review-row-v1".into())] {
+            source.version=version;
+            assert!(read(&source,&idle).get("review_links").is_none());
+        }
+        source.version=Some(REVIEW_ROW_VERSION.into());
+        let v2=source.revision.clone();
+        source.revision=format!("{:x}",Sha256::digest(br#"["review-row",2,978307202000,"Synthetic exact review",null,[]]"#));
+        assert_eq!(read(&source,&idle)["review_links"]["links"],json!([]));
+        source.revision=v2;
         source.duplicate=true;
         assert!(read(&source,&idle).get("review_links").is_none());
         source.duplicate=false;
@@ -1234,6 +1304,19 @@ mod tests {
         db.execute("UPDATE message SET text='Synthetic exact review',date_edited=3 WHERE guid='review-row'",[]).unwrap();
         assert_eq!(read(&source,&query)["review_links"]["links"],json!([]));
         db.execute("UPDATE message SET date_edited=0 WHERE guid='review-row'",[]).unwrap();
+        // Changing raw metadata that is absent from the display descriptor
+        // still invalidates the independently acknowledged v2 row.
+        db.execute_batch("INSERT INTO attachment VALUES ('report.png','/synthetic/original/report.png','image/png',NULL);
+            INSERT INTO message_attachment_join VALUES (2,2);
+            UPDATE message SET cache_has_attachments=1 WHERE ROWID=2").unwrap();
+        source.revision=format!("{:x}",Sha256::digest(br#"["review-row-v2","review-row",2,978307202000,"Synthetic exact review",null,[[2,"report.png","/synthetic/original/report.png","image/png",null]]]"#));
+        let attached=read(&source,&query);
+        assert_eq!(attached["review_links"]["links"][0]["row_guid"],"review-row");
+        assert!(!attached.to_string().contains("/synthetic/original"));
+        source.mutate_during_snapshot=Some("UPDATE attachment SET filename='/synthetic/other/report.png' WHERE ROWID=2");
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.mutate_during_snapshot=None;
+        assert_eq!(read(&source,&query)["review_links"]["links"],json!([]));
         source.revoked=true;
         assert_eq!(read(&source,&query)["review_links"]["cards"],json!([]));
         source.mutate_during_snapshot=Some("UPDATE chat SET guid='new-native-epoch' WHERE ROWID=1");

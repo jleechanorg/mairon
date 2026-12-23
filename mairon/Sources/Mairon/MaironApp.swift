@@ -131,6 +131,11 @@ private struct ReviewWorkspace: View {
 }
 
 private struct ConversationWorkspace: View {
+    // Keep tab identity stable across the independent Chat and supervisor
+    // refreshes. Selection is session-local; a new launch still starts in Chat.
+    private enum WorkspaceTab: Hashable { case chat, queue, cards, history }
+    @State private var selectedTab: WorkspaceTab = .chat
+
     private enum SupervisorQueueState: Equatable {
         case loading
         case refreshing
@@ -200,9 +205,10 @@ private struct ConversationWorkspace: View {
         if ProcessInfo.processInfo.environment["MAIRON_FIXTURE_SCENARIO"] != nil {
             fixtureChat
         } else {
-            TabView {
+            TabView(selection: $selectedTab) {
                 LaneThreads()
                     .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+                    .tag(WorkspaceTab.chat)
                 NavigationStack {
                     List {
                         Section {
@@ -247,6 +253,11 @@ private struct ConversationWorkspace: View {
                         Section { connectionFooter.font(.footnote).foregroundStyle(.secondary) }
                     }
                     .navigationTitle("Queue")
+                    #if os(iOS)
+                    // Chat explicitly hides its navigation bar. Queue owns a
+                    // visible bar and task controls, including on tab changes.
+                    .toolbar(.visible, for: .navigationBar)
+                    #endif
                     .toolbar {
                         Button("Refresh", systemImage: "arrow.clockwise") { refreshAll() }.disabled(!startedWork)
                         Button("New task", systemImage: "plus.circle.fill") { taskFormOpen = true }
@@ -263,6 +274,7 @@ private struct ConversationWorkspace: View {
                     }
                 }
                 .tabItem { Label("Queue", systemImage: "tray.full") }
+                .tag(WorkspaceTab.queue)
                 NavigationStack {
                     List {
                         Section("Pull requests") {
@@ -276,6 +288,7 @@ private struct ConversationWorkspace: View {
                     .refreshable { if startedWork { await loadReviews(); refreshLiveWork() } }
                 }
                 .tabItem { Label("Cards", systemImage: "rectangle.stack") }
+                .tag(WorkspaceTab.cards)
                 NavigationStack {
                     List {
                         Section("Review decisions") {
@@ -306,6 +319,7 @@ private struct ConversationWorkspace: View {
                     .refreshable { if startedWork { await loadReviews(); refreshLiveWork() } }
                 }
                 .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+                .tag(WorkspaceTab.history)
             }
             .tint(Color(red: 0.015, green: 0.50, blue: 0.48))
             .sheet(isPresented: $settingsOpen) { settings }

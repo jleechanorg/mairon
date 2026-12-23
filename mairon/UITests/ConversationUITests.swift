@@ -196,14 +196,42 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(tabs["Chat"].isSelected)
         XCTAssertTrue(app.buttons["lane-recipient-header"].waitForExistence(timeout: 5))
         snap("chat-first-launch")
-        openTab(app, "Queue")
-        // Wait for the destination UI and accessibility selection to settle
-        // after the single real tap. A stalled tab transition still fails.
-        XCTAssertTrue(app.buttons["new-work"].waitForExistence(timeout: 8),
-                      "Queue did not open after tapping its tab")
-        let queueSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tabs["Queue"].isSelected }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [queueSelected], timeout: 5), .completed,
-                       "Queue became visible, but its tab was not marked selected")
+        let queueTab = tabs["Queue"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            queueTab.exists && queueTab.isEnabled && queueTab.isHittable
+        }, object: nil)
+        let tapReadiness = XCTWaiter.wait(for: [ready], timeout: 5)
+        if tapReadiness != .completed {
+            print("QUEUE TAB NOT READY", app.debugDescription)
+            snap("queue-tab-readiness-failure")
+        }
+        XCTAssertEqual(tapReadiness, .completed, "Queue tab was not ready for a single real tap")
+        queueTab.tap()
+
+        // Selection, list content, and toolbar visibility are distinct
+        // witnesses. Never retry the tap or mistake a hidden toolbar for a
+        // failed selection. Keep the same bounded 5s + 8s transition budget.
+        let queueSelected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            queueTab.isSelected
+        }, object: nil)
+        let selection = XCTWaiter.wait(for: [queueSelected], timeout: 5)
+        if selection != .completed {
+            print("QUEUE SELECTION FAILURE", app.debugDescription)
+            snap("queue-selection-failure")
+        }
+        XCTAssertEqual(selection, .completed, "Queue tab was not selected after tapping it")
+        let queueContent = app.buttons["tracked-work-tile"]
+        let newWork = app.buttons["new-work"]
+        let destination = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            queueContent.exists && newWork.exists
+        }, object: nil)
+        let transition = XCTWaiter.wait(for: [destination], timeout: 8)
+        if transition != .completed {
+            print("QUEUE DESTINATION FAILURE selected=\(queueTab.isSelected) content=\(queueContent.exists) toolbar=\(newWork.exists)", app.debugDescription)
+            snap("queue-destination-failure")
+        }
+        XCTAssertEqual(transition, .completed, "Queue was selected, but its content or toolbar was missing")
+        XCTAssertTrue(queueTab.isSelected, "Queue selection changed while its destination loaded")
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["lane-recipient-header"].waitForExistence(timeout: 10))

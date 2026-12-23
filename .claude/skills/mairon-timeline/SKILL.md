@@ -17,9 +17,10 @@ Before any chart, explain each active PR/workstream in plain language:
   - **Moves to an earlier stage this hour** — fixes failing tests, resolves merge conflicts, gathers evidence, or completes draft work, even if Stage 5 waits for the next hour.
   - **Held / operator-only** — green or ready, waiting strictly on human sign-off (e.g. portrait stack test, `>150` prod LOC `MERGE APPROVED`, prod deploy — unless the repo explicitly grants standing approval).
 
-## 2. Re-Pin Live State Before Drawing
+## 2. Re-Pin Live State & Mandatory Pre-Mortem (Before Drawing)
 - Query live git SHAs, `gh pr view` (`state`, `isDraft`, `mergeable`, `statusCheckRollup`), and active `cmux` / cloud owner states right before generating the forecast. Never copy stale counts from prior prose.
 - Stamp the snapshot with absolute time and timezone (e.g. `2026-12-22 10:42 PT`).
+- **Always run a Pre-Mortem** based on real observed failures from the last 8h (`mairon-audit` / recent incidents). List the top likely failure modes (disk floor, silent `2>/dev/null`/missed-`Enter` failures, CI stalls, stale checkouts/overlapping writes, unverified visual/manual gates, billing/quota surprises), **name the preventive owner/action to fix each ahead of time**, and include a brief mitigation row or check in the timeline. Do not just repeat passive warnings — if a repeatable failure hit `>=2` times, trigger an immediate fix/RCA.
 
 ## 3. Schedule for Maximum Parallelism & Lane Placement
 - Start longest poles first; run independent review/evidence alongside non-blocking fixes.

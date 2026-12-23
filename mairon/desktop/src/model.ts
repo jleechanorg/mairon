@@ -14,6 +14,8 @@ export type Attachment = {
   label?: string;
   id: string;
 };
+export type ProdLoc = { added: number; deleted: number };
+export type ReviewBlocker = { kind: string; label: string };
 export type Card = {
   repository: string;
   title: string;
@@ -24,6 +26,9 @@ export type Card = {
   needsDecision?: boolean;
   decision?: string;
   workflow: string;
+  keyDetail?: string;
+  prodLoc?: ProdLoc;
+  blockers?: ReviewBlocker[];
   evidence: string[];
   media?: { lane: string; turnID: string; attachments: Attachment[] }[];
 };
@@ -53,3 +58,74 @@ export const decisionPayload = (
     action,
   };
 };
+
+const object = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const strings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === "string");
+const integer = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value);
+
+export function decodeCard(value: unknown): Card {
+  if (!object(value) || typeof value.repository !== "string" ||
+      typeof value.title !== "string" || typeof value.head !== "string" ||
+      typeof value.url !== "string" || !integer(value.number) ||
+      typeof value.decisions !== "boolean" || typeof value.workflow !== "string" ||
+      !strings(value.evidence) ||
+      (value.needsDecision != null && typeof value.needsDecision !== "boolean") ||
+      (value.decision != null && typeof value.decision !== "string") ||
+      (value.keyDetail != null && typeof value.keyDetail !== "string")) {
+    throw new Error("Invalid review card");
+  }
+  const loc = value.prodLoc;
+  if (loc != null && (!object(loc) || !integer(loc.added) || !integer(loc.deleted)))
+    throw new Error("Invalid production LOC");
+  const blockers = value.blockers;
+  if (blockers != null && (!Array.isArray(blockers) || !blockers.every((item) =>
+    object(item) && typeof item.kind === "string" && typeof item.label === "string")))
+    throw new Error("Invalid review blockers");
+  const media = value.media;
+  if (media != null && (!Array.isArray(media) || !media.every((group) =>
+    object(group) && typeof group.lane === "string" && typeof group.turnID === "string" &&
+    Array.isArray(group.attachments) && group.attachments.every((item) =>
+      object(item) && (item.kind === "image" || item.kind === "video") &&
+      typeof item.id === "string" && (item.label == null || typeof item.label === "string")))))
+    throw new Error("Invalid review media");
+  // Like the Swift client, missing and null metadata mean absent, not zero.
+  return {
+    ...value,
+    repository: value.repository, title: value.title, head: value.head,
+    url: value.url, number: value.number, decisions: value.decisions,
+    workflow: value.workflow, evidence: value.evidence,
+    needsDecision: value.needsDecision ?? false,
+    decision: value.decision ?? undefined,
+    keyDetail: value.keyDetail ?? undefined,
+    prodLoc: loc ?? undefined,
+    blockers: blockers ?? undefined,
+    media: media ?? undefined,
+  } as Card;
+}
+
+export function decodeSnapshot(value: unknown): Snapshot {
+  if (!object(value) || !Array.isArray(value.cards) ||
+      !Array.isArray(value.history) || !value.history.every((item) =>
+        object(item) && typeof item.repository === "string" && integer(item.number) &&
+        typeof item.head === "string" && typeof item.action === "string" && integer(item.at)) || !strings(value.errors))
+    throw new Error("Invalid review snapshot");
+  return { cards: value.cards.map(decodeCard), history: value.history as Decision[], errors: value.errors };
+}
+
+export function currentReviewCard(cards: Card[], selected: Card): Card | undefined {
+  return cards.find((card) => cardKey(card) === cardKey(selected) && card.workflow === selected.workflow);
+}
+
+export function reviewFacts(card: Card) {
+  return {
+    decision: card.decision?.trim() || (card.needsDecision && card.decisions ? "Decision requested" : "Read only"),
+    proof: card.evidence.some((item) => item.trim()) || card.media?.some((item) => item.attachments.length)
+      ? "Evidence supplied · see review details" : "unknown",
+    keyDetail: card.keyDetail?.trim() || "unknown",
+    prodLoc: card.prodLoc ? `+${card.prodLoc.added} / −${card.prodLoc.deleted}` : "unknown",
+    blockers: card.blockers ?? [],
+  };
+}

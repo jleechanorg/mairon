@@ -31,6 +31,9 @@ import {
 import {
   active,
   cardKey,
+  decodeSnapshot,
+  currentReviewCard,
+  reviewFacts,
   decisionPayload,
   requiresHumanDecision,
   type Job,
@@ -330,6 +333,21 @@ function CmuxWorkspaceSection({
     </section>
   );
 }
+function ReviewFacts({ card }: { card: Card }) {
+  const facts = reviewFacts(card);
+  return (
+    <span className="review-facts">
+      <span>Decision: {facts.decision}</span>
+      <span>Proof: {facts.proof}</span>
+      <span>Key technical detail: {facts.keyDetail}</span>
+      <span>Prod LOC: {facts.prodLoc}</span>
+      {facts.blockers.map((blocker, index) => (
+        <span className="review-blocker" key={index}>{blocker.kind}: {blocker.label}</span>
+      ))}
+    </span>
+  );
+}
+
 function Preview({
   lane,
   id,
@@ -460,7 +478,8 @@ function App() {
     setSync(true);
     const errors: string[] = [];
     await Promise.all([
-      chat<Snapshot>({ op: "reviews" })
+      chat<unknown>({ op: "reviews" })
+        .then(decodeSnapshot)
         .then((r) => {
           if (t === clock.current) {
             set(r);
@@ -532,6 +551,9 @@ function App() {
     }, 45000);
     return () => clearInterval(timer);
   }, []);
+  const selectedCard = selected && typeof selected === "object" && "head" in selected
+    ? currentReviewCard(data.cards, selected) ?? selected
+    : undefined;
   const pending = cardState === "ready" ? data.cards.filter(requiresHumanDecision) : [];
   const live = jobs.filter(active),
     queued = jobs.filter((j) => j.status === "queued"),
@@ -669,9 +691,7 @@ function App() {
           <small>
             {c.repository} · #{c.number}
           </small>
-        </span>
-        <span className="badge sand">
-          {c.decision || (c.needsDecision ? "Decision requested" : c.decisions ? "Available in Cards" : "Read only")}
+          <ReviewFacts card={c} />
         </span>
         <ChevronRight size={15} />
       </button>
@@ -730,30 +750,31 @@ function App() {
           </button>
         </form>
       </>
-    ) : selected && "head" in selected ? (
+    ) : selectedCard ? (
       <>
         <p className="kicker">
-          {selected.repository} / #{selected.number}
+          {selectedCard.repository} / #{selectedCard.number}
         </p>
-        <h2>{selected.title}</h2>
-        <code>{selected.head}</code>
-        <p>{selected.workflow}</p>
-        {selected.url ===
+        <h2>{selectedCard.title}</h2>
+        <code>{selectedCard.head}</code>
+        <p>{selectedCard.workflow}</p>
+        {selectedCard.url ===
           "https://github.com/" +
-            selected.repository +
+            selectedCard.repository +
             "/pull/" +
-            selected.number && (
-          <a href={selected.url} target="_blank" rel="noreferrer">
+            selectedCard.number && (
+          <a href={selectedCard.url} target="_blank" rel="noreferrer">
             Open pull request <ArrowUpRight size={14} />
           </a>
         )}
+        <ReviewFacts card={selectedCard} />
         <h3>Evidence</h3>
-        {selected.evidence.map((s, i) => (
+        {selectedCard.evidence.map((s, i) => (
           <p key={i} className="evidence">
             {s}
           </p>
         ))}
-        {selected.media?.map((group) => (
+        {selectedCard.media?.map((group) => (
           <div className="mediaPair" key={group.lane + group.turnID}>
             {group.attachments.map((item) => (
               <Preview
@@ -765,7 +786,7 @@ function App() {
             ))}
           </div>
         ))}
-        {pending.some((c) => c.repository === selected.repository && c.number === selected.number && c.head === selected.head && c.workflow === selected.workflow) && (
+        {pending.some((c) => c.repository === selectedCard.repository && c.number === selectedCard.number && c.head === selectedCard.head && c.workflow === selectedCard.workflow) && (
           <>
             <h3>Requested decision</h3>
             <p>
@@ -776,14 +797,14 @@ function App() {
               <button
                 className="primary"
                 disabled={working}
-                onClick={() => decide(selected, "approve")}
+                onClick={() => decide(selectedCard, "approve")}
               >
                 <Check size={16} /> Approve
               </button>
               <button
                 className="neutral"
                 disabled={working}
-                onClick={() => decide(selected, "request changes")}
+                onClick={() => decide(selectedCard, "request changes")}
               >
                 Request changes
               </button>
@@ -791,7 +812,7 @@ function App() {
           </>
         )}
       </>
-    ) : selected ? (
+    ) : selected && !("head" in selected) ? (
       <>
         <p className="kicker">
           {selected.host} / {selected.kind}

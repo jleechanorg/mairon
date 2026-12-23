@@ -640,3 +640,14 @@ a:focus-visible {
 }
 .supervisor-queue .supervisor-queue__state--running { background: #e1eeff; color: #174271; }
 .supervisor-queue .supervisor-queue__state--attention { background: #fff2d9; color: #734500; }
+
+.review-facts {
+  display: block;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.review-facts > span { display: block; }
+.review-facts .review-blocker { color: #9d3a28; font-weight: 600; }

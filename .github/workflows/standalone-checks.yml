@@ -50,6 +50,8 @@ jobs:
         run: |
           rustup toolchain install 1.89.0 --profile minimal
           cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml
+      - name: Test Rust bus offline
+        run: cargo +1.89.0 test --locked --offline --manifest-path mairon/bus/Cargo.toml
 
   iphone-simulator:
     runs-on: macos-15

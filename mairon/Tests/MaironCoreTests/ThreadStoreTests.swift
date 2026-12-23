@@ -717,3 +717,209 @@ private final class FakeRelay {
         }
     }
 }
+
+/// Synthetic, provider-free authenticated response shape. Old relays omit review_links.
+final class ReviewLinkSessionTests: XCTestCase {
+    private let seal = String(repeating: "a", count: 64)
+    private let head = String(repeating: "b", count: 40)
+    private let pairing = "pair"
+    private let origin = "https://relay.invalid"
+
+    private var scope: SyncedReplyScope {
+        SyncedReplyScope(contract: "scope-receipts-v1", lane: "instinct", account: seal,
+                         conversation: seal, epoch: seal, revision: seal, pairingGeneration: seal,
+                         provenanceBinding: seal)
+    }
+
+    private func link(guid: String = "row", head: String? = nil, workflow: String = "review") -> [String: Any] {
+        ["row_guid": guid, "repository": "example/review", "number": 42,
+         "head": head ?? self.head, "workflow": workflow]
+    }
+
+    private func card(workflow: String = "review") -> [String: Any] {
+        ["repository": "example/review", "number": 42, "head": head,
+         "workflow": workflow, "title": "Review fixture", "url": "https://github.com/example/review/pull/42",
+         "decisions": true, "evidence": [], "keyDetail": "exact detail",
+         "prodLoc": ["added": 0, "deleted": 0],
+         "blockers": [["kind": "hold", "label": "first"], ["kind": "hold", "label": "second"]]]
+    }
+
+    private var row: [String: Any] {
+        ["guid": "row", "ts": 1, "text": "https://github.com/example/review/pull/42"]
+    }
+
+    private func page(links: [[String: Any]]? = nil, cards: [[String: Any]]? = nil,
+                      rows: [[String: Any]]? = nil, metadata: Bool = true,
+                      mutate: ((inout [String: Any]) -> Void)? = nil) throws -> ThreadPage {
+        var payload: [String: Any] = ["items": rows ?? [row], "epoch": seal,
+                                     "stale": false, "reset": false, "has_more": false]
+        if metadata {
+            let encodedScope = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scope))
+            payload["review_links"] = ["scope": encodedScope, "complete": true,
+                                       "links": links ?? [link()], "cards": cards ?? [card()]]
+        }
+        mutate?(&payload)
+        return try JSONDecoder().decode(ThreadPage.self, from: JSONSerialization.data(withJSONObject: payload))
+    }
+
+    private func session() -> ReviewLinkSession {
+        var session = ReviewLinkSession()
+        session.bind(scope: scope, pairing: pairing, origin: origin)
+        return session
+    }
+
+    private func resolve(_ session: ReviewLinkSession, _ row: ThreadItem, epoch: String? = nil) -> LiveCard? {
+        session.card(for: row, scope: scope, pairing: pairing, origin: origin, epoch: epoch ?? seal)
+    }
+
+    func testExactUniqueTypedLinkShowsCardWhileLegacyTextNeverInfersOne() throws {
+        var session = session()
+        let legacy = try page(metadata: false)
+        session.accept(legacy, requestedAt: session.generation, visibleRows: legacy.items)
+        XCTAssertNil(resolve(session, legacy.items[0]))
+        let exact = try page()
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        let result = try XCTUnwrap(resolve(session, exact.items[0]))
+        XCTAssertEqual(result.head, head)
+        XCTAssertEqual(result.workflow, "review")
+        XCTAssertEqual(result.keyDetail, "exact detail")
+        XCTAssertEqual(result.prodLoc?.added, 0)
+        XCTAssertEqual(result.blockers?.map(\.label), ["first", "second"])
+        // Encoding a page or the durable thread store cannot preserve review authority.
+        let encoded = try JSONEncoder().encode(exact)
+        XCTAssertNil(try JSONDecoder().decode(ThreadPage.self, from: encoded).reviewLinks)
+        var store = ThreadStore()
+        store.apply(exact, kind: .newest)
+        let saved = try JSONEncoder().encode(store.persisted())
+        XCTAssertFalse(String(decoding: saved, as: UTF8.self).contains("exact detail"))
+    }
+
+    func testAmbiguousRowsLinksCardsAndMismatchedIdentityStayOrdinaryRows() throws {
+        var wrongRepository = link(); wrongRepository["repository"] = "other/review"
+        var wrongNumber = link(); wrongNumber["number"] = 43
+        var wrongURL = card(); wrongURL["url"] = "https://example.invalid"
+        let candidates = try [
+            page(links: [link(), link()]),
+            page(cards: [card(), card()]),
+            page(rows: [row, row]),
+            page(links: [link(head: String(head.prefix(8)))]),
+            page(links: [link(head: String(repeating: "c", count: 40))]),
+            page(links: [link(workflow: "different")]),
+            page(links: [link(guid: "another")]),
+            page(links: [wrongRepository]), page(links: [wrongNumber]), page(cards: [wrongURL])
+        ]
+        for candidate in candidates {
+            var session = session()
+            session.accept(candidate, requestedAt: session.generation, visibleRows: candidate.items)
+            XCTAssertNil(resolve(session, candidate.items[0]))
+        }
+        // Distinguish workflow even though LiveCard.id intentionally omits it.
+        var session = session()
+        let exact = try page(cards: [card(workflow: "different"), card()])
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        XCTAssertEqual(resolve(session, exact.items[0])?.workflow, "review")
+    }
+
+    func testMissingMalformedPartialStaleResetOrWrongEpochClearsAndFencesOldPage() throws {
+        let exact = try page()
+        let invalid = try [page(metadata: false),
+                           page(mutate: { $0["review_links"] = "bad" }),
+                           page(mutate: { payload in
+                               var snapshot = payload["review_links"] as! [String: Any]
+                               snapshot["complete"] = false
+                               payload["review_links"] = snapshot
+                           }),
+                           page(mutate: { $0.removeValue(forKey: "stale") }),
+                           page(mutate: { $0["has_more"] = true }),
+                           page(mutate: { $0["stale"] = true }),
+                           page(mutate: { $0["reset"] = true }),
+                           page(mutate: { $0["epoch"] = "different" })]
+        for candidate in invalid {
+            var session = session()
+            session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+            let token = session.generation
+            session.accept(candidate, requestedAt: token, visibleRows: candidate.items)
+            XCTAssertNil(resolve(session, exact.items[0]))
+            session.accept(exact, requestedAt: token, visibleRows: exact.items)
+            XCTAssertNil(resolve(session, exact.items[0]))
+        }
+        var session = session()
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        session.accept(nil, requestedAt: session.generation)
+        XCTAssertNil(resolve(session, exact.items[0]))
+    }
+
+    func testPairScopeOriginEpochAndGenerationCannotReplayPriorAuthority() throws {
+        let exact = try page()
+        let row = exact.items[0]
+        var session = session()
+        let oldest = session.generation
+        session.accept(exact, requestedAt: oldest, visibleRows: exact.items)
+        XCTAssertNotNil(resolve(session, row))
+        XCTAssertNil(session.card(for: row, scope: scope, pairing: "other", origin: origin, epoch: seal))
+        XCTAssertNil(session.card(for: row, scope: scope, pairing: pairing, origin: "https://other.invalid", epoch: seal))
+        XCTAssertNil(resolve(session, row, epoch: "different"))
+        session.bind(scope: nil, pairing: nil, origin: nil)
+        session.bind(scope: scope, pairing: pairing, origin: origin)
+        session.accept(exact, requestedAt: oldest, visibleRows: exact.items)
+        XCTAssertNil(resolve(session, row))
+        let wrongScope = try page(mutate: { payload in
+            var snapshot = payload["review_links"] as! [String: Any]
+            var scope = snapshot["scope"] as! [String: Any]
+            scope["revision"] = String(repeating: "c", count: 64)
+            snapshot["scope"] = scope
+            payload["review_links"] = snapshot
+        })
+        session.accept(wrongScope, requestedAt: session.generation, visibleRows: wrongScope.items)
+        XCTAssertNil(resolve(session, row))
+    }
+
+    func testCompleteSnapshotOnEmptyIncrementalRetainsVisibleBindingAndExplicitRevocationClears() throws {
+        var session = session()
+        var store = ThreadStore()
+        let exact = try page()
+        store.apply(exact, kind: .newest)
+        session.accept(exact, requestedAt: session.generation, visibleRows: store.items)
+        let idle = try page(rows: [])
+        store.apply(idle, kind: .after)
+        session.accept(idle, requestedAt: session.generation, visibleRows: store.items)
+        XCTAssertNotNil(resolve(session, store.items[0]))
+        let revoked = try page(links: [], cards: [], rows: [])
+        store.apply(revoked, kind: .after)
+        session.accept(revoked, requestedAt: session.generation, visibleRows: store.items)
+        XCTAssertNil(resolve(session, store.items[0]))
+    }
+
+    func testEarlierPageBindsNewlyLoadedRowButCannotOverwriteNewerSnapshot() throws {
+        var session = session()
+        var store = ThreadStore()
+        let newest = try page(links: [], cards: [], rows: [["guid": "newest", "ts": 2]])
+        store.apply(newest, kind: .newest)
+        session.accept(newest, requestedAt: session.generation, visibleRows: store.items)
+        let older = try page()
+        let olderToken = session.generation
+        store.apply(older, kind: .before)
+        session.accept(older, requestedAt: olderToken, visibleRows: store.items, earlier: true)
+        XCTAssertNotNil(resolve(session, store.items[0]))
+        let revoked = try page(links: [], cards: [], rows: [])
+        store.apply(revoked, kind: .after)
+        session.accept(revoked, requestedAt: olderToken, visibleRows: store.items)
+        session.accept(older, requestedAt: olderToken, visibleRows: store.items, earlier: true)
+        XCTAssertNil(resolve(session, store.items[0]))
+    }
+
+    func testRetractionEditedReplacementOutgoingAndPlaceholderNeverUseOldCard() throws {
+        let exact = try page()
+        var session = session()
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        XCTAssertNil(resolve(session, ThreadItem(guid: "row", ts: 1, retracted: true)))
+        XCTAssertNil(resolve(session, ThreadItem(guid: "row", ts: 1, text: "changed", edited: true)))
+        let outgoing = try page(rows: [["guid": "row", "ts": 1, "from_me": true]])
+        session.accept(outgoing, requestedAt: session.generation, visibleRows: outgoing.items)
+        XCTAssertNil(resolve(session, outgoing.items[0]))
+        let placeholder = try page(links: [link(guid: "turn:synthetic")],
+                                   rows: [["guid": "turn:synthetic", "ts": 1]])
+        session.accept(placeholder, requestedAt: session.generation, visibleRows: placeholder.items)
+        XCTAssertNil(resolve(session, placeholder.items[0]))
+    }
+}

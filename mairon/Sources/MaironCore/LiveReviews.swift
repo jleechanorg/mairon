@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ReviewMedia: Decodable, Sendable {
+public struct ReviewMedia: Decodable, Equatable, Sendable {
     public let lane: String
     public let turnID: UUID
     public let attachments: [ChatMedia]
@@ -16,7 +16,7 @@ public struct ReviewBlocker: Decodable, Equatable, Sendable {
     public let label: String
 }
 
-public struct LiveCard: Decodable, Identifiable, Sendable {
+public struct LiveCard: Decodable, Equatable, Identifiable, Sendable {
     public let repository, title, head, url, workflow: String
     public let number: Int
     public let decisions: Bool

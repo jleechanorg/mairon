@@ -355,13 +355,14 @@ public struct InstinctChatClient: Sendable {
     }
 
     /// One page of the whole Instinct conversation, including messages sent outside Mairon.
-    public func thread(_ request: ThreadRequest) async throws -> ThreadPage {
-        try await thread(after: request.after, before: request.before, limit: request.limit, waitMs: request.waitMs)
+    public func thread(_ request: ThreadRequest, expectedPairing: String? = nil) async throws -> ThreadPage {
+        try await thread(after: request.after, before: request.before, limit: request.limit, waitMs: request.waitMs, expectedPairing: expectedPairing)
     }
 
-    public func thread(after: String? = nil, before: String? = nil, limit: Int = 100, waitMs: Int = 0) async throws -> ThreadPage {
+    public func thread(after: String? = nil, before: String? = nil, limit: Int = 100, waitMs: Int = 0,
+                       expectedPairing: String? = nil) async throws -> ThreadPage {
         let request = try threadRequest(after: after, before: before, limit: limit, waitMs: waitMs)
-        let (data, response) = try await fetchResponse(request)
+        let (data, response) = try await fetchResponse(request, expectedPairing: expectedPairing)
         try Self.validateThreadStatus(response.statusCode, data: data)
         return try Self.decodeThread(data)
     }

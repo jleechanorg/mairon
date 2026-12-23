@@ -254,6 +254,7 @@ struct LaneThreads: View {
     @State private var threadStore = ThreadStore()
     @AppStorage("instinctChatPairingNonce") private var observedPairingNonce = ""
     @State private var replyLinkSession = AppReplyLinkSession()
+    @State private var reviewLinkSession = ReviewLinkSession()
     @State private var syncedReplySession = SyncedReplySession()
     @State private var syncedReplySelection: SyncedReplySelection?
     @State private var syncedReplyJump: String?
@@ -834,6 +835,9 @@ struct LaneThreads: View {
             #endif
             .task(id: threadSyncKey) { await syncThread() }
             .task(id: syncedContext) { await syncVerifiedReplies() }
+            .onChange(of: syncedContext) { _, context in
+                reviewLinkSession.bind(scope: context?.scope, pairing: context?.pairing, origin: context?.origin)
+            }
             .sheet(item: $syncedReplySelection) { selection in
                 syncedReplySheet(selection)
             }
@@ -1011,11 +1015,13 @@ struct LaneThreads: View {
                     VStack(alignment: .leading, spacing: 12) {
                         if valid, let parent = rows.first(where: { $0.guid == selection.guid }) {
                             Text("Original message").font(.headline)
-                            ThreadItemRow(item: parent, mediaAccess: mediaAccess(for: "instinct", inTranscript: true))
+                            ThreadItemRow(item: parent, mediaAccess: mediaAccess(for: "instinct", inTranscript: true),
+                                          reviewCard: inlineReviewCard(for: parent))
                                 .accessibilityIdentifier("verified-thread-original-\(parent.guid)")
                             Text("Replies").font(.headline)
                             ForEach(projection.descendants(of: selection.guid), id: \.row.guid) { entry in
-                                ThreadItemRow(item: entry.row, mediaAccess: mediaAccess(for: "instinct", inTranscript: true))
+                                ThreadItemRow(item: entry.row, mediaAccess: mediaAccess(for: "instinct", inTranscript: true),
+                                              reviewCard: inlineReviewCard(for: entry.row))
                                     .padding(.horizontal, CGFloat(min(entry.depth - 1, 4) * 12))
                                     .id(entry.row.guid)
                             }
@@ -1187,6 +1193,13 @@ struct LaneThreads: View {
         }.map(\.element)
     }
 
+    private func inlineReviewCard(for item: ThreadItem) -> LiveCard? {
+        guard !threadStore.stale, !threadSyncFailing, !startupReadOnly,
+              !threadStore.isRetracted(guid: item.guid), let context = syncedContext else { return nil }
+        return reviewLinkSession.card(for: item, scope: context.scope, pairing: context.pairing,
+                                      origin: context.origin, epoch: threadStore.epoch)
+    }
+
     @ViewBuilder private func orderedThreadRow(_ row: VisibleThreadRow, _ proxy: ScrollViewProxy,
                                                 projection: SyncedReplyProjection) -> some View {
         switch row {
@@ -1203,7 +1216,8 @@ struct LaneThreads: View {
                     else { withAnimation { proxy.scrollTo(guid, anchor: .center) } }
                 },
                 onVerifiedReply: projection.canOpenDraft(for: item.guid) ? { beginSyncedReply(item.guid) } : nil,
-                mediaAccess: mediaAccess(for: "instinct", inTranscript: true)
+                mediaAccess: mediaAccess(for: "instinct", inTranscript: true),
+                reviewCard: inlineReviewCard(for: item)
             )
             .environment(\.openURL, linkOpener)
             .id(item.guid)
@@ -1240,7 +1254,8 @@ struct LaneThreads: View {
     private func threadFetcher() -> ((ThreadRequest) async throws -> ThreadPage)? {
         if let fixture = Self.uiFixtureThread { return fixture }
         guard let client else { return nil }
-        return { try await client.thread($0) }
+        let pairing = client.currentReplyPairing
+        return { try await client.thread($0, expectedPairing: pairing) }
     }
 
     private func restoreThread() {
@@ -1299,6 +1314,7 @@ struct LaneThreads: View {
         let expectedViewportVisit = viewportVisit
         #endif
         restoreThread()
+        reviewLinkSession.clear()
         var backoff = ThreadBackoff()
         while !Task.isCancelled, origin == expectedOrigin, scenePhase == .active,
               client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope {
@@ -1308,6 +1324,8 @@ struct LaneThreads: View {
             let proofTimelineRead = syncedReplySession.captureTimeline(request.kind)
             replyLinkSession.bind(client?.currentReplyPairing)
             let linkGeneration = replyLinkSession.generation
+            reviewLinkSession.bind(scope: dispatchContext?.scope, pairing: dispatchContext?.pairing, origin: dispatchContext?.origin)
+            let reviewGeneration = reviewLinkSession.generation
             do {
                 let page = try await fetch(request)
                 guard !Task.isCancelled, origin == expectedOrigin,
@@ -1320,6 +1338,7 @@ struct LaneThreads: View {
                 }
                 // Preserve displayed rows and require a clean newest read for a scoped cursor fault.
                 if dispatchContext != nil, page.stale || page.reset || (request.kind != .newest && threadStore.epoch != page.epoch) {
+                    reviewLinkSession.accept(nil, requestedAt: reviewGeneration)
                     if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                     // Same-epoch stale is incomplete, not a rejected cursor.
                     // The clean newest read re-anchors proof; the earlier cursor still fills the gap.
@@ -1338,6 +1357,7 @@ struct LaneThreads: View {
                 let timelineKind: ThreadPageKind = request.kind == .newest && threadStore.after != nil && threadStore.epoch == page.epoch
                     ? .anchor : request.kind
                 applyThread(page, kind: timelineKind)
+                reviewLinkSession.accept(page, requestedAt: reviewGeneration, visibleRows: threadStore.items)
                 #if os(iOS)
                 // A proof-only anchor, stale page or a reset cannot finish initial
                 // hydration. Wait until the exact live cursor catches up.
@@ -1357,6 +1377,7 @@ struct LaneThreads: View {
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 replyLinkSession.accept(nil, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
+                reviewLinkSession.accept(nil, requestedAt: reviewGeneration)
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 var next = threadStore
                 next.invalidateCursors()
@@ -1370,6 +1391,7 @@ struct LaneThreads: View {
                 // Drop outdated outcomes before touching legacy links, rows, cursors, or errors.
                 guard isTimelineResultCurrent(proofTimelineRead, context: dispatchContext) else { continue }
                 replyLinkSession.accept(nil, requestedAt: linkGeneration, currentPairing: client?.currentReplyPairing)
+                reviewLinkSession.accept(nil, requestedAt: reviewGeneration)
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
                 threadSyncFailing = true
                 backoff.failed()
@@ -1388,6 +1410,7 @@ struct LaneThreads: View {
         let expectedContext = syncedContext
         syncedReplySession.bind(scope: expectedContext?.scope, pairing: expectedContext?.pairing)
         let proofTimelineRead = syncedReplySession.captureTimeline(request.kind)
+        let reviewGeneration = reviewLinkSession.generation
         Task {
             defer { threadLoadingEarlier = false }
             do {
@@ -1397,14 +1420,19 @@ struct LaneThreads: View {
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead {
                     syncedReplySession.acceptTimeline(page, requested: proofTimelineRead)
-                    guard !page.stale, !page.reset, threadStore.epoch == page.epoch else { return }
+                    guard !page.stale, !page.reset, threadStore.epoch == page.epoch else {
+                        reviewLinkSession.accept(nil, requestedAt: reviewGeneration, earlier: true)
+                        return
+                    }
                 }
                 applyThread(page, kind: .before)
+                reviewLinkSession.accept(page, requestedAt: reviewGeneration, visibleRows: threadStore.items, earlier: true)
             } catch {
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
                       startupScope == expectedStartupScope,
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }
                 if let proofTimelineRead { syncedReplySession.rejectTimeline(requested: proofTimelineRead) }
+                reviewLinkSession.accept(nil, requestedAt: reviewGeneration, earlier: true)
                 threadNotice = "Couldn’t load earlier messages. Try again."
             }
         }

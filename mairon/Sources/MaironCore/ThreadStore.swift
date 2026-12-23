@@ -210,6 +210,94 @@ public struct AppReplyLinkSession: Sendable {
     }
 }
 
+/// Optional authenticated live metadata. The relay must supply a complete, exact
+/// scope-bound `review_links` object (scope, links with row_guid and exact review
+/// identity, cards, complete=true). No message text or URL is interpreted as authority.
+public struct ReviewLinkSnapshot: Decodable, Sendable, Equatable {
+    public struct Link: Decodable, Sendable, Equatable {
+        let rowGUID, repository, head, workflow: String
+        let number: Int
+        private enum CodingKeys: String, CodingKey {
+            case rowGUID = "row_guid"
+            case repository, number, head, workflow
+        }
+        func matches(_ card: LiveCard) -> Bool {
+            repository == card.repository && number == card.number &&
+                head == card.head && workflow == card.workflow
+        }
+    }
+    let scope: SyncedReplyScope
+    let complete: Bool
+    let links: [Link]
+    let cards: [LiveCard]
+}
+
+/// Volatile only: no row or cached transcript can mint a review association.
+public struct ReviewLinkSession: Sendable {
+    private var scope: SyncedReplyScope?
+    private var pairing: String?
+    private var origin: String?
+    private var bound: [String: Bound] = [:]
+    private struct Bound: Sendable {
+        let row: ThreadItem
+        let card: LiveCard
+    }
+    public private(set) var generation = UUID()
+    public init() {}
+
+    public mutating func bind(scope: SyncedReplyScope?, pairing: String?, origin: String?) {
+        guard self.scope != scope || self.pairing != pairing || self.origin != origin else { return }
+        self.scope = scope
+        self.pairing = pairing
+        self.origin = origin
+        clear()
+    }
+
+    public mutating func clear() {
+        generation = UUID()
+        bound = [:]
+    }
+
+    public mutating func accept(_ page: ThreadPage?, requestedAt token: UUID, visibleRows: [ThreadItem] = [],
+                                earlier: Bool = false) {
+        guard token == generation else { return }
+        // One earlier read can overlap the foreground request. A foreground
+        // result must supersede it, not be rejected because earlier completed first.
+        if earlier { bound = [:] } else { clear() }
+        guard let scope, scope.isValid, pairing != nil, origin != nil,
+              let page, !page.stale, !page.reset, !page.hasMore, page.epoch == scope.epoch,
+              let snapshot = page.reviewLinks, snapshot.scope == scope, snapshot.complete,
+              snapshot.links.count <= 100, snapshot.cards.count <= 100 else { return }
+        // The complete snapshot may bind any currently loaded row, not just a
+        // new incremental item. A conflicting or duplicate row in this response
+        // still invalidates that binding even if the store has deduplicated it.
+        let pageRows = Dictionary(grouping: page.items, by: \.guid)
+        let rows = Dictionary(grouping: visibleRows, by: \.guid)
+        let links = Dictionary(grouping: snapshot.links, by: \.rowGUID)
+        for link in snapshot.links {
+            guard link.rowGUID.range(of: #"^[A-Za-z0-9][A-Za-z0-9:_.-]{0,255}$"#, options: .regularExpression) != nil,
+                  links[link.rowGUID]?.count == 1,
+                  let matches = rows[link.rowGUID], matches.count == 1, let row = matches.first,
+                  pageRows[link.rowGUID].map({ $0.count == 1 && $0.first == row }) ?? true,
+                  !row.fromMe, !row.retracted, !row.isPlaceholder, !row.guid.hasPrefix("placeholder:"),
+                  link.number > 0, !link.workflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  link.head.range(of: #"^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$"#, options: .regularExpression) != nil
+            else { continue }
+            let cards = snapshot.cards.filter { link.matches($0) }
+            guard cards.count == 1, let card = cards.first, card.pullRequest != nil else { continue }
+            bound[row.guid] = Bound(row: row, card: card)
+        }
+    }
+
+    public func card(for row: ThreadItem, scope: SyncedReplyScope?, pairing: String?,
+                     origin: String?, epoch: String?) -> LiveCard? {
+        guard let scope, scope == self.scope, pairing != nil, pairing == self.pairing,
+              origin != nil, origin == self.origin, epoch == scope.epoch,
+              !row.retracted, let match = bound[row.guid], match.row == row else { return nil }
+        return match.card
+    }
+}
+
 public struct ThreadPage: Codable, Sendable, Equatable {
     public let items: [ThreadItem]
     public let nextAfter: String?
@@ -220,10 +308,12 @@ public struct ThreadPage: Codable, Sendable, Equatable {
     public let reset: Bool
     public let epoch: String
     public let appReplyLinks: AppReplyLinkSnapshot?
+    public let reviewLinks: ReviewLinkSnapshot?
 
     private enum CodingKeys: String, CodingKey {
         case items, stale, reset, epoch
         case appReplyLinks = "app_reply_links"
+        case reviewLinks = "review_links"
         case nextAfter = "next_after"
         case prevBefore = "prev_before"
         case hasEarlier = "has_earlier"
@@ -242,6 +332,7 @@ public struct ThreadPage: Codable, Sendable, Equatable {
         appReplyLinks: AppReplyLinkSnapshot? = nil
     ) {
         self.appReplyLinks = appReplyLinks
+        self.reviewLinks = nil
         self.items = items
         self.nextAfter = nextAfter
         self.prevBefore = prevBefore
@@ -263,6 +354,29 @@ public struct ThreadPage: Codable, Sendable, Equatable {
         stale = try values.decodeIfPresent(Bool.self, forKey: .stale) ?? false
         reset = try values.decodeIfPresent(Bool.self, forKey: .reset) ?? false
         epoch = try values.decode(String.self, forKey: .epoch)
+        // Missing or malformed optional metadata never rejects the message page.
+        // A live review snapshot requires explicit complete-page markers.
+        if (try? values.decode(Bool.self, forKey: .stale)) == false,
+           (try? values.decode(Bool.self, forKey: .reset)) == false,
+           (try? values.decode(Bool.self, forKey: .hasMore)) == false {
+            reviewLinks = try? values.decodeIfPresent(ReviewLinkSnapshot.self, forKey: .reviewLinks)
+        } else {
+            reviewLinks = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(items, forKey: .items)
+        try values.encodeIfPresent(nextAfter, forKey: .nextAfter)
+        try values.encodeIfPresent(prevBefore, forKey: .prevBefore)
+        try values.encode(hasEarlier, forKey: .hasEarlier)
+        try values.encode(hasMore, forKey: .hasMore)
+        try values.encode(stale, forKey: .stale)
+        try values.encode(reset, forKey: .reset)
+        try values.encode(epoch, forKey: .epoch)
+        try values.encodeIfPresent(appReplyLinks, forKey: .appReplyLinks)
+        // Review authority is never persisted or reconstructed by encoding a page.
     }
 }
 

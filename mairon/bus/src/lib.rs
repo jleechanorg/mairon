@@ -636,6 +636,79 @@ pub fn snapshot(
     Ok(SnapshotResult { text, cursor, omitted, damaged, item_count: included.len() })
 }
 
+/// Read-only, scoped JSON request for an uninstalled hook/CLI consumer.
+/// The caller owns its cursor; snapshot bootstraps a new filter and pull
+/// requires the cursor returned for that same filter. No cursor is saved here.
+pub const MAX_READ_REQUEST_BYTES: usize = 16 * 1024;
+
+pub fn read_request(dir: &Path, raw: &str, now_ms: u64) -> Result<String, String> {
+    if raw.len() > MAX_READ_REQUEST_BYTES {
+        return Err("read request exceeds 16 KiB".into());
+    }
+    // Use a map visitor instead of Value's last-key-wins parser, so a repeated
+    // lane, subject or cursor cannot silently change the scope of a request.
+    struct ReadFields(Map<String, Value>);
+    impl<'de> serde::Deserialize<'de> for ReadFields {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct FieldsVisitor;
+            impl<'de> serde::de::Visitor<'de> for FieldsVisitor {
+                type Value = ReadFields;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("one scoped read request object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+                    let mut fields = Map::new();
+                    while let Some(key) = access.next_key::<String>()? {
+                        if !["op", "lane", "pr_or_bead", "reader", "after"].contains(&key.as_str())
+                            || fields.contains_key(&key) {
+                            return Err(serde::de::Error::custom("unknown or repeated read request field"));
+                        }
+                        fields.insert(key, access.next_value()?);
+                    }
+                    Ok(ReadFields(fields))
+                }
+            }
+            d.deserialize_map(FieldsVisitor)
+        }
+    }
+    // Error diagnostics name only the fixed contract, never caller-supplied keys.
+    let ReadFields(map) = serde_json::from_str(raw)
+        .map_err(|_| "invalid or ambiguous read request JSON")?;
+    let op = req_str(&map, "op")?;
+    let lane = opt_str(&map, "lane")?;
+    let pr_or_bead = opt_str(&map, "pr_or_bead")?;
+    let reader = opt_str(&map, "reader")?;
+    if lane.is_none() && pr_or_bead.is_none() {
+        return Err("read request requires lane or pr_or_bead".into());
+    }
+    for (field, value) in [("lane", &lane), ("pr_or_bead", &pr_or_bead), ("reader", &reader)] {
+        if let Some(value) = value {
+            check_clean(field, value, false)?;
+            if value.contains(['\u{2028}', '\u{2029}']) {
+                return Err(format!("{field} contains line separator"));
+            }
+        }
+    }
+    if let Some(ref subject) = pr_or_bead { parse_pr_or_bead(subject)?; }
+    let after = match op.as_str() {
+        "snapshot" if !map.contains_key("after") => 0,
+        "snapshot" => return Err("snapshot must not include after".into()),
+        "pull" => map.get("after").and_then(Value::as_u64)
+            .ok_or("pull requires unsigned after cursor")?,
+        _ => return Err("read request op must be pull or snapshot".into()),
+    };
+    let filter = PullFilter { lane, pr_or_bead, after };
+    if op == "pull" {
+        return Ok(pull_with_reader(dir, &filter, reader.as_deref(), now_ms)?.format());
+    }
+    let result = snapshot(dir, &filter, reader.as_deref(), now_ms)?;
+    if result.item_count == 0 && result.omitted == 0 && result.damaged == 0 {
+        Ok(String::new())
+    } else {
+        Ok(result.text)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

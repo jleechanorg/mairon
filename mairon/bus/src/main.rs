@@ -1,6 +1,7 @@
-//! CLI wrapper for `mairon-bus` (`post`, `pull`, `snapshot`, `claim`, `release`).
+//! CLI wrapper for `mairon-bus` (`post`, `pull`, `snapshot`, `claim`, `release`, `request`).
 use mairon_bus::claims::{claim_with_lane, release, ClaimOutcome, LeaseState};
-use mairon_bus::{post_json, pull_with_reader, snapshot, PullFilter};
+use mairon_bus::{post_json, pull_with_reader, read_request, snapshot, PullFilter, MAX_READ_REQUEST_BYTES};
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +11,16 @@ fn now_ms() -> u64 {
 
 fn run(args: &[String]) -> Result<(String, bool), String> {
     let cmd = args.first().map(String::as_str)
-        .ok_or("usage: mairon-bus <post|pull|snapshot|claim|release> --dir <path> ...")?;
+        .ok_or("usage: mairon-bus <post|pull|snapshot|claim|release|request> --dir <path> ...")?;
+    if cmd == "request" {
+        if args.len() != 3 || args[1] != "--dir" || args[2].is_empty() {
+            return Err("usage: mairon-bus request --dir <path> (JSON on stdin)".into());
+        }
+        let mut raw = String::new();
+        std::io::stdin().lock().take((MAX_READ_REQUEST_BYTES + 1) as u64)
+            .read_to_string(&mut raw).map_err(|_| "cannot read request JSON as UTF-8")?;
+        return Ok((read_request(&PathBuf::from(&args[2]), &raw, now_ms())?, true));
+    }
     let mut dir: Option<PathBuf> = None;
     let mut json: Option<String> = None;
     let mut reader: Option<String> = None;

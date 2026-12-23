@@ -1436,12 +1436,33 @@ final class ConversationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Replying to Parent answer"].exists)
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Reply itself must focus the composer")
-        let input = app.descendants(matching: .any)["lane-composer"].firstMatch
-        XCTAssertTrue(input.isHittable)
+        // Reply must already have presented the keyboard. Now target the
+        // actual composer once, independently of transient AX focus during
+        // the keyboard animation. Never retype or send an unverified draft.
+        let composers = app.textFields.matching(identifier: "lane-composer")
+        XCTAssertEqual(composers.count, 1, "Reply must expose one composer")
+        let input = composers.firstMatch
+        XCTAssertTrue(input.exists && input.isEnabled && input.isHittable)
+        input.tap()
         input.typeText("answer in thread")
-        XCTAssertEqual(input.value as? String, "answer in thread")
+        let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "answer in thread"), object: input)
+        let entry = XCTWaiter.wait(for: [entered], timeout: 5)
+        if entry != .completed {
+            print("REPLY INPUT FAILURE", app.debugDescription)
+            snap("reply-input-failure")
+        }
+        XCTAssertEqual(entry, .completed, "One typing action must populate the exact reply draft")
         let send = app.buttons["lane-send"]
-        XCTAssertTrue(send.isEnabled && send.isHittable)
+        let readyToSend = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            send.exists && send.isEnabled && send.isHittable
+        }, object: nil)
+        let readiness = XCTWaiter.wait(for: [readyToSend], timeout: 5)
+        if readiness != .completed {
+            print("REPLY SEND NOT READY", app.debugDescription)
+            snap("reply-send-readiness-failure")
+        }
+        XCTAssertEqual(readiness, .completed, "Send must become enabled for the entered draft")
+        XCTAssertEqual(input.value as? String, "answer in thread")
         send.tap()
 
         // Check submission independently of the lazy transcript's viewport.

@@ -18,6 +18,7 @@ fn twenty_cli_claims_get_exactly_two_distinct_winners() {
         children.push(child);
     }
     let mut winners = Vec::new();
+    let mut slots = Vec::new();
     let mut denials = Vec::new();
     for (i, child) in children.into_iter().enumerate() {
         let out = child.wait_with_output().unwrap();
@@ -26,6 +27,8 @@ fn twenty_cli_claims_get_exactly_two_distinct_winners() {
         if out.status.success() {
             assert!(stdout.starts_with("granted lease_id="));
             winners.push(format!("seat-{i}"));
+            let slot = stdout.split_whitespace().find_map(|part| part.strip_prefix("slot=")).unwrap();
+            slots.push(slot.parse::<usize>().unwrap());
         } else {
             assert_eq!(out.status.code(), Some(1));
             assert!(stdout.starts_with("denied "));
@@ -33,6 +36,8 @@ fn twenty_cli_claims_get_exactly_two_distinct_winners() {
         }
     }
     assert_eq!(winners.len(), 2);
+    slots.sort_unstable();
+    assert_eq!(slots, vec![1, 2]);
     assert_eq!(denials.len(), 18);
     for denied in denials {
         for winner in &winners {

@@ -1071,6 +1071,66 @@ mod tests {
     }
 
     #[test]
+    fn slot_numbers_survive_legacy_reload_renewal_and_release() {
+        let dir = temp_dir("numbered-slots");
+        let key = format!("review:jleechanorg/mairon#12@{SHA_A}");
+        let t = BEFORE_MIDNIGHT;
+        let a = match claims::claim(&dir, &key, "a", t).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, slot: 1, .. } => lease_id,
+            result => panic!("expected slot one: {result:?}"),
+        };
+        let b = match claims::claim(&dir, &key, "b", t + 1).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, slot: 2, .. } => lease_id,
+            result => panic!("expected slot two: {result:?}"),
+        };
+        // Simulate a persisted pre-Slice-4 log. Replay must assign slots once,
+        // not sort current holders or renumber when a lower slot is freed.
+        let path = dir.join("claims.jsonl");
+        let legacy: String = fs::read_to_string(&path).unwrap().lines().map(|line| {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row.as_object_mut().unwrap().remove("slot");
+            format!("{row}\n")
+        }).collect();
+        fs::write(&path, legacy).unwrap();
+        assert!(claims::release(&dir, &key, &a, Some("a"), claims::LeaseState::Abandoned, t + 2).unwrap().applied);
+        let renewed = claims::claim(&dir, &key, "b", t + 3).unwrap();
+        assert!(matches!(renewed, claims::ClaimOutcome::Granted { ref lease_id, slot: 2, .. } if lease_id == &b));
+        let c = match claims::claim(&dir, &key, "c", t + 4).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, slot: 1, .. } => lease_id,
+            result => panic!("expected recycled slot one: {result:?}"),
+        };
+        assert!(claims::release(&dir, &key, &c, Some("c"), claims::LeaseState::Done, t + 5).unwrap().applied);
+        let current = claims::active_claims(&dir, t + 6).unwrap();
+        assert!(current.iter().any(|entry| entry.lease_id == c && entry.slot == 1 && entry.state == claims::LeaseState::Done));
+        assert!(current.iter().any(|entry| entry.lease_id == b && entry.slot == 2));
+        assert!(matches!(claims::claim(&dir, &key, "d", t + 6).unwrap(), claims::ClaimOutcome::Denied { .. }));
+        let snap = snapshot(&dir, &PullFilter::default(), None, t + 6).unwrap();
+        assert!(snap.text.contains("slot=1 done") && snap.text.contains("slot=2 active"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn duplicate_persisted_slots_fail_closed() {
+        let dir = temp_dir("conflicting-slots");
+        let key = format!("review:jleechanorg/mairon#13@{SHA_A}");
+        let t = BEFORE_MIDNIGHT;
+        claims::claim(&dir, &key, "a", t).unwrap();
+        claims::claim(&dir, &key, "b", t + 1).unwrap();
+        let path = dir.join("claims.jsonl");
+        let conflicting: String = fs::read_to_string(&path).unwrap().lines().map(|line| {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            row["slot"] = serde_json::json!(1);
+            format!("{row}\n")
+        }).collect();
+        fs::write(&path, conflicting).unwrap();
+        assert!(matches!(claims::claim(&dir, &key, "a", t + 2).unwrap(),
+            claims::ClaimOutcome::Denied { ref reason, .. } if reason.contains("conflicting held slots")));
+        assert!(matches!(claims::claim(&dir, &key, "third", t + 3).unwrap(),
+            claims::ClaimOutcome::Denied { .. }));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn late_release_is_harmless() {
         let dir = temp_dir("late-release");
         let key = "edit:jleechanorg/mairon:release-test";

@@ -55,9 +55,9 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
             let k = key.as_deref().ok_or("missing --key <key>")?;
             let s = seat.as_deref().ok_or("missing --seat <seat>")?;
             match claim(&dir, k, s, now_ms())? {
-                ClaimOutcome::Granted { lease_id, key, seat, expires_at, previous_holder } => {
+                ClaimOutcome::Granted { lease_id, key, seat, slot, expires_at, previous_holder } => {
                     let prev = previous_holder.map(|p| format!(" prev_holder={p}")).unwrap_or_default();
-                    Ok((format!("granted lease_id={lease_id} key={key} seat={seat} expires={expires_at}{prev}\n"), true))
+                    Ok((format!("granted lease_id={lease_id} key={key} seat={seat} slot={slot} expires={expires_at}{prev}\n"), true))
                 }
                 ClaimOutcome::Denied { key, seat, reason } => {
                     Ok((format!("denied key={key} seat={seat} reason={reason}\n"), false))

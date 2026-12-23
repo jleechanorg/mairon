@@ -33,6 +33,8 @@ pub struct ClaimEntry {
     pub lease_id: String,
     pub key: String,
     pub seat: String,
+    /// Stable 1-based slot; zero marks an ambiguous legacy/corrupt record.
+    pub slot: usize,
     pub ts: u64,
     pub expires_at: u64,
     pub state: LeaseState,
@@ -46,7 +48,7 @@ impl ClaimEntry {
             LeaseState::Done => format!("done hold_until={}", self.hold_until),
             LeaseState::Abandoned => "abandoned".into(),
         };
-        format!("[claim] {} {} {} {}", self.lease_id, self.seat, self.key, status)
+        format!("[claim] {} {} {} slot={} {}", self.lease_id, self.seat, self.key, self.slot, status)
     }
 
     pub fn is_holding(&self, now_ms: u64) -> bool {
@@ -64,6 +66,7 @@ pub enum ClaimOutcome {
         lease_id: String,
         key: String,
         seat: String,
+        slot: usize,
         expires_at: u64,
         previous_holder: Option<String>,
     },
@@ -141,6 +144,22 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
                     m.get("expires_at").and_then(Value::as_u64),
                 ) else { damaged += 1; continue; };
                 high_water = high_water.max(ts);
+                let max_slots = parse_key_spec(key).map_or(0, |(n, _, _)| n);
+                // Legacy records have no slot. Replay allocation against holders
+                // at the event time, and preserve the same ID's slot on renewal.
+                let old_slot = by_id.get(lease_id).map(|entry| entry.slot);
+                let slot = match m.get("slot") {
+                    Some(value) => value.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|&n| n > 0 && n <= max_slots
+                            && old_slot.is_none_or(|old| old == n))
+                        .unwrap_or(0),
+                    None => old_slot.unwrap_or_else(|| (1..=max_slots)
+                        .find(|&n| !by_id.values().any(|entry| entry.key == key
+                            && entry.is_holding(high_water) && entry.slot == n))
+                        .unwrap_or(0)),
+                };
+                if slot == 0 { damaged += 1; }
                 if !by_id.contains_key(lease_id) {
                     order.push(lease_id.to_string());
                 }
@@ -148,6 +167,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
                     lease_id: lease_id.to_string(),
                     key: key.to_string(),
                     seat: seat.to_string(),
+                    slot,
                     ts,
                     expires_at,
                     state: LeaseState::Active,
@@ -218,7 +238,10 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
     let holding: Vec<_> = entries.iter().filter(|e| e.key == key && e.is_holding(now_ms)).collect();
     let holders: Vec<_> = holding.iter().map(|e| format!("{} ({})", e.seat, e.state.as_str())).collect();
     let distinct_seats: std::collections::HashSet<_> = holding.iter().map(|e| e.seat.as_str()).collect();
-    if holding.len() > max_slots || (one_per_seat && distinct_seats.len() != holding.len()) {
+    let occupied: std::collections::HashSet<_> = holding.iter().map(|e| e.slot).collect();
+    if holding.len() > max_slots || occupied.len() != holding.len()
+        || occupied.iter().any(|&n| n == 0 || n > max_slots)
+        || (one_per_seat && distinct_seats.len() != holding.len()) {
         return Ok(ClaimOutcome::Denied {
             key: key.to_string(), seat: seat.to_string(),
             reason: format!("conflicting held slots: {}", holders.join(", ")),
@@ -236,6 +259,7 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
                     "lease_id": e.lease_id,
                     "key": key,
                     "seat": seat,
+                    "slot": e.slot,
                     "ts": now_ms,
                     "expires_at": expires_at,
                 });
@@ -244,6 +268,7 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
                     lease_id: e.lease_id.clone(),
                     key: key.to_string(),
                     seat: seat.to_string(),
+                    slot: e.slot,
                     expires_at,
                     previous_holder: None,
                 });
@@ -266,6 +291,8 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
             reason: format!("all {max_slots} slot(s) occupied: {}", holders.join(", ")),
         });
     }
+    let slot = (1..=max_slots).find(|n| !occupied.contains(n))
+        .ok_or("no free lease slot")?;
     let lease_id = make_lease_id(key, seat, now_ms, entries.len());
     let expires_at = now_ms.saturating_add(lease_ms);
     let rec = json!({
@@ -273,6 +300,7 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
         "lease_id": lease_id,
         "key": key,
         "seat": seat,
+        "slot": slot,
         "ts": now_ms,
         "expires_at": expires_at,
     });
@@ -281,6 +309,7 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
         lease_id,
         key: key.to_string(),
         seat: seat.to_string(),
+        slot,
         expires_at,
         previous_holder,
     })
@@ -330,6 +359,7 @@ pub fn release(
         "lease_id": lease_id,
         "key": key,
         "seat": entry.seat,
+        "slot": entry.slot,
         "state": state.as_str(),
         "ts": now_ms,
         "hold_until": hold_until,

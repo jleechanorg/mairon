@@ -142,6 +142,13 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                    "evidence": ["Synthetic old receipt"],
                    "media": [{"lane": "instinct", "turnID": "synthetic-review-turn",
                               "attachments": [{"kind": "image", "id": "old-proof", "label": "Synthetic old proof"}]}]}
+    held_drawer = asyncio.Event()
+    release_drawer_old = asyncio.Event()
+    old_drawer_sent = asyncio.Event()
+    fresh_drawer = asyncio.Event()
+    release_drawer_new = asyncio.Event()
+    if mode == "review-drawer-resume":
+        drawer_card["decision"] = None
     external = []
     errors = []
     served_verified = []
@@ -223,19 +230,28 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             if lane_reads == 2:
                 refresh_started.set()
         elif op == "reviews":
-            if mode == "review-drawer":
-                review_reads.append(review_drawer_phase)
-                if review_drawer_phase == "stale":
+            if mode in ("review-drawer", "review-drawer-resume"):
+                phase = review_drawer_phase
+                review_reads.append(phase)
+                if phase == "hold-old":
+                    held_drawer.set()
+                    await release_drawer_old.wait()
+                if phase == "resume-failure":
+                    fresh_drawer.set()
+                    await release_drawer_new.wait()
+                if phase in ("stale", "resume-failure"):
                     await request.fulfill(status=503, json={"error": "synthetic review refresh unavailable"})
                 else:
                     cards = [drawer_card]
-                    if review_drawer_phase == "replaced":
+                    if phase == "replaced":
                         cards = [{**drawer_card, "head": "b" * 40, "title": "Replacement review revision",
                                   "evidence": ["Synthetic replacement receipt"], "media": []}]
                     await request.fulfill(json={"cards": cards, "history": [], "errors": []})
+                    if phase == "hold-old":
+                        old_drawer_sent.set()
             else:
                 await request.fulfill(json={"cards": [], "history": [], "errors": []})
-        elif op == "media" and mode == "review-drawer":
+        elif op == "media" and mode in ("review-drawer", "review-drawer-resume"):
             review_media.append(body)
             await request.fulfill(status=503, json={"error": "synthetic media unavailable"})
         elif op == "decide":
@@ -378,7 +394,7 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                     "nested_child": nested, "top_level_child": child_exists - nested,
                     "reply_action": await reply_b.count()}
 
-        if mode == "review-visibility":
+        if mode in ("review-visibility", "review-drawer-resume"):
             # Headless Chromium's tab remains foreground: synthetic visibility
             # transitions deterministically exercise the real DOM event handlers.
             await page.add_init_script("""
@@ -391,9 +407,59 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                     document.dispatchEvent(new Event('visibilitychange'));
                 };
             """)
-        if mode == "review-drawer":
+        if mode in ("review-drawer", "review-drawer-resume"):
             await page.clock.install()
         await page.goto(base)
+        if mode == "review-drawer-resume":
+            await page.get_by_role("button", name="Cards", exact=True).click()
+            await page.get_by_role("button", name=re.compile("Original review revision")).click()
+            drawer = page.get_by_role("dialog")
+            await expect(drawer.get_by_text("Synthetic old receipt", exact=True)).to_be_visible()
+            await expect(drawer.get_by_role("button", name="Approve", exact=True)).to_be_visible()
+            await expect(drawer.get_by_role("button", name="Media unavailable · Retry")).to_be_visible()
+            assert len(review_media) == 1
+            async def historical():
+                await expect(drawer).to_contain_text("Historical / unverified review context")
+                await expect(drawer).to_contain_text("Proof: unknown")
+                await expect(drawer.get_by_text("Synthetic old receipt", exact=True)).to_have_count(0)
+                await expect(drawer.get_by_role("button", name="Media unavailable · Retry")).to_have_count(0)
+                await expect(drawer.get_by_role("button", name="Approve", exact=True)).to_have_count(0)
+                await expect(drawer.get_by_role("button", name="Request changes", exact=True)).to_have_count(0)
+            review_drawer_phase = "hold-old"
+            try:
+                await page.clock.fast_forward(45000)
+                await asyncio.wait_for(held_drawer.wait(), timeout=6)
+                await page.evaluate("window.setTestVisibility(true)")
+                await historical()
+                before = len(review_reads)
+                await page.clock.fast_forward(90000)
+                assert len(review_reads) == before, "unexpected hidden work review reads"
+                review_drawer_phase = "resume-failure"
+                await page.evaluate("window.setTestVisibility(false)")
+                await asyncio.wait_for(fresh_drawer.wait(), timeout=6)
+                await historical()
+                release_drawer_old.set()
+                await asyncio.wait_for(old_drawer_sent.wait(), timeout=6)
+                await page.wait_for_timeout(300)
+                await historical()
+                release_drawer_new.set()
+                await expect(page.get_by_text("Reviews are unavailable.", exact=True)).to_be_visible()
+                await historical()
+                await page.evaluate("window.setTestVisibility(true)")
+                review_drawer_phase = "replaced"
+                await page.evaluate("window.setTestVisibility(false)")
+                await expect(page.get_by_text("Replacement review revision", exact=True)).to_be_visible()
+                await historical()
+                assert len(review_media) == 1
+                assert review_reads == ["ready", "hold-old", "resume-failure", "replaced"], review_reads
+                assert not browser_sends and not browser_decisions and not external and not errors, (browser_sends, browser_decisions, external, errors)
+                print(json.dumps({"case": mode, "pass": True, "old_proof_fenced": True,
+                                  "hidden_reads": 0, "resume_reads": 2,
+                                  "browser_send_calls": len(browser_sends), "browser_decide_calls": len(browser_decisions)}), flush=True)
+                return True
+            finally:
+                release_drawer_old.set()
+                release_drawer_new.set()
         if mode == "review-drawer":
             await page.get_by_role("button", name="Cards", exact=True).click()
             await page.get_by_role("button", name=re.compile("Original review revision")).click()
@@ -699,7 +765,7 @@ async def run(args):
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
                     for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
-                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback", "review-visibility", "review-drawer")):
+                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback", "review-visibility", "review-drawer", "review-drawer-resume")):
                         results.append(await browser_case(browser, url, mode,
                                                           nested_pages if mode in ("nested", "quote-jump") else (incoming_pages if mode.startswith("incoming") or mode == "review-visibility" else fixture_pages),
                                                           args.screenshot_dir))

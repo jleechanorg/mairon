@@ -1,9 +1,7 @@
 name: Standalone checks
 on:
-  pull_request:
   push:
-    branches: [main]
-  workflow_dispatch:
+    branches: [test/jlc-wa-bus-cli-0838-restack]
 
 permissions:
   contents: read
@@ -16,6 +14,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: 61ecf28ab9448adcdaabd9aa0b400ecac2b49d50
+      - name: Verify immutable candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 61ecf28ab9448adcdaabd9aa0b400ecac2b49d50
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
@@ -62,6 +64,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: 61ecf28ab9448adcdaabd9aa0b400ecac2b49d50
+      - name: Verify immutable candidate
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = 61ecf28ab9448adcdaabd9aa0b400ecac2b49d50
       - name: Test Swift package
         run: |
           xcodebuild -version

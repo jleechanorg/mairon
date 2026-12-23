@@ -1179,7 +1179,9 @@ mod tests {
             page
         };
         let legacy = ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"unknown"})).unwrap();
-        assert!(read(&source,&legacy).get("review_links").is_none());
+        let legacy_page = read(&source,&legacy);
+        assert!(legacy_page.get("review_links").is_none());
+        assert!(legacy_page.get("transcript_proof").is_none());
         assert_eq!(source.calls.get(),0);
         let accepted = read(&source,&query);
         assert_eq!(accepted["review_links"]["links"][0]["row_guid"],"review-row");
@@ -1191,6 +1193,13 @@ mod tests {
         let page = read(&source,&idle);
         assert_eq!(page["items"],json!([]));
         assert_eq!(page["review_links"]["links"],accepted["review_links"]["links"]);
+        source.revoked=true;
+        let empty = read(&source,&idle);
+        assert_eq!(empty["items"],json!([]));
+        assert_eq!(empty["review_links"]["complete"],true);
+        assert_eq!(empty["review_links"]["links"],json!([]));
+        assert_eq!(empty["review_links"]["cards"],json!([]));
+        source.revoked=false;
         source.duplicate=true;
         assert!(read(&source,&idle).get("review_links").is_none());
         source.duplicate=false;
@@ -1229,6 +1238,26 @@ mod tests {
         assert_eq!(read(&source,&query)["review_links"]["cards"],json!([]));
         source.mutate_during_snapshot=Some("UPDATE chat SET guid='new-native-epoch' WHERE ROWID=1");
         assert!(read(&source,&query).get("review_links").is_none(), "even an empty revocation requires a fresh epoch");
+
+        // Test-only export of the actual receiver values using the same
+        // serde_json Value::to_string serialization as the HTTP response.
+        // Keep server_time, cursors, and all other bytes intact. The opt-in
+        // harness supplies a fresh private directory and Swift checks the
+        // producer digest before decoding the very same bytes.
+        if let Some(dir) = std::env::var_os("MAIRON_TEST_NATIVE_REVIEW_FIXTURE_DIR") {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let dir = PathBuf::from(dir);
+            for (name, response) in [("accepted", accepted), ("idle", page), ("empty", empty), ("legacy", legacy_page)] {
+                let bytes = response.to_string().into_bytes();
+                let digest = format!("{:x}", Sha256::digest(&bytes));
+                for (suffix, contents) in [("json", bytes.as_slice()), ("sha256", digest.as_bytes())] {
+                    fs::OpenOptions::new().create_new(true).write(true).mode(0o600)
+                        .open(dir.join(format!("{name}.{suffix}"))).unwrap().write_all(contents).unwrap();
+                }
+                println!("native-review-fixture {name} bytes={} sha256={digest}", bytes.len());
+            }
+        }
     }
 
     #[test]

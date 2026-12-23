@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#endif
 import XCTest
 @testable import MaironCore
 
@@ -793,6 +796,114 @@ final class ReviewLinkSessionTests: XCTestCase {
 
     private func resolve(_ session: ReviewLinkSession, _ row: ThreadItem, epoch: String? = nil) -> LiveCard? {
         session.card(for: row, scope: scope, pairing: pairing, origin: origin, epoch: epoch ?? seal)
+    }
+
+
+    // The mandatory CI harness supplies fresh raw bytes from the actual Rust
+    // native receiver fixture, not a second Swift-authored wire example.
+    func testActualNativeReceiverReviewBytes() throws {
+        guard let path = ProcessInfo.processInfo.environment["MAIRON_TEST_NATIVE_REVIEW_FIXTURE_DIR"] else {
+            throw XCTSkip("Run Tests/run_native_review_wire_synthetic.sh for Rust receiver byte parity")
+        }
+        #if canImport(CryptoKit)
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        func read(_ name: String) throws -> ThreadPage {
+            let bytes = try Data(contentsOf: dir.appendingPathComponent(name + ".json"))
+            let expected = try String(contentsOf: dir.appendingPathComponent(name + ".sha256"), encoding: .utf8)
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(digest, expected, name)
+            let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            XCTAssertNil(raw["transcript_proof"], name)
+            XCTAssertNotNil(raw["server_time"], name)
+            print("swift-native-review-fixture \(name) bytes=\(bytes.count) sha256=\(digest)")
+            return try InstinctChatClient.decodeThread(bytes)
+        }
+        let accepted = try read("accepted")
+        let idle = try read("idle")
+        let empty = try read("empty")
+        let legacy = try read("legacy")
+        let snapshot = try XCTUnwrap(accepted.reviewLinks)
+        let nativeScope = snapshot.scope
+        XCTAssertTrue(nativeScope.isValid)
+        XCTAssertEqual(nativeScope.account, String(repeating: "a", count: 64))
+        XCTAssertEqual(nativeScope.conversation, String(repeating: "b", count: 64))
+        XCTAssertEqual(nativeScope.pairingGeneration, String(repeating: "c", count: 64))
+        XCTAssertEqual(nativeScope.provenanceBinding, String(repeating: "d", count: 64))
+        XCTAssertEqual(nativeScope.epoch, accepted.epoch)
+        XCTAssertEqual(snapshot.links.count, 1)
+        XCTAssertEqual(snapshot.cards.count, 1)
+        XCTAssertTrue(snapshot.complete)
+        XCTAssertEqual(snapshot.links.first?.rowGUID, "review-row")
+
+        var store = ThreadStore()
+        var session = ReviewLinkSession()
+        session.bind(scope: nativeScope, pairing: pairing, origin: origin)
+        XCTAssertEqual(store.apply(accepted, kind: .newest), .applied)
+        session.accept(accepted, requestedAt: session.generation, visibleRows: store.items)
+        let row = try XCTUnwrap(store.items.first(where: { $0.guid == "review-row" }))
+        let unrelated = try XCTUnwrap(store.items.first(where: { $0.guid == "earlier" }))
+        XCTAssertEqual(row.text, "Synthetic exact review")
+        XCTAssertEqual(row.ts, 978307202000)
+        XCTAssertFalse(row.fromMe)
+        func resolved(_ row: ThreadItem) -> LiveCard? {
+            session.card(for: row, scope: nativeScope, pairing: pairing, origin: origin, epoch: store.epoch)
+        }
+        let card = try XCTUnwrap(resolved(row))
+        XCTAssertNil(resolved(unrelated))
+        XCTAssertEqual(card.repository, "example/repo")
+        XCTAssertEqual(card.number, 7)
+        XCTAssertEqual(card.head, String(repeating: "a", count: 40))
+        XCTAssertEqual(card.workflow, "review")
+        XCTAssertEqual(card.verdict, "WITHHELD")
+        XCTAssertEqual(card.prodLoc?.added, 0)
+        XCTAssertEqual(card.prodLoc?.deleted, 0)
+        XCTAssertFalse(card.decisions)
+        XCTAssertFalse(card.needsDecision)
+        XCTAssertNil(card.decision)
+        let client = InstinctChatClient(endpoint: URL(string: origin)!)
+        XCTAssertThrowsError(try client.decisionRequest(.approve, card: card))
+
+        XCTAssertTrue(idle.items.isEmpty)
+        XCTAssertEqual(idle.reviewLinks, accepted.reviewLinks)
+        XCTAssertEqual(store.apply(idle, kind: .after), .applied)
+        session.accept(idle, requestedAt: session.generation, visibleRows: store.items)
+        XCTAssertEqual(resolved(row), card)
+        let staleToken = session.generation
+        XCTAssertTrue(empty.items.isEmpty)
+        XCTAssertEqual(empty.reviewLinks?.scope, nativeScope)
+        XCTAssertEqual(empty.reviewLinks?.complete, true)
+        XCTAssertEqual(empty.reviewLinks?.links.count, 0)
+        XCTAssertEqual(empty.reviewLinks?.cards.count, 0)
+        XCTAssertEqual(store.apply(empty, kind: .after), .applied)
+        session.accept(empty, requestedAt: staleToken, visibleRows: store.items)
+        XCTAssertNil(resolved(row))
+        session.accept(accepted, requestedAt: staleToken, visibleRows: store.items)
+        XCTAssertNil(resolved(row))
+        XCTAssertTrue(store.items.contains(row))
+
+        // The exact same valid receiver bytes must fail under a different
+        // bound account, rather than fabricating a modified wire packet.
+        let wrongScope = SyncedReplyScope(contract: nativeScope.contract, lane: nativeScope.lane,
+            account: String(repeating: "f", count: 64), conversation: nativeScope.conversation,
+            epoch: nativeScope.epoch, revision: nativeScope.revision,
+            pairingGeneration: nativeScope.pairingGeneration, provenanceBinding: nativeScope.provenanceBinding)
+        session.bind(scope: wrongScope, pairing: pairing, origin: origin)
+        session.accept(accepted, requestedAt: session.generation, visibleRows: store.items)
+        XCTAssertNil(session.card(for: row, scope: wrongScope, pairing: pairing, origin: origin, epoch: store.epoch))
+        session.bind(scope: nativeScope, pairing: pairing, origin: origin)
+        session.accept(accepted, requestedAt: session.generation, visibleRows: store.items)
+        XCTAssertEqual(resolved(row), card)
+        XCTAssertNil(session.card(for: row, scope: nativeScope, pairing: "other-pair", origin: origin, epoch: store.epoch))
+        XCTAssertNil(session.card(for: row, scope: nativeScope, pairing: pairing, origin: origin, epoch: String(repeating: "f", count: 64)))
+
+        XCTAssertNil(legacy.reviewLinks)
+        XCTAssertTrue(legacy.items.contains(row))
+        XCTAssertEqual(store.apply(legacy, kind: .newest), .applied)
+        session.accept(legacy, requestedAt: session.generation, visibleRows: store.items)
+        XCTAssertNil(resolved(row))
+        #else
+        XCTFail("Native receiver parity requires CryptoKit to verify producer bytes")
+        #endif
     }
 
     func testExactUniqueTypedLinkShowsCardWhileLegacyTextNeverInfersOne() throws {

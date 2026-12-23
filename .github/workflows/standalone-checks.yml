@@ -65,7 +65,8 @@ jobs:
       - name: Test Swift package
         run: |
           xcodebuild -version
-          swift test --package-path mairon
+          rustup toolchain install 1.89.0 --profile minimal
+          bash mairon/Tests/run_native_review_wire_synthetic.sh
           bash mairon/Tests/run_attachment_composer_synthetic.sh
       - name: Build and run offline launch and reply smoke tests
         shell: bash

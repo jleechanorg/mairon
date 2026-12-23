@@ -462,3 +462,76 @@ fn real_cli_peer_waits_for_held_cursor_flock_then_observes_saved_progress() {
     assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
     assert_eq!(fs::read(f.cursor()).unwrap(), saved);
 }
+
+#[test]
+fn duplicate_post_and_failed_flush_replay_keep_stable_consumer_identity() {
+    struct FailedFlush(Vec<u8>);
+    impl Write for FailedFlush {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Err(io::ErrorKind::BrokenPipe.into()) }
+    }
+    let f = Fixture::new();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap().as_millis() as u64;
+    let raw = |reference: &str| json!({"from":"fixture","seat_class":"local",
+        "lane":"review","kind":"fact","body":"same body","artifact_ref":reference}).to_string();
+    let logs = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        fs::read_dir(f.board()).unwrap().map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_str().is_some_and(|name|
+                name.starts_with("bus-") && name.ends_with(".jsonl")))
+            .map(|path| (path.clone(), fs::read(path).unwrap())).collect()
+    };
+    let read_row = |bytes: Vec<u8>, expected: &Card| -> String {
+        let text = String::from_utf8(bytes).unwrap();
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some(PULL_HEADER));
+        let row = lines.next().unwrap();
+        assert_eq!(row, expected.render());
+        assert!(lines.next().unwrap().starts_with(&format!("cursor={} ", expected.ts)));
+        assert!(lines.next().is_none());
+        row.strip_prefix('[').unwrap().split_once(']').unwrap().0.to_owned()
+    };
+    let first = post_json(&f.board(), &raw("first-ref"), now).unwrap();
+    let first_output = bounded_cli(&f, SCOPE);
+    assert!(first_output.status.success() && first_output.stderr.is_empty());
+    let mut seen = BTreeSet::from([read_row(first_output.stdout, &first)]);
+    let before = logs();
+    assert!(!before.is_empty());
+    let old_cursor = fs::read(f.cursor()).unwrap();
+    let dup = post_json(&f.board(), &raw("first-ref"), now + 1).unwrap();
+    assert_eq!(first, dup);
+    assert_eq!(logs(), before);
+    let empty = bounded_cli(&f, SCOPE);
+    assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
+    assert_eq!(fs::read(f.cursor()).unwrap(), old_cursor);
+
+    let distinct = post_json(&f.board(), &raw("different-ref"), now + 2).unwrap();
+    assert_ne!(first.id, distinct.id);
+    assert!(distinct.ts > first.ts);
+    let output = bounded_cli(&f, SCOPE);
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert!(seen.insert(read_row(output.stdout, &distinct)));
+    let cursor = fs::read(f.cursor()).unwrap();
+    let third = post_json(&f.board(), &raw("replayed-ref"), now + 3).unwrap();
+    let mut failed = FailedFlush(Vec::new());
+    assert_eq!(consume(&f.board(), &f.cursor(), SCOPE, now + 3, &mut failed).unwrap_err(),
+        "caller output failed; cursor unchanged");
+    assert_eq!(fs::read(f.cursor()).unwrap(), cursor);
+    let failed_id = read_row(failed.0.clone(), &third);
+    assert!(seen.insert(failed_id.clone()));
+    let replay = bounded_cli(&f, SCOPE);
+    assert!(replay.status.success() && replay.stderr.is_empty());
+    assert_eq!(replay.stdout, failed.0);
+    let replay_id = read_row(replay.stdout, &third);
+    assert_eq!(replay_id, failed_id);
+    assert!(!seen.insert(replay_id)); // intentional replay, caller dedupes event ID
+    assert_eq!(seen, BTreeSet::from([first.id, distinct.id, third.id]));
+    assert_ne!(fs::read(f.cursor()).unwrap(), cursor);
+    let settled = fs::read(f.cursor()).unwrap();
+    let empty = bounded_cli(&f, SCOPE);
+    assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
+    assert_eq!(fs::read(f.cursor()).unwrap(), settled);
+}

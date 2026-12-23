@@ -1424,6 +1424,77 @@ final class ConversationUITests: XCTestCase {
         snap("ordering-hotfix-keeps-native-subtree")
     }
 
+    func testReplyActionFocusesIntendedComposerWithoutTap() {
+        let app = fixtureApp("populated", lanes: true, extraEnv: [
+            "MAIRON_UI_FIXTURE_REPLY_THREAD": "1",
+            "MAIRON_UI_FIXTURE_SESSION": "reply-focus-" + UUID().uuidString
+        ])
+        defer { app.terminate() }
+        XCTAssertTrue(app.tabBars.firstMatch.buttons["Chat"].isSelected)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertFalse(keyboard.exists, "Control: no keyboard before choosing Reply")
+        let composers = app.textFields.matching(identifier: "lane-composer")
+        let input = composers.firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertEqual(composers.count, 1)
+        func emptyDraft() -> Bool {
+            let value = input.value as? String
+            return value != nil && (value == "" || value == input.placeholderValue)
+        }
+        XCTAssertTrue(emptyDraft(), "Control: new fixture draft is empty")
+        let send = app.buttons["lane-send"]
+        XCTAssertTrue(send.exists)
+        XCTAssertFalse(send.isEnabled)
+
+        // Observed Xcode 16.4 simulator AX diagnostic. The focus annotation
+        // belongs to this exact TextField line, not merely to the keyboard
+        // tree. Fail closed if a future AX snapshot format cannot witness it.
+        func composerLine(_ tree: String) -> String? {
+            let matches = tree.split(separator: "\n").map(String.init).filter {
+                $0.contains("TextField,") && $0.contains("identifier: 'lane-composer'")
+            }
+            return matches.count == 1 ? matches[0].trimmingCharacters(in: .whitespaces) : nil
+        }
+        let beforeTree = app.debugDescription
+        guard let before = composerLine(beforeTree), !before.contains("Keyboard Focused") else {
+            print("REPLY AUTOFOCUS CONTROL FAILURE", beforeTree)
+            snap("reply-autofocus-control-failure")
+            return XCTFail("Expected one unfocused lane-composer in the initial AX snapshot")
+        }
+        print("REPLY AUTOFOCUS BEFORE:", before)
+
+        let roots = app.descendants(matching: .any).matching(identifier: "lane-thread-root")
+        let parent = roots.containing(.staticText, identifier: "Parent answer").firstMatch
+        let reply = parent.buttons["reply-incoming"]
+        let viewport = app.scrollViews.firstMatch
+        XCTAssertTrue(viewport.waitForExistence(timeout: 8))
+        for _ in 0..<3 where !reply.isHittable { viewport.swipeDown() }
+        XCTAssertTrue(reply.isHittable, "Reply must address the intended Parent answer")
+        XCTAssertTrue(parent.staticTexts["1 reply in thread"].exists)
+        reply.tap()
+        let banner = app.staticTexts["Replying to Parent answer"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "Reply itself must open the keyboard")
+        XCTAssertEqual(app.keyboards.count, 1, "Reply must show one system keyboard")
+
+        let afterTree = app.debugDescription
+        guard let after = composerLine(afterTree), after.hasSuffix(", Keyboard Focused") else {
+            print("REPLY AUTOFOCUS AX FAILURE", afterTree)
+            snap("reply-autofocus-ax-failure")
+            return XCTFail("One Reply tap must give keyboard focus to the intended lane-composer")
+        }
+        print("REPLY AUTOFOCUS AFTER:", after)
+        XCTAssertTrue(emptyDraft())
+        XCTAssertFalse(send.isEnabled)
+        XCTAssertTrue(banner.exists, "The original Reply association must remain intact")
+        XCTAssertTrue(parent.staticTexts["1 reply in thread"].exists)
+        XCTAssertFalse(app.staticTexts["Sending…"].exists)
+        print("REPLY AUTOFOCUS WITNESS: single Reply tap, exact AX keyboard focus, no draft input or send")
+        snap("reply-autofocus-witness")
+        // Actual typing/delivery remains the separate send smoke. This
+        // witness never taps the composer or a key, and never sends.
+    }
+
     func testReplyActionSendsFlatAndKeepsAssociationOnLane() {
         continueAfterFailure = false
         let app = fixtureApp("populated", lanes: true, extraEnv: ["MAIRON_UI_FIXTURE_REPLY_THREAD": "1", "MAIRON_UI_FIXTURE_SEND": "accept"])

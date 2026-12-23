@@ -1,0 +1,171 @@
+name: Native review row v2 preflight 0608
+on:
+  push:
+    branches: [test/jlc-wa-review-row-v2-0608]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-and-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 541851f476cda2c2613b38a3c65952b28ee4059a
+          test "$(git rev-parse HEAD^^)" = 445b372abdfb0f0557df584c78dc73a20c357f40
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/review-row-v2-preflight.yml
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Confirm old Python digest missed raw attachment path changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, sys, tempfile
+          with tempfile.TemporaryDirectory() as directory:
+              for name in ("mairon_thread.py", "mairon_thread_provenance.py"):
+                  pathlib.Path(directory, name).write_bytes(subprocess.check_output(["git", "show", "HEAD^^:scripts/" + name]))
+              code = """
+          import sqlite3
+          from pathlib import Path
+          from mairon_thread import ROW, ThreadReader
+          from mairon_thread_provenance import review_row_revision
+          db = sqlite3.connect(":memory:")
+          db.row_factory = sqlite3.Row
+          db.executescript(Path("tests/fixtures/review_row_v2.sql").read_text(encoding="utf-8"))
+          reader = ThreadReader(None, "+12025550103", b"synthetic-review-row")
+          def digest():
+              row = db.execute(ROW + " AND m.guid=?", (1, "review-v2-fixture")).fetchone()
+              return review_row_revision(reader.normalise(db, 1, [row])[0])
+          before = digest()
+          db.execute("UPDATE attachment SET filename='/synthetic/elsewhere/画像.png' WHERE ROWID=2")
+          after = digest()
+          assert before and after
+          assert before != after, "BASE_RED Python native review ignored raw filename"
+          """
+              result = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": directory}, capture_output=True, text=True)
+              assert result.returncode == 1 and "AssertionError: BASE_RED Python native review ignored raw filename" in result.stderr, result.stderr
+              print("EXPECTED_RED Python native review ignored raw filename")
+          PY
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Test approval extensions
+        run: |
+          node extensions/shared/sync.js --check
+          node --test extensions/shared/test/*.test.js \
+            extensions/dot-auto-approve/test/*.test.mjs \
+            extensions/duet-auto-approve/test/*.test.mjs \
+            extensions/gemini-agent-auto-approve/test/*.test.js \
+            extensions/muse-auto-approve/test/*.test.js \
+            extensions/whatsapp-nudger/test/*.test.js \
+            extensions/telegram-nudger/test/*.test.js
+      - name: Build and test desktop UI
+        working-directory: mairon/desktop
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+      - name: Test desktop proxy and integration tools
+        run: |
+          python -m unittest discover -s tests -p 'test_mairon_*.py'
+          python -m unittest mairon.desktop.test_server
+          python3 -m unittest discover -s tests -p test_heartbeat_cli_probes.py -v
+      - name: Check skill budgets and model metadata
+        run: |
+          python3 scripts/skill_lint_check.py .claude/skills --max-lines 300
+          python3 -m unittest discover -s tests -p test_skill_lint_check.py -v
+          python3 -m unittest discover -s tests -p test_skill_model_eval.py -v
+      - name: Test Rust runtime
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          # Compile original receiver and claim type with one synthetic
+          # discriminating test; then restore the exact candidate before GREEN.
+          native=mairon/runtime/src/chat_relay/native_history.rs
+          links=mairon/runtime/src/chat_relay/review_links.rs
+          trap 'git restore --source=HEAD -- "$native" "$links"' EXIT
+          git show "HEAD^^:$native" > "$native"
+          git show "HEAD^^:$links" > "$links"
+          python3 - "$native" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          text = path.read_text()
+          test = r'''
+              #[test]
+              fn old_review_digest_must_change_with_raw_filename() {
+                  let db=Connection::open_in_memory().unwrap();
+                  db.execute_batch(include_str!("../../../../tests/fixtures/review_row_v2.sql")).unwrap();
+                  let guids=["review-v2-fixture".to_owned()];
+                  let before=review_rows_in_snapshot(&db,1,PEER,BEARER,&guids).unwrap();
+                  db.execute("UPDATE attachment SET filename='/synthetic/elsewhere/画像.png' WHERE ROWID=2",[]).unwrap();
+                  let after=review_rows_in_snapshot(&db,1,PEER,BEARER,&guids).unwrap();
+                  assert_eq!(before.len(),1);
+                  assert_eq!(after.len(),1);
+                  assert_ne!(before,after,"BASE_RED Rust native review ignored raw filename");
+              }
+          '''
+          assert text.rstrip().endswith("}")
+          end = text.rfind("}")
+          path.write_text(text[:end] + test + text[end:])
+          PY
+          set +e
+          cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml \
+            chat_relay::native_history::tests::old_review_digest_must_change_with_raw_filename \
+            -- --exact --nocapture > "$RUNNER_TEMP/review-row-v2-base.log" 2>&1
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/review-row-v2-base.log"
+          test "$status" = 101
+          grep -Fq 'BASE_RED Rust native review ignored raw filename' "$RUNNER_TEMP/review-row-v2-base.log"
+          echo "EXPECTED_RED Rust native review ignored raw filename"
+          git restore --source=HEAD -- "$native" "$links"
+          trap - EXIT
+          git diff --exit-code HEAD --
+          cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml \
+            chat_relay::native_history::tests::shared_review_row_v2_attachment_bytes_and_invalid_native_controls \
+            -- --exact --nocapture
+          cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml
+      - name: Test Rust bus offline
+        run: cargo +1.89.0 test --locked --offline --manifest-path mairon/bus/Cargo.toml
+
+  iphone-simulator:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 541851f476cda2c2613b38a3c65952b28ee4059a
+          test "$(git rev-parse HEAD^^)" = 445b372abdfb0f0557df584c78dc73a20c357f40
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/review-row-v2-preflight.yml
+      - name: Test Swift package
+        run: |
+          xcodebuild -version
+          rustup toolchain install 1.89.0 --profile minimal
+          bash mairon/Tests/run_native_review_wire_synthetic.sh
+          bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Build and run offline launch and reply smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sim="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d.get("isAvailable") and d["name"] == "iPhone 17"))')"
+          sim_arch="$(uname -m)"
+          xcodebuild test -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination "platform=iOS Simulator,id=$sim,arch=$sim_arch" -parallel-testing-enabled NO \
+            -only-testing:MaironUITests/ConversationUITests/testChatIsFirstAndSelectedOnLaunch \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionSendsFlatAndKeepsAssociationOnLane \
+            ARCHS="$sim_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO

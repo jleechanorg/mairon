@@ -357,7 +357,7 @@ test("browser: nudge sends the message into the chat composer with no toast", { 
     assert.equal(await evaluate("document.getElementById('muse-auto-approve-nudge') ? 'shown' : null"), null, "no toast element rendered");
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
-    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Use all internal workers; do not stop\./);
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL\.md; hold prod deploys, payments, force-pushes, and external sends\. Do not stop\./);
 
   });
 });

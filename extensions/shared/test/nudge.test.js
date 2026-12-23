@@ -86,13 +86,13 @@ test('customMessage overrides default, supports placeholders, trims and clamps',
   assert.equal(N.sanitize({ customMessage: 'a'.repeat(2500) }).customMessage.length, 2000);
 });
 
-test('message names the configured window and the keep-working instruction', () => {
-  assert.equal(N.message({ windowHours: 4 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop.');
-  assert.equal(N.message({ windowHours: 1 }), 'Look at your last 1 hour of asks and keep working until goals are truly complete. Use all internal workers; do not stop.');
+test('message names the configured window and the centralized CLOUD_ASSISTANT_SOUL keep-working instruction', () => {
+  assert.equal(N.message({ windowHours: 4 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.');
+  assert.equal(N.message({ windowHours: 1 }), 'Look at your last 1 hour of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.');
 });
 
 test('message with a workers count tells the main worker to delegate', () => {
-  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Do not stop.');
+  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.');
   assert.equal(N.message({ windowHours: 4 }, { workers: 'abc' }), N.message({ windowHours: 4 }));
   assert.equal(N.message({ windowHours: 4 }, { workers: 0 }), N.message({ windowHours: 4 }));
 });
@@ -975,4 +975,75 @@ test('resolveAssignment matches prefixed targetKey keys (telegram:/whatsapp:) an
   popupMod.exports.attachPopup({ skipUrlPrefill: true });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(els.nudgeSentCount.textContent, 'Nudges sent: 3 (2 here)');
+});
+
+test('sendMessage with sendOnMouseDown clicks first and falls back to mousedown(button 0)+mouseup when click is ignored', async () => {
+  const M = require(path.join(SHARED_DIR, 'nudge-mode.js'));
+  const events = [];
+  let sent = [];
+  const comp = {
+    tagName: 'DIV',
+    isConnected: true,
+    textContent: '',
+    get innerText() { return this.textContent; },
+    getBoundingClientRect: () => ({ width: 200, height: 36 }),
+    getAttribute: () => null,
+    focus() {},
+    dispatchEvent() {},
+    querySelectorAll: () => [],
+  };
+  let respondToMouseDown = false;
+  const btn = {
+    tagName: 'BUTTON',
+    isConnected: true,
+    disabled: false,
+    getAttribute: () => 'Send',
+    getBoundingClientRect: () => ({ width: 40, height: 40 }),
+    querySelectorAll: () => [],
+    dispatchEvent(e) {
+      events.push({ type: e.type, button: e.button, buttons: e.buttons });
+      if (respondToMouseDown && e.type === 'mousedown' && e.button === 0) {
+        sent.push(comp.textContent);
+        comp.textContent = '';
+      }
+    },
+    click() {
+      events.push({ type: 'click' });
+      if (!respondToMouseDown) {
+        sent.push(comp.textContent);
+        comp.textContent = '';
+      }
+    },
+  };
+  const prevDoc = global.document;
+  const prevCS = global.getComputedStyle;
+  try {
+    global.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+    global.document = {
+      documentElement: { querySelectorAll: () => [] },
+      querySelectorAll: (sel) => (sel.includes('contenteditable') ? [comp] : sel.includes('Send') ? [btn] : []),
+    };
+    // Case 1: live desktop click succeeds immediately without dispatching mousedown.
+    const r1 = await M.sendMessage({ sendOnMouseDown: true }, 'hi desktop');
+    assert.equal(r1.ok, true);
+    assert.equal(r1.method, 'button');
+    assert.deepEqual(sent, ['hi desktop']);
+    assert.deepEqual(events, [{ type: 'click' }]);
+
+    // Case 2: touchMouseDown mode ignores click -> falls back to mousedown(button 0)+mouseup.
+    events.length = 0;
+    sent = [];
+    respondToMouseDown = true;
+    const r2 = await M.sendMessage({ sendOnMouseDown: true }, 'hi mousedown');
+    assert.equal(r2.ok, true);
+    assert.equal(r2.method, 'button');
+    assert.deepEqual(sent, ['hi mousedown']);
+    assert.equal(events[0].type, 'click');
+    assert.equal(events[1].type, 'mousedown');
+    assert.equal(events[1].button, 0);
+    assert.equal(events[2].type, 'mouseup');
+  } finally {
+    if (prevDoc === undefined) delete global.document; else global.document = prevDoc;
+    if (prevCS === undefined) delete global.getComputedStyle; else global.getComputedStyle = prevCS;
+  }
 });

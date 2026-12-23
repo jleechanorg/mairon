@@ -47,10 +47,13 @@ const ApprovalRuntime = (() => {
 
   // Badge controller. Only touches the DOM when a value actually changes (no flashing).
   // Reads and watches chrome.storage.local.nudgeSentCount so every badge shows nudges sent beside count.
-  // options: { id, title, prefix, version, color, onToggle, onRender }
+  // options: { id, title, prefix, version, color, positionStyle, onToggle, onRender }
   function createBadge(options) {
     const opts = options || {};
     const id = opts.id;
+    const positionStyle = typeof opts.positionStyle === 'string' && opts.positionStyle.trim()
+      ? opts.positionStyle.trim()
+      : 'right:12px;bottom:90px;';
     const NUDGE_SENT_KEY = 'nudgeSentCount';
     let badge = null;
     let clickBound = false;
@@ -111,7 +114,7 @@ const ApprovalRuntime = (() => {
         }
         badge.setAttribute('data-' + opts.marker, 'badge');
         badge.setAttribute('role', 'button');
-        badge.style.cssText = 'position:fixed;right:12px;bottom:90px;z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85';
+        badge.style.cssText = 'position:fixed;' + positionStyle + 'z-index:2147483647;font:12px/1.4 -apple-system,system-ui,sans-serif;padding:4px 9px;border-radius:999px;cursor:pointer;user-select:none;box-shadow:0 1px 4px rgba(0,0,0,.25);opacity:.85';
         badge.title = opts.title;
         clickBound = false;
       }

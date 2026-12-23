@@ -115,11 +115,23 @@ test('chooseTarget base matching, strict mode and disabled hold behaviour', () =
 
 test('only payment cards are held; delete, sign-out, revoke, external send, credentials and destructive commands are auto-approved', () => {
   for (const D of [Dot, Duet]) {
-    for (const text of ['Confirm your purchase of 1,000 credits', 'Confirm payment of $20 for this order', 'Approve billing change for your subscription', 'Confirm and subscribe to Plus']) {
+    for (const text of [
+      'Confirm your purchase of 1,000 credits',
+      'Confirm payment of $20 for this order',
+      'Approve billing change for your subscription',
+      'Confirm and subscribe to Plus',
+      'Confirm wallet top-up of $25',
+      'Approve wallet charge for $10',
+      'Confirm wallet payment for order #42',
+      'Confirm funding the wallet with $50',
+      'Add funds to your wallet now?',
+    ]) {
       const r = pick(D, text, ['Cancel', 'Confirm']);
       assert.ok(r && String(r).startsWith('hold:payment'), D.name + ' should hold payment card "' + text + '", got ' + r);
     }
     for (const text of [
+      'Confirm: run check staying at the wallet cap?',
+      'Allow reading wallet config docs?',
       'Confirm: delete this conversation?',
       'Allow the connector to remove the file?',
       'Approve erase of workspace data',

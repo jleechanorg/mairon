@@ -7,6 +7,8 @@
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
   const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} };
+  const DEFAULT_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.';
+  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. The main worker should not do work; delegate to {workers} internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.';
   const LIMITS = {
     everyMinMin: 1,
     everyMinMax: 1440,
@@ -186,9 +188,9 @@ const NudgeMode = (() => {
       return applyPlaceholders(template, s.windowHours, span, workers);
     }
     if (workers > 0) {
-      return 'Look at your last ' + span + ' of asks and keep working until goals are truly complete. The main worker should not do work; delegate to ' + workers + ' internal workers. Do not stop.';
+      return applyPlaceholders(DEFAULT_WORKERS_MESSAGE_TEMPLATE, s.windowHours, span, workers);
     }
-    return 'Look at your last ' + span + ' of asks and keep working until goals are truly complete. Use all internal workers; do not stop.';
+    return applyPlaceholders(DEFAULT_MESSAGE_TEMPLATE, s.windowHours, span, workers);
   }
 
   function due(settings, lastAt, now) {
@@ -398,6 +400,13 @@ const NudgeMode = (() => {
       probe();
     });
   }
+  function dispatchMousePress(el) {
+    for (const [type, buttons] of [['mousedown', 1], ['mouseup', 0]]) {
+      const init = { bubbles: true, cancelable: true, button: 0, buttons };
+      const evt = typeof MouseEvent === 'function' ? new MouseEvent(type, init) : { type, ...init };
+      el.dispatchEvent(evt);
+    }
+  }
   // Writes the composer and sends, then verifies the site actually accepted the message
   // (the composer clears). Returns { ok, method?, reason? }.
   async function sendMessage(options, text) {
@@ -411,8 +420,13 @@ const NudgeMode = (() => {
     // Try the Send button first (it may be disabled for a tick after the input event).
     const button = await whenSendEnabled(opts, 3500);
     if (button) {
-      try { button.click(); } catch (e) { /* fall through to Enter */ }
+      try { button.click(); } catch (e) { /* fall through */ }
       if (await whenComposerEmpty(composer, 3000)) return { ok: true, method: 'button' };
+      if (opts.sendOnMouseDown && typeof button.dispatchEvent === 'function') {
+        let pressed = false;
+        try { dispatchMousePress(button); pressed = true; } catch (e) { /* fall through to Enter */ }
+        if (pressed && await whenComposerEmpty(composer, 1500)) return { ok: true, method: 'button' };
+      }
     }
     // Fallback: press Enter, then verify again.
     try { pressEnter(composer); } catch (e) { return { ok: false, reason: 'send failed' }; }
@@ -917,6 +931,8 @@ const NudgeMode = (() => {
 
   return {
     DEFAULTS,
+    DEFAULT_MESSAGE_TEMPLATE,
+    DEFAULT_WORKERS_MESSAGE_TEMPLATE,
     LIMITS,
     KEYS,
     STORAGE_AREA,

@@ -109,6 +109,7 @@
     marker: MARKER,
     composerSelectors: COMPOSER_SELECTORS,
     sendButtonSelectors: SEND_SELECTORS,
+    sendOnMouseDown: true,
     requireAssignment: true,
     matchByTitleOnly: true,
     getTitle: () => activeChatTitle(document),
@@ -156,6 +157,7 @@
     Promise.resolve(N.sendMessage({
       composerSelectors: COMPOSER_SELECTORS,
       sendButtonSelectors: SEND_SELECTORS,
+      sendOnMouseDown: true,
     }, AUTO_APPROVE_REPLY)).then((res) => {
       if (res && res.ok) {
         autoApprovedCount++;
@@ -182,6 +184,7 @@
         prefix: 'Telegram nudger: ',
         version: VERSION,
         color: 'rgb(36, 161, 222)',
+        positionStyle: 'right:12px;top:76px;',
         onToggle: () => {
           if (generation.superseded()) return;
           settings.enabled = !settings.enabled;

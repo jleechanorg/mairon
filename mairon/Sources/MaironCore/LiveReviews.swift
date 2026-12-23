@@ -6,6 +6,16 @@ public struct ReviewMedia: Decodable, Sendable {
     public let attachments: [ChatMedia]
 }
 
+public struct ProdLoc: Decodable, Equatable, Sendable {
+    public let added: Int
+    public let deleted: Int
+}
+
+public struct ReviewBlocker: Decodable, Equatable, Sendable {
+    public let kind: String
+    public let label: String
+}
+
 public struct LiveCard: Decodable, Identifiable, Sendable {
     public let repository, title, head, url, workflow: String
     public let number: Int
@@ -14,6 +24,9 @@ public struct LiveCard: Decodable, Identifiable, Sendable {
     public let decision: String?
     public let evidence: [String]
     public let media: [ReviewMedia]?
+    public let keyDetail: String?
+    public let prodLoc: ProdLoc?
+    public let blockers: [ReviewBlocker]?
     public var id: String { "\(repository)#\(number)@\(head)" }
     public var pullRequest: URL? {
         guard url == "https://github.com/\(repository)/pull/\(number)",
@@ -24,7 +37,7 @@ public struct LiveCard: Decodable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case repository, title, head, url, workflow, number, decisions, needsDecision
-        case decision, evidence, media
+        case decision, evidence, media, keyDetail, prodLoc, blockers
     }
 
     public init(from decoder: Decoder) throws {
@@ -40,6 +53,9 @@ public struct LiveCard: Decodable, Identifiable, Sendable {
         decision = try values.decodeIfPresent(String.self, forKey: .decision)
         evidence = try values.decode([String].self, forKey: .evidence)
         media = try values.decodeIfPresent([ReviewMedia].self, forKey: .media)
+        keyDetail = try values.decodeIfPresent(String.self, forKey: .keyDetail)
+        prodLoc = try values.decodeIfPresent(ProdLoc.self, forKey: .prodLoc)
+        blockers = try values.decodeIfPresent([ReviewBlocker].self, forKey: .blockers)
     }
 }
 

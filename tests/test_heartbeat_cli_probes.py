@@ -16,9 +16,9 @@ class TestHeartbeatCliProbes(unittest.TestCase):
     EXPECTED_CMDS = (
         "gh auth status",
         "gcloud auth list",
-        "bq ls --max_results=1",
-        "gcloud firestore databases list",
-        "gcloud run services list --limit=1",
+        "bq ls --max_results=1 --project_id=worldarchitecture-ai",
+        "gcloud firestore databases list --project=worldarchitecture-ai",
+        "gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai",
     )
 
     def test_dot_request_includes_tailscale_and_all_cli_probes(self):

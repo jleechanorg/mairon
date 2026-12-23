@@ -109,15 +109,16 @@ fn claims_path(dir: &Path) -> std::path::PathBuf {
     dir.join("claims.jsonl")
 }
 
-fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize), String> {
+fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), String> {
     let path = claims_path(dir);
     if !path.exists() {
-        return Ok((Vec::new(), 0));
+        return Ok((Vec::new(), 0, 0));
     }
     let file = File::open(&path).map_err(|e| format!("open claims: {e}"))?;
     let mut by_id: BTreeMap<String, ClaimEntry> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut damaged = 0usize;
+    let mut high_water = 0u64;
 
     for line in BufReader::new(file).lines() {
         let line = match line {
@@ -139,6 +140,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize), String> 
                     m.get("ts").and_then(Value::as_u64),
                     m.get("expires_at").and_then(Value::as_u64),
                 ) else { damaged += 1; continue; };
+                high_water = high_water.max(ts);
                 if !by_id.contains_key(lease_id) {
                     order.push(lease_id.to_string());
                 }
@@ -166,6 +168,12 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize), String> 
                 };
                 if let Some(entry) = by_id.get_mut(lease_id) {
                     if entry.key == key && entry.state == LeaseState::Active {
+                        // Older logs already carry the release timestamp. Fall back
+                        // to the event time implied by hold_until for legacy records.
+                        let event_ts = m.get("ts").and_then(Value::as_u64).unwrap_or_else(|| {
+                            if state == LeaseState::Done { hold_until.saturating_sub(DONE_HOLD_MS) } else { hold_until }
+                        });
+                        high_water = high_water.max(event_ts);
                         entry.state = state;
                         entry.hold_until = hold_until;
                     }
@@ -175,7 +183,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize), String> 
         }
     }
     let entries = order.into_iter().filter_map(|id| by_id.remove(&id)).collect();
-    Ok((entries, damaged))
+    Ok((entries, damaged, high_water))
 }
 
 fn append_record(dir: &Path, val: &Value) -> Result<(), String> {
@@ -202,29 +210,60 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
     let (max_slots, lease_ms, one_per_seat) = parse_key_spec(key)?;
     check_clean("seat", seat, false)?;
     let _guard = acquire_lock(dir, true)?;
-    let (entries, _) = read_claims_unlocked(dir)?;
+    let (entries, _, high_water) = read_claims_unlocked(dir)?;
+    // The caller samples time before the lock. Persisted event order fences
+    // older wall-clock samples from reviving a lease superseded by a takeover.
+    let now_ms = now_ms.max(high_water);
 
-    let mut held_count = 0usize;
+    let holding: Vec<_> = entries.iter().filter(|e| e.key == key && e.is_holding(now_ms)).collect();
+    let holders: Vec<_> = holding.iter().map(|e| format!("{} ({})", e.seat, e.state.as_str())).collect();
+    let distinct_seats: std::collections::HashSet<_> = holding.iter().map(|e| e.seat.as_str()).collect();
+    if holding.len() > max_slots || (one_per_seat && distinct_seats.len() != holding.len()) {
+        return Ok(ClaimOutcome::Denied {
+            key: key.to_string(), seat: seat.to_string(),
+            reason: format!("conflicting held slots: {}", holders.join(", ")),
+        });
+    }
     let mut previous_holder: Option<String> = None;
     for e in entries.iter().filter(|e| e.key == key) {
         if e.is_holding(now_ms) {
+            if e.seat == seat && e.state == LeaseState::Active {
+                // Re-append the same lease ID under the lock. Legacy claim readers
+                // already update entries by ID; no additional slot is allocated.
+                let expires_at = e.expires_at.max(now_ms.saturating_add(lease_ms));
+                let rec = json!({
+                    "op": "claim",
+                    "lease_id": e.lease_id,
+                    "key": key,
+                    "seat": seat,
+                    "ts": now_ms,
+                    "expires_at": expires_at,
+                });
+                append_record(dir, &rec)?;
+                return Ok(ClaimOutcome::Granted {
+                    lease_id: e.lease_id.clone(),
+                    key: key.to_string(),
+                    seat: seat.to_string(),
+                    expires_at,
+                    previous_holder: None,
+                });
+            }
             if one_per_seat && e.seat == seat {
                 return Ok(ClaimOutcome::Denied {
                     key: key.to_string(),
                     seat: seat.to_string(),
-                    reason: "seat already holds a slot on this key".into(),
+                    reason: format!("seat {} already holds a {} slot on this key", e.seat, e.state.as_str()),
                 });
             }
-            held_count += 1;
         } else if e.state == LeaseState::Active && e.expires_at <= now_ms {
             previous_holder = Some(e.seat.clone());
         }
     }
-    if held_count >= max_slots {
+    if holders.len() >= max_slots {
         return Ok(ClaimOutcome::Denied {
             key: key.to_string(),
             seat: seat.to_string(),
-            reason: format!("all {max_slots} slot(s) occupied"),
+            reason: format!("all {max_slots} slot(s) occupied: {}", holders.join(", ")),
         });
     }
     let lease_id = make_lease_id(key, seat, now_ms, entries.len());
@@ -262,7 +301,10 @@ pub fn release(
         return Err("release state must be done or abandoned".into());
     }
     let _guard = acquire_lock(dir, true)?;
-    let (entries, _) = read_claims_unlocked(dir)?;
+    let (entries, _, high_water) = read_claims_unlocked(dir)?;
+    // The caller samples time before the lock. Persisted event order fences
+    // older wall-clock samples from reviving a lease superseded by a takeover.
+    let now_ms = now_ms.max(high_water);
     let matched = entries.iter().find(|e| {
         e.lease_id == lease_id
             && e.key == key
@@ -307,6 +349,9 @@ pub fn active_claims(dir: &Path, now_ms: u64) -> Result<Vec<ClaimEntry>, String>
 }
 
 pub(crate) fn active_claims_unlocked(dir: &Path, now_ms: u64) -> Result<Vec<ClaimEntry>, String> {
-    let (entries, _) = read_claims_unlocked(dir)?;
+    let (entries, _, high_water) = read_claims_unlocked(dir)?;
+    // The caller samples time before the lock. Persisted event order fences
+    // older wall-clock samples from reviving a lease superseded by a takeover.
+    let now_ms = now_ms.max(high_water);
     Ok(entries.into_iter().filter(|e| e.is_holding(now_ms)).collect())
 }

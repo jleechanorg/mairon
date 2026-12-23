@@ -1,0 +1,50 @@
+use std::fs;
+use std::process::{Command, Stdio};
+
+#[test]
+fn twenty_cli_claims_get_exactly_two_distinct_winners() {
+    let dir = std::env::temp_dir().join(format!("mairon-bus-claim-race-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_mairon-bus");
+    let key = "review:jleechanorg/mairon#77@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let mut children = Vec::new();
+    for i in 0..20 {
+        let seat = format!("seat-{i}");
+        let child = Command::new(bin)
+            .args(["claim", "--dir"]).arg(&dir)
+            .args(["--key", key, "--seat", &seat])
+            .stdout(Stdio::piped()).stderr(Stdio::piped())
+            .spawn().unwrap();
+        children.push(child);
+    }
+    let mut winners = Vec::new();
+    let mut denials = Vec::new();
+    for (i, child) in children.into_iter().enumerate() {
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(out.stderr.is_empty(), "unexpected error from seat-{i}");
+        if out.status.success() {
+            assert!(stdout.starts_with("granted lease_id="));
+            winners.push(format!("seat-{i}"));
+        } else {
+            assert_eq!(out.status.code(), Some(1));
+            assert!(stdout.starts_with("denied "));
+            denials.push(stdout);
+        }
+    }
+    assert_eq!(winners.len(), 2);
+    assert_eq!(denials.len(), 18);
+    for denied in denials {
+        for winner in &winners {
+            assert!(denied.contains(&format!("{winner} (active)")), "{denied}");
+        }
+    }
+    let records = fs::read_to_string(dir.join("claims.jsonl")).unwrap();
+    assert_eq!(records.lines().count(), 2);
+    let ids: std::collections::HashSet<String> = records.lines().map(|line| {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        row["lease_id"].as_str().unwrap().to_owned()
+    }).collect();
+    assert_eq!(ids.len(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}

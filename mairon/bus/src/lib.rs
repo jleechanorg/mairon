@@ -920,10 +920,59 @@ mod tests {
         let key = format!("review:jleechanorg/mairon#8@{SHA_A}");
         let r1 = claims::claim(&dir, &key, "seat-x", BEFORE_MIDNIGHT).unwrap();
         assert!(matches!(r1, claims::ClaimOutcome::Granted { .. }));
+        let (id, first_expiry) = match r1 {
+            claims::ClaimOutcome::Granted { lease_id, expires_at, .. } => (lease_id, expires_at),
+            _ => unreachable!(),
+        };
         let r2 = claims::claim(&dir, &key, "seat-x", BEFORE_MIDNIGHT + 1000).unwrap();
-        assert!(matches!(r2, claims::ClaimOutcome::Denied { .. }));
+        assert!(matches!(r2, claims::ClaimOutcome::Granted {
+            ref lease_id, expires_at, .. } if lease_id == &id && expires_at == first_expiry + 1000));
         let r3 = claims::claim(&dir, &key, "seat-y", BEFORE_MIDNIGHT + 2000).unwrap();
         assert!(matches!(r3, claims::ClaimOutcome::Granted { .. }));
+        let denied = claims::claim(&dir, &key, "seat-z", BEFORE_MIDNIGHT + 3000).unwrap();
+        assert!(matches!(denied, claims::ClaimOutcome::Denied { ref reason, .. }
+            if reason.contains("seat-x (active)") && reason.contains("seat-y (active)")));
+        let active = claims::active_claims(&dir, first_expiry + 1).unwrap();
+        assert_eq!(active.len(), 2);
+        assert!(active.iter().any(|e| e.lease_id == id && e.expires_at == first_expiry + 1000));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn review_done_hold_survives_midnight_and_blocks_duplicate_seat() {
+        let dir = temp_dir("done-midnight");
+        let key = format!("review:jleechanorg/mairon#10@{SHA_A}");
+        let taken = BEFORE_MIDNIGHT - 9 * 60 * 1000;
+        let finished = BEFORE_MIDNIGHT + 11 * 60 * 1000;
+        let first = match claims::claim(&dir, &key, "first", taken).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => panic!("first lease denied"),
+        };
+        let second = match claims::claim(&dir, &key, "second", taken).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => panic!("second lease denied"),
+        };
+        assert!(claims::release(&dir, &key, &first, Some("first"), claims::LeaseState::Done, finished).unwrap().applied);
+        assert!(claims::release(&dir, &key, &second, Some("second"), claims::LeaseState::Abandoned, finished).unwrap().applied);
+        let later = finished + 23 * 60 * 60 * 1000;
+        assert!(matches!(claims::claim(&dir, &key, "first", later).unwrap(),
+            claims::ClaimOutcome::Denied { .. }));
+        assert!(matches!(claims::claim(&dir, &key, "third", later).unwrap(),
+            claims::ClaimOutcome::Granted { .. }));
+        let blocked = claims::claim(&dir, &key, "fourth", later).unwrap();
+        assert!(matches!(blocked, claims::ClaimOutcome::Denied { ref reason, .. }
+            if reason.contains("first (done)") && reason.contains("third (active)")));
+        let boundary = finished + claims::DONE_HOLD_MS;
+        // Keep the other active slot live across the done hold boundary.
+        assert!(matches!(claims::claim(&dir, &key, "third", later + 30 * 60 * 1000).unwrap(),
+            claims::ClaimOutcome::Granted { .. }));
+        assert!(matches!(claims::claim(&dir, &key, "fourth", boundary - 1).unwrap(),
+            claims::ClaimOutcome::Denied { .. }));
+        assert!(matches!(claims::claim(&dir, &key, "fourth", boundary).unwrap(),
+            claims::ClaimOutcome::Granted { .. }));
+        let active = claims::active_claims(&dir, boundary).unwrap();
+        assert_eq!(active.len(), 2);
+        assert!(!active.iter().any(|entry| entry.lease_id == first));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -958,8 +1007,16 @@ mod tests {
         let key = "edit:jleechanorg/mairon:main";
         let r1 = claims::claim(&dir, key, "seat-1", BEFORE_MIDNIGHT).unwrap();
         assert!(matches!(r1, claims::ClaimOutcome::Granted { .. }));
+        let renewed = claims::claim(&dir, key, "seat-1", BEFORE_MIDNIGHT + 50).unwrap();
+        let rolled_back = claims::claim(&dir, key, "seat-1", BEFORE_MIDNIGHT - 100).unwrap();
+        assert_eq!(renewed, rolled_back);
+        assert!(matches!((&r1, &renewed),
+            (claims::ClaimOutcome::Granted { lease_id: first, .. },
+             claims::ClaimOutcome::Granted { lease_id: current, expires_at, .. })
+             if first == current && *expires_at == BEFORE_MIDNIGHT + 50 + claims::EDIT_LEASE_MS));
         let r2 = claims::claim(&dir, key, "seat-2", BEFORE_MIDNIGHT + 100).unwrap();
-        assert!(matches!(r2, claims::ClaimOutcome::Denied { .. }));
+        assert!(matches!(r2, claims::ClaimOutcome::Denied { ref reason, .. }
+            if reason.contains("seat-1 (active)")));
         // Abandoned frees slot immediately
         let l1 = match r1 {
             claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
@@ -983,6 +1040,33 @@ mod tests {
             r2,
             claims::ClaimOutcome::Granted { previous_holder: Some(ref prev), .. } if prev == "old-seat"
         ));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn takeover_fences_stale_clock_retry_and_release() {
+        let dir = temp_dir("takeover-clock");
+        let key = "edit:jleechanorg/mairon:clock";
+        let taken = BEFORE_MIDNIGHT;
+        let first = match claims::claim(&dir, key, "first", taken).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => panic!("first lease denied"),
+        };
+        let takeover = taken + claims::EDIT_LEASE_MS + 1;
+        let second = match claims::claim(&dir, key, "second", takeover).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, previous_holder: Some(previous), .. } => {
+                assert_eq!(previous, "first");
+                lease_id
+            }
+            other => panic!("takeover denied: {other:?}"),
+        };
+        let stale = taken + 100;
+        assert!(matches!(claims::claim(&dir, key, "first", stale).unwrap(),
+            claims::ClaimOutcome::Denied { ref reason, .. } if reason.contains("second (active)")));
+        assert!(!claims::release(&dir, key, &first, Some("first"), claims::LeaseState::Abandoned, stale).unwrap().applied);
+        let active = claims::active_claims(&dir, stale).unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].lease_id, second);
         fs::remove_dir_all(dir).unwrap();
     }
 

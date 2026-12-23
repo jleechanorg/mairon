@@ -398,23 +398,27 @@ impl Routes {
         home: &Path,
         query: &ThreadQuery,
     ) -> (u16, Value) {
+        // Stock Messages has no independent review receipt adapter.
+        self.native_thread_page_with_reviews(path, home, query, None)
+    }
+
+    pub(crate) fn native_thread_page_with_reviews(
+        &self,
+        path: &Path,
+        home: &Path,
+        query: &ThreadQuery,
+        reviews: Option<&dyn super::review_links::ReviewSource>,
+    ) -> (u16, Value) {
         let source = || {
-            let peer = self
-                .peer
-                .as_deref()
-                .ok_or(history::HistoryError::Unavailable)?;
-            let snapshot = self
-                .ledger
-                .snapshot()
-                .map_err(|_| history::HistoryError::Unavailable)?;
-            super::native_history::page(
-                path,
-                home,
-                peer,
-                self.bearer.as_bytes(),
-                &self.instinct_revision,
-                &snapshot,
-                query,
+            let peer = self.peer.as_deref().ok_or(history::HistoryError::Unavailable)?;
+            let snapshot = self.ledger.snapshot().map_err(|_| history::HistoryError::Unavailable)?;
+            // Validate the owner before and after the independently typed
+            // adapter observation. The native reader binds both row reads to
+            // the exact paired database and revision; stock passes None.
+            let current_pair = || self._owner.token().is_ok_and(|token| token == self.bearer)
+                && self._owner.peer().is_ok_and(|current| current.as_deref() == Some(peer));
+            super::native_history::page_with_reviews(
+                path, home, peer, self.bearer.as_bytes(), &self.instinct_revision, &snapshot, query, reviews, current_pair,
             )
         };
         match source() {

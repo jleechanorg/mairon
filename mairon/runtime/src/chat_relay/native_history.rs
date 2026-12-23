@@ -83,6 +83,20 @@ pub(crate) fn page(
     ledger: &Map<String, Value>,
     q: &ThreadQuery,
 ) -> Result<Value, HistoryError> {
+    page_with_reviews(path, home, peer, bearer, revision, ledger, q, None, || false)
+}
+
+pub(crate) fn page_with_reviews(
+    path: &Path,
+    home: &Path,
+    peer: &str,
+    bearer: &[u8],
+    revision: &str,
+    ledger: &Map<String, Value>,
+    q: &ThreadQuery,
+    reviews: Option<&dyn super::review_links::ReviewSource>,
+    current_pair: impl Fn() -> bool,
+) -> Result<Value, HistoryError> {
     let mut db = open(path)?;
     let txn = db.transaction()?;
     let (chat, chat_guid) =
@@ -267,7 +281,7 @@ pub(crate) fn page(
         }
         .wire()
     };
-    let reply = json!({"items":items,"next_after":before.is_none().then(||cursor(processed)),
+    let mut reply = json!({"items":items,"next_after":before.is_none().then(||cursor(processed)),
         "prev_before":earliest.filter(|_|has_earlier).map(cursor),"has_earlier":has_earlier,
         "has_more":after.is_some()&&!stale&&processed<top,"stale":stale,"reset":reset,
         "epoch":thread_codec::epoch(bearer,chat,&chat_guid),"server_time":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64});
@@ -278,7 +292,97 @@ pub(crate) fn page(
     {
         return Err(HistoryError::Unavailable);
     }
+    // An adapter observation is not enough: the first row revision must come
+    // from the same SQLite transaction as the displayed page, then agree with
+    // a fresh read of that paired epoch. Optional metadata exceeding the
+    // ordinary reply budget is omitted, never a reason to fail the transcript.
+    if let Some(reviews) = reviews.filter(|_| q.scope_receipts && !stale && !reset && reply["has_more"] == false && current_pair()) {
+        let epoch = thread_codec::epoch(bearer, chat, &chat_guid);
+        if let Some(route) = reviews.current_route().filter(|r| r.matches(peer, &epoch, revision)) {
+            let mut first = true;
+            if let Some(snapshot) = super::review_links::receive(reviews, &route, |guids| {
+                if first {
+                    first = false;
+                    review_rows_in_snapshot(&txn, chat, peer, bearer, guids).ok()
+                } else {
+                    review_row_revisions(path, peer, bearer, &epoch, guids).ok()
+                }
+            }) {
+                if current_pair() {
+                    reply["review_links"] = snapshot;
+                    if serde_json::to_vec(&reply).map_or(true, |bytes| bytes.len() > PAGE_MAX) {
+                        reply.as_object_mut().unwrap().remove("review_links");
+                    }
+                }
+            }
+        }
+    }
     Ok(reply)
+}
+
+/// Independently re-read exact native review rows, not the projected timeline.
+/// Every call resolves the current paired chat and checks its epoch, even when
+/// there are no links (a complete revocation is still scoped).
+pub(crate) fn review_row_revisions(
+    path: &Path,
+    peer: &str,
+    bearer: &[u8],
+    epoch: &str,
+    guids: &[String],
+) -> Result<HashMap<String, String>, HistoryError> {
+    let mut db = open(path)?;
+    let txn = db.transaction()?;
+    let (chat, chat_guid) = messages::resolve_chat(&txn, peer).map_err(|_| HistoryError::Unavailable)?;
+    if thread_codec::epoch(bearer, chat, &chat_guid) != epoch { return Err(HistoryError::Unavailable); }
+    review_rows_in_snapshot(&txn, chat, peer, bearer, guids)
+}
+
+fn review_rows_in_snapshot(
+    db: &Connection,
+    chat: i64,
+    peer: &str,
+    bearer: &[u8],
+    guids: &[String],
+) -> Result<HashMap<String, String>, HistoryError> {
+    if guids.len() > 100 { return Err(HistoryError::Unavailable); }
+    #[derive(serde::Serialize)]
+    struct Attachment<'a> {
+        id: &'a Value,
+        kind: &'a Value,
+        name: &'a Value,
+        mime: &'a Value,
+        size: &'a Value,
+    }
+    let sql = format!("{ROW} AND m.guid=?2 AND NOT ({TAPBACK}) LIMIT 2");
+    let mut stmt = db.prepare(&sql)?;
+    let mut result = HashMap::new();
+    for guid in guids {
+        if !thread_assets::valid_id(guid) { continue; }
+        let mut rows = stmt.query(params![chat, guid])?;
+        let Some(row) = rows.next()? else { continue; };
+        let item = parse(row, peer)?;
+        let edited = row.get::<_,Option<i64>>(8)?.unwrap_or_default() != 0;
+        let retracted = row.get::<_,Option<i64>>(9)?.unwrap_or_default() != 0;
+        let origin: Option<String> = row.get(6)?;
+        let plain_len: i64 = row.get(13)?;
+        if rows.next()?.is_some() { return Err(HistoryError::Unavailable); }
+        // Ambiguous or truncated text cannot reproduce the exact native digest.
+        let body = item.text.as_deref().filter(|text| !text.trim().is_empty());
+        if item.from_me || edited || retracted || item.undecodable || plain_len > 64*1024
+            || body.is_some_and(|text| text.len() > 64*1024) { continue; }
+        let descriptors = if item.has_attachments {
+            thread_assets::attachment_descriptors(db, item.row, &item.guid, peer, bearer)?
+        } else { vec![] };
+        // The field order matches Python's compact JSON attachment descriptor.
+        let attachments: Vec<_> = descriptors.iter().map(|a| Attachment {
+            id:&a["id"],kind:&a["kind"],name:&a["name"],mime:&a["mime"],size:&a["size"]
+        }).collect();
+        let bytes = serde_json::to_vec(&(&item.guid,item.row,item.ts,body,origin,attachments))
+            .map_err(|_| HistoryError::Unavailable)?;
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        if result.insert(item.guid,digest).is_some() { return Err(HistoryError::Unavailable); }
+    }
+    Ok(result)
 }
 
 /// Old aliases remain flat, temporary overlays backed by real paired rows.
@@ -1001,6 +1105,130 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn negotiated_review_receiver_revalidates_scope_and_native_revision_without_stock_authority() {
+        use crate::chat_relay::{http::Routes, lifecycle::Owner, review_links::*};
+        use std::{cell::Cell, os::unix::fs::PermissionsExt};
+        const TOKEN: &str = "synthetic-review-receiver-32-chars";
+        let fixture = Fixture::new();
+        for (name, value) in [("peer", PEER), ("bearer", TOKEN)] {
+            let path = fixture.0.join(name);
+            fs::write(&path, value).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let db = Connection::open(fixture.path()).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; INSERT INTO message VALUES ('review-row',2,0,'Synthetic exact review',NULL,NULL,0,0,0,1,0,NULL,NULL,1,0,'iMessage');
+            INSERT INTO chat_message_join VALUES (1,2);").unwrap();
+        let routes = Routes::from_owner(Owner::acquire(&fixture.0).unwrap(), &fixture.0).unwrap();
+        let query = ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"scope-receipts-v1"})).unwrap();
+        let (status, stock) = routes.native_thread_page(&fixture.path(), &fixture.0, &query);
+        assert_eq!(status,200);
+        assert!(stock.get("review_links").is_none());
+        assert!(stock.get("transcript_proof").is_none());
+        let scope = ReviewScope {
+            contract:thread_codec::SCOPE_RECEIPTS.into(), lane:"instinct".into(),
+            account:"a".repeat(64), conversation:"b".repeat(64),
+            epoch:stock["epoch"].as_str().unwrap().into(),
+            revision:crate::chat_relay::app_history::instinct_revision(TOKEN.as_bytes(),PEER),
+            pairing_generation:"c".repeat(64), provenance_binding:"d".repeat(64),
+        };
+        let route = ReviewRoute {scope,peer:PEER.into()};
+        // Independent canonical observation text uses the Python compact row digest.
+        let revision = format!("{:x}",Sha256::digest(br#"["review-row",2,978307202000,"Synthetic exact review",null,[]]"#));
+        assert_eq!(review_row_revisions(&fixture.path(), PEER, TOKEN.as_bytes(), &route.scope.epoch, &["review-row".into()])
+            .unwrap()["review-row"],revision);
+        struct Source {
+            route: ReviewRoute,
+            snapshot_route: ReviewRoute,
+            claim_route: ReviewRoute,
+            revision: String,
+            calls: Cell<usize>,
+            revoked: bool,
+            rotate: bool,
+            duplicate: bool,
+            database: PathBuf,
+            mutate_during_snapshot: Option<&'static str>,
+        }
+        impl ReviewSource for Source {
+            fn current_route(&self) -> Option<ReviewRoute> {
+                let mut route = self.route.clone();
+                if self.rotate && self.calls.get() > 0 { route.scope.account = "e".repeat(64); }
+                Some(route)
+            }
+            fn snapshot(&self, _: &ReviewRoute) -> Option<ReviewSnapshot> {
+                self.calls.set(self.calls.get()+1);
+                if let Some(sql) = self.mutate_during_snapshot {
+                    Connection::open(&self.database).unwrap().execute_batch(sql).unwrap();
+                }
+                let id = ReviewIdentity{repository:"example/repo".into(),number:7,head:"a".repeat(40),workflow:"review".into()};
+                let claim = || ReviewClaim{route:self.claim_route.clone(),row_guid:"review-row".into(),row_revision:self.revision.clone(),review:id.clone()};
+                Some(ReviewSnapshot{route:self.snapshot_route.clone(),complete:true,
+                    claims:if self.revoked {vec![]} else if self.duplicate {vec![claim(),claim()]} else {vec![claim()]},
+                    cards:if self.revoked {vec![]} else {vec![ReviewCard{review:id,title:"Review fixture".into(),evidence:vec![],
+                        key_detail:None,prod_loc:Some((0,0)),blockers:None,verdict:Some("WITHHELD".into())}]}})
+            }
+        }
+        let mut source = Source{route:route.clone(),snapshot_route:route.clone(),claim_route:route.clone(),
+            revision,calls:Cell::new(0),revoked:false,rotate:false,duplicate:false,
+            database:fixture.path(),mutate_during_snapshot:None};
+        let read = |source: &Source, query: &ThreadQuery| {
+            let (status, page) = routes.native_thread_page_with_reviews(&fixture.path(), &fixture.0, query, Some(source));
+            assert_eq!(status,200);
+            page
+        };
+        let legacy = ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"unknown"})).unwrap();
+        assert!(read(&source,&legacy).get("review_links").is_none());
+        assert_eq!(source.calls.get(),0);
+        let accepted = read(&source,&query);
+        assert_eq!(accepted["review_links"]["links"][0]["row_guid"],"review-row");
+        assert_eq!(accepted["review_links"]["cards"][0]["decisions"],false);
+        assert_eq!(accepted["review_links"]["cards"][0]["verdict"],"WITHHELD");
+        assert_eq!(accepted["review_links"]["cards"][0]["prodLoc"]["added"],0);
+        assert!(accepted.get("transcript_proof").is_none());
+        let idle = ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"scope-receipts-v1","after":accepted["next_after"]})).unwrap();
+        let page = read(&source,&idle);
+        assert_eq!(page["items"],json!([]));
+        assert_eq!(page["review_links"]["links"],accepted["review_links"]["links"]);
+        source.duplicate=true;
+        assert!(read(&source,&idle).get("review_links").is_none());
+        source.duplicate=false;
+        source.claim_route.scope.account="f".repeat(64);
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.claim_route=route.clone();
+        source.snapshot_route.scope.pairing_generation="f".repeat(64);
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.snapshot_route=route.clone();
+        source.route.peer="wrong".into();
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.route=route.clone();
+        source.route.scope.revision="f".repeat(64);
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.route=route.clone();
+        source.route.scope.epoch="f".repeat(64);
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.route=route.clone();
+        source.calls.set(0);
+        source.rotate=true;
+        assert!(read(&source,&query).get("review_links").is_none());
+        source.rotate=false;
+        // The first digest is from the displayed page's transaction. A WAL
+        // edit committed during source observation is not allowed to bind it.
+        source.mutate_during_snapshot=Some("UPDATE message SET text='WAL changed' WHERE guid='review-row'");
+        let raced=read(&source,&query);
+        assert!(raced.get("review_links").is_none());
+        assert!(raced["items"].as_array().unwrap().iter().any(|row| row["guid"]=="review-row" && row["text"]=="Synthetic exact review"));
+        source.mutate_during_snapshot=None;
+        db.execute("UPDATE message SET text='changed' WHERE guid='review-row'",[]).unwrap();
+        assert_eq!(read(&source,&query)["review_links"]["links"],json!([]));
+        db.execute("UPDATE message SET text='Synthetic exact review',date_edited=3 WHERE guid='review-row'",[]).unwrap();
+        assert_eq!(read(&source,&query)["review_links"]["links"],json!([]));
+        db.execute("UPDATE message SET date_edited=0 WHERE guid='review-row'",[]).unwrap();
+        source.revoked=true;
+        assert_eq!(read(&source,&query)["review_links"]["cards"],json!([]));
+        source.mutate_during_snapshot=Some("UPDATE chat SET guid='new-native-epoch' WHERE ROWID=1");
+        assert!(read(&source,&query).get("review_links").is_none(), "even an empty revocation requires a fresh epoch");
     }
 
     #[test]

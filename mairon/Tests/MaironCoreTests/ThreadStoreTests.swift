@@ -173,6 +173,29 @@ final class ThreadStoreTests: XCTestCase {
         XCTAssertThrowsError(try client.threadRequest(after: "v3:1:0011223344556677; drop", before: nil, limit: 10, waitMs: 0))
     }
 
+    func testThreadContractOnlyForValidatedCapturedScope() throws {
+        let client = InstinctChatClient(endpoint: URL(string: "https://mac.test:10000")!)
+        let seal = String(repeating: "a", count: 64)
+        let scope = SyncedReplyScope(contract: "scope-receipts-v1", lane: "instinct", account: seal,
+            conversation: seal, epoch: seal, revision: seal, pairingGeneration: seal, provenanceBinding: seal)
+        let invalid = SyncedReplyScope(contract: "scope-receipts-v1", lane: "other", account: seal,
+            conversation: seal, epoch: seal, revision: seal, pairingGeneration: seal, provenanceBinding: seal)
+        let cursor = "v3:42:00112233445566ff"
+        for (after, before, wait) in [(nil, nil, 0), (cursor, nil, 6000), (nil, cursor, 0)] as [(String?, String?, Int)] {
+            func fields(_ scope: SyncedReplyScope?) throws -> NSDictionary {
+                let request = try client.threadRequest(after: after, before: before, limit: 50, waitMs: wait, scope: scope)
+                return try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? NSDictionary)
+            }
+            let legacy = try fields(nil)
+            let negotiated = try XCTUnwrap(fields(scope).mutableCopy() as? NSMutableDictionary)
+            XCTAssertEqual(negotiated["transcript_contract"] as? String, "scope-receipts-v1")
+            negotiated.removeObject(forKey: "transcript_contract")
+            XCTAssertEqual(legacy, negotiated as NSDictionary)
+            XCTAssertNil(try fields(nil)["transcript_contract"], "a later unscoped request must not retain negotiation")
+            XCTAssertThrowsError(try fields(invalid))
+        }
+    }
+
     func testThreadMediaRequestUsesTheItemGUID() throws {
         let client = InstinctChatClient(endpoint: URL(string: "https://mac.test:10000")!)
         let request = try client.threadMediaRequest(guid: "g2", attachment: ThreadItemAttachment(id: "tok1", kind: "image"))

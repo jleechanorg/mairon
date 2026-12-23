@@ -355,13 +355,18 @@ public struct InstinctChatClient: Sendable {
     }
 
     /// One page of the whole Instinct conversation, including messages sent outside Mairon.
-    public func thread(_ request: ThreadRequest, expectedPairing: String? = nil) async throws -> ThreadPage {
-        try await thread(after: request.after, before: request.before, limit: request.limit, waitMs: request.waitMs, expectedPairing: expectedPairing)
+    public func thread(_ request: ThreadRequest, expectedPairing: String? = nil,
+                       scope: SyncedReplyScope? = nil) async throws -> ThreadPage {
+        try await thread(after: request.after, before: request.before, limit: request.limit, waitMs: request.waitMs,
+                         expectedPairing: expectedPairing, scope: scope)
     }
 
     public func thread(after: String? = nil, before: String? = nil, limit: Int = 100, waitMs: Int = 0,
-                       expectedPairing: String? = nil) async throws -> ThreadPage {
-        let request = try threadRequest(after: after, before: before, limit: limit, waitMs: waitMs)
+                       expectedPairing: String? = nil, scope: SyncedReplyScope? = nil) async throws -> ThreadPage {
+        if scope != nil {
+            guard let expectedPairing, currentReplyPairing == expectedPairing else { throw InstinctClientError.missingCredential }
+        }
+        let request = try threadRequest(after: after, before: before, limit: limit, waitMs: waitMs, scope: scope)
         let (data, response) = try await fetchResponse(request, expectedPairing: expectedPairing)
         try Self.validateThreadStatus(response.statusCode, data: data)
         return try Self.decodeThread(data)
@@ -534,9 +539,14 @@ public struct InstinctChatClient: Sendable {
         try Self.jsonRequest(url: endpoint.appending(path: "v1/chat"), body: ["op": "lanes"])
     }
 
-    func threadRequest(after: String?, before: String?, limit: Int, waitMs: Int) throws -> URLRequest {
+    func threadRequest(after: String?, before: String?, limit: Int, waitMs: Int,
+                       scope: SyncedReplyScope? = nil) throws -> URLRequest {
         guard after == nil || before == nil else { throw InstinctClientError.invalidResponse }
         var body: [String: Any] = ["op": "thread", "lane": "instinct", "limit": min(max(limit, 1), Self.maxThreadItems)]
+        if let scope {
+            guard scope.isValid else { throw InstinctClientError.invalidResponse }
+            body["transcript_contract"] = SyncedReplyScope.wireContract
+        }
         if let after {
             try Self.validateCursor(after)
             body["after"] = after

@@ -40,12 +40,15 @@ impl Cursor {
     }
 }
 
+pub(crate) const SCOPE_RECEIPTS: &str = "scope-receipts-v1";
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ThreadQuery {
     pub after: Option<Cursor>,
     pub before: Option<Cursor>,
     pub limit: usize,
     pub wait_ms: u64,
+    pub scope_receipts: bool,
 }
 
 impl ThreadQuery {
@@ -95,6 +98,7 @@ impl ThreadQuery {
             before,
             limit: limit as usize,
             wait_ms,
+            scope_receipts: body.get("transcript_contract").and_then(Value::as_str) == Some(SCOPE_RECEIPTS),
         })
     }
 }

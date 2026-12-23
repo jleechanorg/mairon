@@ -411,7 +411,15 @@ fn reader_keeps_python_epoch_and_tokens_and_rejects_cross_lane_cursors() {
     assert!(valid.before.is_none());
     assert_eq!(valid.after.unwrap().row_id, 8);
     assert_eq!((valid.wait_ms, valid.limit), (10000, 200));
+    assert!(!valid.scope_receipts);
+    for contract in [json!(null), json!("unknown"), json!("🟢".repeat(64))] {
+        assert!(!ThreadQuery::parse(&json!({"op":"thread","transcript_contract":contract})).unwrap().scope_receipts);
+    }
+    assert!(ThreadQuery::parse(&json!({"op":"thread","transcript_contract":"scope-receipts-v1"})).unwrap().scope_receipts);
     for invalid in [
+        json!({"op":"thread","transcript_contract":true}),
+        json!({"op":"thread","transcript_contract":[]}),
+        json!({"op":"thread","transcript_contract":"🟢".repeat(65)}),
         json!({"op":"thread","lane":"dot"}),
         json!({"op":"thread","wait_ms":1}),
         json!({"op":"thread","limit":true}),

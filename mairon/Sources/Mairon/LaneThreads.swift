@@ -1251,11 +1251,11 @@ struct LaneThreads: View {
         return "Can't reach Messages on the Mac. Last synced \(threadLastSync.formatted(date: .omitted, time: .shortened))."
     }
 
-    private func threadFetcher() -> ((ThreadRequest) async throws -> ThreadPage)? {
-        if let fixture = Self.uiFixtureThread { return fixture }
+    private func threadFetcher() -> ((ThreadRequest, SyncedReplyScope?) async throws -> ThreadPage)? {
+        if let fixture = Self.uiFixtureThread { return { request, _ in try await fixture(request) } }
         guard let client else { return nil }
         let pairing = client.currentReplyPairing
-        return { try await client.thread($0, expectedPairing: pairing) }
+        return { request, scope in try await client.thread(request, expectedPairing: pairing, scope: scope) }
     }
 
     private func restoreThread() {
@@ -1327,7 +1327,7 @@ struct LaneThreads: View {
             reviewLinkSession.bind(scope: dispatchContext?.scope, pairing: dispatchContext?.pairing, origin: dispatchContext?.origin)
             let reviewGeneration = reviewLinkSession.generation
             do {
-                let page = try await fetch(request)
+                let page = try await fetch(request, dispatchContext?.scope)
                 guard !Task.isCancelled, origin == expectedOrigin,
                       client?.currentReplyPairing == expectedPairing, startupScope == expectedStartupScope else { return }
                 // A same-origin/revision lanes refresh can still rotate the exact binding.
@@ -1414,7 +1414,7 @@ struct LaneThreads: View {
         Task {
             defer { threadLoadingEarlier = false }
             do {
-                let page = try await fetch(request)
+                let page = try await fetch(request, expectedContext?.scope)
                 guard origin == expectedOrigin, client?.currentReplyPairing == expectedPairing,
                       startupScope == expectedStartupScope,
                       isTimelineResultCurrent(proofTimelineRead, context: expectedContext) else { return }

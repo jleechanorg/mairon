@@ -535,3 +535,86 @@ fn duplicate_post_and_failed_flush_replay_keep_stable_consumer_identity() {
     assert!(empty.status.success() && empty.stdout.is_empty() && empty.stderr.is_empty());
     assert_eq!(fs::read(f.cursor()).unwrap(), settled);
 }
+
+#[test]
+fn real_cli_refuses_symlink_cursor_and_lock_without_touching_targets() {
+    use std::os::unix::fs::symlink;
+    for is_lock in [false, true] {
+        let f = Fixture::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        post(&f.board(), "review", "first-fixture", now);
+        assert!(bounded_cli(&f, SCOPE).status.success());
+        let record = fs::read(f.cursor()).unwrap();
+        post(&f.board(), "review", "second-fixture", now + 1);
+        let path = if is_lock { f.0.join("session.cursor.lock") } else { f.cursor() };
+        let target = f.0.join("private-fixture-target");
+        fs::rename(&path, &target).unwrap();
+        symlink(&target, &path).unwrap();
+        let target_before = fs::read(&target).unwrap();
+        let board_bytes = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            fs::read_dir(f.board()).unwrap().map(|entry| {
+                let p = entry.unwrap().path();
+                (p.clone(), fs::read(p).unwrap())
+            }).collect()
+        };
+        let before = board_bytes();
+
+        let rejected = bounded_cli(&f, SCOPE);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+        let expected = if is_lock { "error: cannot open caller cursor lock\n" }
+            else { "error: cannot open caller cursor\n" };
+        assert_eq!(rejected.stderr, expected.as_bytes());
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&path).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), target_before);
+        assert_eq!(fs::read(f.cursor()).unwrap(), record);
+        assert_eq!(board_bytes(), before, "rejected read must not append a board record");
+    }
+}
+
+// O_RDWR opening a FIFO is unspecified by POSIX; the Linux CI runner
+// supports it, so both open+metadata guard branches get a deterministic witness.
+#[cfg(target_os = "linux")]
+#[test]
+fn real_cli_refuses_fifo_cursor_and_lock_without_blocking() {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
+    for is_lock in [false, true] {
+        let f = Fixture::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        post(&f.board(), "review", "first-fixture", now);
+        assert!(bounded_cli(&f, SCOPE).status.success());
+        let record = fs::read(f.cursor()).unwrap();
+        post(&f.board(), "review", "second-fixture", now + 1);
+        let path = if is_lock { f.0.join("session.cursor.lock") } else { f.cursor() };
+        let saved = f.0.join("saved-fixture");
+        fs::rename(&path, &saved).unwrap();
+        let original = fs::read(&saved).unwrap();
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: the pathname is a valid NUL-terminated string in the private
+        // fixture directory, and mkfifo creates only that test entry.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let board_bytes = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            fs::read_dir(f.board()).unwrap().map(|entry| {
+                let p = entry.unwrap().path();
+                (p.clone(), fs::read(p).unwrap())
+            }).collect()
+        };
+        let before = board_bytes();
+
+        // No feeder is present. A blocking FIFO open would hit the existing
+        // watchdog, whose Drop kills and reaps only this synthetic child.
+        let rejected = bounded_cli(&f, SCOPE);
+        assert_eq!(rejected.status.code(), Some(1));
+        assert!(rejected.stdout.is_empty());
+        let expected = if is_lock { "error: caller cursor lock must be a regular file\n" }
+            else { "error: caller cursor must be a regular file\n" };
+        assert_eq!(rejected.stderr, expected.as_bytes());
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_fifo());
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        if is_lock { assert_eq!(fs::read(f.cursor()).unwrap(), record); }
+        else { assert_eq!(original, record); }
+        assert_eq!(board_bytes(), before, "rejected read must not append a board record");
+    }
+}

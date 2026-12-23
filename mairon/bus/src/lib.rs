@@ -383,8 +383,12 @@ pub fn post(dir: &Path, input: CardInput, now_ms: u64) -> Result<Card, String> {
 }
 
 fn matches_filter(card: &Card, filter: &PullFilter) -> bool {
+    matches_subject(Some(&card.lane), card.pr_or_bead.as_deref(), filter)
+}
+
+fn matches_subject(lane: Option<&str>, subject: Option<&str>, filter: &PullFilter) -> bool {
     let req_pr = filter.pr_or_bead.as_deref().and_then(|p| parse_pr_or_bead(p).ok());
-    let card_pr = card.pr_or_bead.as_deref().and_then(|p| parse_pr_or_bead(p).ok());
+    let card_pr = subject.and_then(|p| parse_pr_or_bead(p).ok());
     if let (Some((r_base, Some(r_sha))), Some((c_base, Some(c_sha)))) = (req_pr, card_pr) {
         if r_base == c_base && r_sha != c_sha {
             return false;
@@ -393,7 +397,7 @@ fn matches_filter(card: &Card, filter: &PullFilter) -> bool {
     if filter.lane.is_none() && filter.pr_or_bead.is_none() {
         return true;
     }
-    let lane_match = filter.lane.as_deref().is_some_and(|l| card.lane == l);
+    let lane_match = filter.lane.as_deref().is_some_and(|l| lane == Some(l));
     let pr_match = match (req_pr, card_pr) {
         (Some((r_base, r_sha)), Some((c_base, c_sha))) => r_base == c_base && (r_sha.is_none() || r_sha == c_sha),
         _ => false,
@@ -530,7 +534,9 @@ pub fn snapshot(
     for c in live.iter().filter(|c| c.kind == "handoff") {
         ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
     }
-    for cl in &active_claims {
+    for cl in active_claims.iter().filter(|cl| {
+        matches_subject(cl.lane.as_deref(), cl.key.strip_prefix("review:"), filter)
+    }) {
         ordered.push(Item::ClaimItem { line: cl.render() });
     }
     for c in live.iter().filter(|c| c.kind == "review_ready") {
@@ -865,6 +871,58 @@ mod tests {
         let c_pos = snap.text.find("[claim]").unwrap();
         let f_pos = snap.text.find("ordinary fact").unwrap();
         assert!(b_pos < c_pos && c_pos < f_pos);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_claims_match_lane_or_exact_review_subject() {
+        let dir = temp_dir("claim-routing");
+        let old = format!("review:jleechanorg/mairon#5@{SHA_A}");
+        let new = format!("review:jleechanorg/mairon#5@{SHA_B}");
+        let legacy = format!("review:jleechanorg/mairon#6@{SHA_B}");
+        let t = BEFORE_MIDNIGHT;
+        claims::claim_with_lane(&dir, &old, "old-seat", Some("bus"), t).unwrap();
+        claims::claim_with_lane(&dir, &new, "new-seat", Some("review"), t+1).unwrap();
+        claims::claim(&dir, &legacy, "legacy-seat", t+2).unwrap();
+        claims::claim_with_lane(&dir, "edit:repo:branch", "edit-seat", Some("bus"), t+3).unwrap();
+        claims::claim_with_lane(&dir, "edit:other:branch", "unrelated-seat", Some("other"), t+4).unwrap();
+        let filter = PullFilter { lane: Some("bus".into()), pr_or_bead: Some(format!("jleechanorg/mairon#5@{SHA_B}")), after: 0 };
+        let snap = snapshot(&dir, &filter, None, t+5).unwrap();
+        assert!(snap.text.contains("new-seat") && snap.text.contains("edit-seat"));
+        assert!(!snap.text.contains("old-seat") && !snap.text.contains("legacy-seat") && !snap.text.contains("unrelated-seat"));
+        assert_eq!(snap.item_count, 2);
+        let legacy_filter = PullFilter { pr_or_bead: Some("jleechanorg/mairon#6".into()), ..PullFilter::default() };
+        let snap = snapshot(&dir, &legacy_filter, None, t+5).unwrap();
+        assert!(snap.text.contains("legacy-seat"));
+        assert_eq!(snap.item_count, 1);
+        let all = snapshot(&dir, &PullFilter::default(), None, t+5).unwrap();
+        assert_eq!(all.item_count, 5);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claim_lane_survives_legacy_renewal_and_done() {
+        let dir = temp_dir("claim-lane");
+        let key = format!("review:jleechanorg/mairon#5@{SHA_A}");
+        let t = BEFORE_MIDNIGHT;
+        let id = match claims::claim(&dir, &key, "seat", t).unwrap() {
+            claims::ClaimOutcome::Granted { lease_id, .. } => lease_id,
+            _ => panic!("legacy claim denied"),
+        };
+        assert!(matches!(claims::claim_with_lane(&dir, &key, "seat", Some("bus"), t+1).unwrap(),
+            claims::ClaimOutcome::Granted { ref lease_id, .. } if *lease_id == id));
+        assert!(matches!(claims::claim(&dir, &key, "seat", t+2).unwrap(),
+            claims::ClaimOutcome::Granted { ref lease_id, .. } if *lease_id == id));
+        assert!(matches!(claims::claim_with_lane(&dir, &key, "seat", Some("other"), t+3).unwrap(),
+            claims::ClaimOutcome::Denied { .. }));
+        assert!(claims::claim_with_lane(&dir, &key, "other", Some("bad\nline"), t+3).is_err());
+        assert!(claims::release(&dir, &key, &id, Some("seat"), claims::LeaseState::Done, t+4).unwrap().applied);
+        let filter = PullFilter { lane: Some("bus".into()), ..PullFilter::default() };
+        let snap = snapshot(&dir, &filter, None, t+5).unwrap();
+        assert_eq!(snap.item_count, 1);
+        assert!(snap.text.contains("done") && snap.text.contains("lane=bus"));
+        let filter = PullFilter { lane: Some("other".into()), ..PullFilter::default() };
+        assert_eq!(snapshot(&dir, &filter, None, t+5).unwrap().item_count, 0);
         fs::remove_dir_all(dir).unwrap();
     }
 

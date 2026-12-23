@@ -1,5 +1,5 @@
 //! CLI wrapper for `mairon-bus` (`post`, `pull`, `snapshot`, `claim`, `release`).
-use mairon_bus::claims::{claim, release, ClaimOutcome, LeaseState};
+use mairon_bus::claims::{claim_with_lane, release, ClaimOutcome, LeaseState};
 use mairon_bus::{post_json, pull_with_reader, snapshot, PullFilter};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -54,7 +54,7 @@ fn run(args: &[String]) -> Result<(String, bool), String> {
         "claim" => {
             let k = key.as_deref().ok_or("missing --key <key>")?;
             let s = seat.as_deref().ok_or("missing --seat <seat>")?;
-            match claim(&dir, k, s, now_ms())? {
+            match claim_with_lane(&dir, k, s, filter.lane.as_deref(), now_ms())? {
                 ClaimOutcome::Granted { lease_id, key, seat, slot, expires_at, previous_holder } => {
                     let prev = previous_holder.map(|p| format!(" prev_holder={p}")).unwrap_or_default();
                     Ok((format!("granted lease_id={lease_id} key={key} seat={seat} slot={slot} expires={expires_at}{prev}\n"), true))

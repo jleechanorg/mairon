@@ -53,3 +53,26 @@ fn twenty_cli_claims_get_exactly_two_distinct_winners() {
     assert_eq!(ids.len(), 2);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cli_snapshot_routes_claims_by_lane() {
+    let dir = std::env::temp_dir().join(format!("mairon-bus-claim-routing-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_mairon-bus");
+    for (key, seat, lane) in [
+        ("edit:repo:bus", "bus-owner", "bus"),
+        ("edit:repo:other", "other-owner", "other"),
+    ] {
+        let out = Command::new(bin).args(["claim", "--dir"]).arg(&dir)
+            .args(["--key", key, "--seat", seat, "--lane", lane]).output().unwrap();
+        assert!(out.status.success());
+    }
+    let out = Command::new(bin).args(["snapshot", "--dir"]).arg(&dir)
+        .args(["--lane", "bus"]).output().unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("bus-owner") && stdout.contains("lane=bus"));
+    assert!(!stdout.contains("other-owner"));
+    assert!(stdout.contains("omitted=0"));
+    fs::remove_dir_all(dir).unwrap();
+}

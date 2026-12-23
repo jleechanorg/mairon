@@ -33,6 +33,8 @@ pub struct ClaimEntry {
     pub lease_id: String,
     pub key: String,
     pub seat: String,
+    /// Optional routing lane; legacy claims may have none.
+    pub lane: Option<String>,
     /// Stable 1-based slot; zero marks an ambiguous legacy/corrupt record.
     pub slot: usize,
     pub ts: u64,
@@ -48,7 +50,8 @@ impl ClaimEntry {
             LeaseState::Done => format!("done hold_until={}", self.hold_until),
             LeaseState::Abandoned => "abandoned".into(),
         };
-        format!("[claim] {} {} {} slot={} {}", self.lease_id, self.seat, self.key, self.slot, status)
+        let lane = self.lane.as_deref().map(|l| format!(" lane={l}")).unwrap_or_default();
+        format!("[claim] {} {} {} slot={} {}{}", self.lease_id, self.seat, self.key, self.slot, status, lane)
     }
 
     pub fn is_holding(&self, now_ms: u64) -> bool {
@@ -143,6 +146,13 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
                     m.get("ts").and_then(Value::as_u64),
                     m.get("expires_at").and_then(Value::as_u64),
                 ) else { damaged += 1; continue; };
+                let prior_lane = by_id.get(lease_id).and_then(|entry| entry.lane.clone());
+                let lane = match m.get("lane") {
+                    None | Some(Value::Null) => prior_lane.clone(),
+                    Some(Value::String(value)) if check_clean("lane", value, false).is_ok()
+                        && prior_lane.as_ref().is_none_or(|prior| prior == value) => Some(value.clone()),
+                    Some(_) => { damaged += 1; prior_lane.clone() }
+                };
                 high_water = high_water.max(ts);
                 let max_slots = parse_key_spec(key).map_or(0, |(n, _, _)| n);
                 // Legacy records have no slot. Replay allocation against holders
@@ -167,6 +177,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
                     lease_id: lease_id.to_string(),
                     key: key.to_string(),
                     seat: seat.to_string(),
+                    lane,
                     slot,
                     ts,
                     expires_at,
@@ -227,7 +238,12 @@ fn make_lease_id(key: &str, seat: &str, ts: u64, seq: usize) -> String {
 }
 
 pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutcome, String> {
+    claim_with_lane(dir, key, seat, None, now_ms)
+}
+
+pub fn claim_with_lane(dir: &Path, key: &str, seat: &str, lane: Option<&str>, now_ms: u64) -> Result<ClaimOutcome, String> {
     let (max_slots, lease_ms, one_per_seat) = parse_key_spec(key)?;
+    if let Some(l) = lane { check_clean("lane", l, false)?; }
     check_clean("seat", seat, false)?;
     let _guard = acquire_lock(dir, true)?;
     let (entries, _, high_water) = read_claims_unlocked(dir)?;
@@ -253,6 +269,13 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
             if e.seat == seat && e.state == LeaseState::Active {
                 // Re-append the same lease ID under the lock. Legacy claim readers
                 // already update entries by ID; no additional slot is allocated.
+                if let (Some(old), Some(new)) = (e.lane.as_deref(), lane) {
+                    if old != new {
+                        return Ok(ClaimOutcome::Denied { key: key.into(), seat: seat.into(),
+                            reason: "active lease already has a different lane".into() });
+                    }
+                }
+                let lane = e.lane.as_deref().or(lane);
                 let expires_at = e.expires_at.max(now_ms.saturating_add(lease_ms));
                 let rec = json!({
                     "op": "claim",
@@ -260,6 +283,7 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
                     "key": key,
                     "seat": seat,
                     "slot": e.slot,
+                    "lane": lane,
                     "ts": now_ms,
                     "expires_at": expires_at,
                 });
@@ -301,6 +325,7 @@ pub fn claim(dir: &Path, key: &str, seat: &str, now_ms: u64) -> Result<ClaimOutc
         "key": key,
         "seat": seat,
         "slot": slot,
+        "lane": lane,
         "ts": now_ms,
         "expires_at": expires_at,
     });

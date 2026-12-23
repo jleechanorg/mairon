@@ -386,6 +386,26 @@ class MaironDesktopServerTests(unittest.TestCase):
                 self.assertNotEqual(json.loads(raw)["error"], "invalid operation")
             self.assertEqual(len(FakeChat.requests), before)
 
+    def test_review_snapshot_contract_is_only_forwarded_for_instinct_thread(self):
+        contract = "scope-receipts-v1"
+        for cursor in ({}, {"after": "cursor"}, {"before": "cursor"}):
+            payload = {"op": "thread", "lane": "instinct", "transcript_contract": contract, **cursor}
+            status, _, _ = self.request("POST", "/v1/chat", json.dumps(payload).encode())
+            self.assertEqual(status, 200)
+            self.assertEqual(FakeChat.requests[-1][2], payload)
+        for payload in (
+            {"op": "thread", "lane": "instinct", "transcript_contract": None},
+            {"op": "thread", "lane": "instinct", "transcript_contract": "other"},
+            {"op": "thread", "lane": "other", "transcript_contract": contract},
+            {"op": "reviews", "transcript_contract": contract},
+            {"op": "send", "lane": "instinct", "id": "12345678-1234-4234-8234-123456789abc",
+             "text": "test", "transcript_contract": contract},
+        ):
+            before = len(FakeChat.requests)
+            status, _, _ = self.request("POST", "/v1/chat", json.dumps(payload).encode())
+            self.assertEqual(status, 400)
+            self.assertEqual(len(FakeChat.requests), before)
+
     def test_external_status_and_media_revision_are_fenced_through_real_proxy(self):
         identifier = "12345678-1234-4234-8234-123456789abc"
         revision = "a0" * 32

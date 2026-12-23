@@ -563,7 +563,9 @@ def _validate_chat(body: dict) -> tuple[str, int]:
                         or not _token(target["id"], 512)):
                     raise ValueError
     elif op == "thread":
-        if set(body) - {"op", "lane", "after", "before", "limit", "wait_ms"}:
+        if set(body) - {"op", "lane", "after", "before", "limit", "wait_ms", "transcript_contract"}:
+            raise ValueError
+        if "transcript_contract" in body and body["transcript_contract"] != "scope-receipts-v1":
             raise ValueError
         if lane != "instinct" or ("after" in body and "before" in body):
             raise ValueError

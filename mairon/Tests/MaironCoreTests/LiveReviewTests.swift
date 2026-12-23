@@ -50,4 +50,61 @@ final class LiveReviewTests: XCTestCase {
         let legacy = try JSONDecoder().decode(LiveCard.self, from: JSONSerialization.data(withJSONObject: base))
         XCTAssertFalse(legacy.needsDecision)
     }
+
+    private func reviewCard(_ fields: [String: Any] = [:]) throws -> LiveCard {
+        var input: [String: Any] = [
+            "title": "Review", "repository": "owner/repo", "number": 77,
+            "head": String(repeating: "a", count: 40),
+            "url": "https://github.com/owner/repo/pull/77",
+            "workflow": "custom", "evidence": ["checked"], "decisions": true
+        ]
+        for (key, value) in fields { input[key] = value }
+        return try JSONDecoder().decode(LiveCard.self, from: JSONSerialization.data(withJSONObject: input))
+    }
+
+    func testLegacyCardWithoutReviewDetailsDecodes() throws {
+        let card = try reviewCard()
+        XCTAssertNil(card.keyDetail)
+        XCTAssertNil(card.prodLoc)
+        XCTAssertNil(card.blockers)
+        XCTAssertEqual(card.evidence, ["checked"])
+        XCTAssertFalse(card.needsDecision)
+    }
+
+    func testFullCardDecodesReviewDetails() throws {
+        let card = try reviewCard([
+            "keyDetail": "Moves portrait generation off the turn path",
+            "prodLoc": ["added": 84, "deleted": 12],
+            "blockers": [["kind": "hold", "label": "Visual review required"]],
+            "needsDecision": true
+        ])
+        XCTAssertEqual(card.keyDetail, "Moves portrait generation off the turn path")
+        XCTAssertEqual(card.prodLoc?.added, 84)
+        XCTAssertEqual(card.prodLoc?.deleted, 12)
+        XCTAssertEqual(card.blockers?.first?.kind, "hold")
+        XCTAssertEqual(card.blockers?.first?.label, "Visual review required")
+        XCTAssertTrue(card.needsDecision)
+    }
+
+    func testNullProdLocRemainsUnknownAndExplicitZeroRemainsZero() throws {
+        XCTAssertNil(try reviewCard(["prodLoc": NSNull()]).prodLoc)
+        let zero = try reviewCard(["prodLoc": ["added": 0, "deleted": 0]])
+        XCTAssertEqual(zero.prodLoc?.added, 0)
+        XCTAssertEqual(zero.prodLoc?.deleted, 0)
+    }
+
+    func testBlockersPreserveLabelsKindsOrderAndEmptyArray() throws {
+        let rows = [
+            ["kind": "auth", "label": "Not authorized"],
+            ["kind": "hold", "label": "Visual proof required"],
+            ["kind": "ci", "label": "iphone-simulator"],
+            ["kind": "conflict", "label": "Merge conflict"]
+        ]
+        let card = try reviewCard(["blockers": rows])
+        XCTAssertEqual(card.blockers?.map(\.kind), ["auth", "hold", "ci", "conflict"])
+        XCTAssertEqual(card.blockers?.map(\.label),
+                       ["Not authorized", "Visual proof required", "iphone-simulator", "Merge conflict"])
+        XCTAssertEqual(try reviewCard(["blockers": []]).blockers, [])
+        XCTAssertNil(try reviewCard(["blockers": NSNull()]).blockers)
+    }
 }

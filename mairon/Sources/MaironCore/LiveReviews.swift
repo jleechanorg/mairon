@@ -59,6 +59,12 @@ public struct LiveCard: Decodable, Equatable, Identifiable, Sendable {
         prodLoc = try values.decodeIfPresent(ProdLoc.self, forKey: .prodLoc)
         blockers = try values.decodeIfPresent([ReviewBlocker].self, forKey: .blockers)
         verdict = try values.decodeIfPresent(String.self, forKey: .verdict)
+        // The relay and desktop bound this display-only field by Unicode
+        // code points, not grapheme clusters or UTF-16 code units.
+        if let verdict, verdict.unicodeScalars.count > 120 {
+            throw DecodingError.dataCorruptedError(forKey: .verdict, in: values,
+                debugDescription: "Reported verdict exceeds 120 Unicode code points")
+        }
     }
 }
 

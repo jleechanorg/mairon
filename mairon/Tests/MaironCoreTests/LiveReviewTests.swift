@@ -149,6 +149,35 @@ final class LiveReviewTests: XCTestCase {
         XCTAssertTrue(fence.accepts(newer, active: true))
     }
 
+    func testReportedVerdictWireBoundMatchesUnicodeCodePointContract() throws {
+        let accepted = [
+            "", "  ", String(repeating: "a", count: 120),
+            String(repeating: "\u{1F680}", count: 120),
+            String(repeating: "e\u{0301}", count: 60)
+        ]
+        for value in accepted {
+            let card = try reviewCard(["verdict": value])
+            XCTAssertEqual(card.verdict, value)
+            XCTAssertEqual(card.verdict?.unicodeScalars.count, value.unicodeScalars.count)
+        }
+        XCTAssertNil(try reviewCard().verdict)
+        XCTAssertNil(try reviewCard(["verdict": NSNull()]).verdict)
+        for value in [
+            String(repeating: "a", count: 121),
+            String(repeating: "\u{1F680}", count: 121),
+            String(repeating: "e\u{0301}", count: 60) + "e",
+            String(repeating: " ", count: 121)
+        ] {
+            XCTAssertThrowsError(try reviewCard(["verdict": value]), "Reject 121 code points before trimming") {
+                guard case DecodingError.dataCorrupted(let context) = $0 else {
+                    return XCTFail("Expected verdict decoding corruption")
+                }
+                XCTAssertEqual(context.codingPath.last?.stringValue, "verdict")
+            }
+        }
+        XCTAssertThrowsError(try reviewCard(["verdict": 1]))
+    }
+
     func testNullProdLocRemainsUnknownAndExplicitZeroRemainsZero() throws {
         XCTAssertNil(try reviewCard(["prodLoc": NSNull()]).prodLoc)
         let zero = try reviewCard(["prodLoc": ["added": 0, "deleted": 0]])

@@ -58,5 +58,57 @@ class SkillLintTests(unittest.TestCase):
         self.assertIn("ERROR", result.stderr)
 
 
+    def skill(self, name, meta="", body="# Skill\n"):
+        path = Path(self.tmp.name) / "skills" / name / "SKILL.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\nname: demo\n" + meta + "---\n" + body, encoding="utf-8")
+        return path
+
+    def test_directory_warn_mode_exact_ci_invocation(self):
+        self.skill("first")
+        self.skill("second", MODELS)
+        root = Path(self.tmp.name) / "skills"
+        result = subprocess.run([sys.executable, str(SCRIPT), str(root), "--max-lines", "300"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Checked 2 skill file(s)", result.stdout)
+        self.assertEqual(result.stdout.count("PASS "), 2)
+        self.assertEqual(result.stderr.count("WARN "), 1)
+
+    def test_directory_budget_and_frontmatter_precedence(self):
+        self.skill("at_cap", body="# Skill\n" * 7)
+        self.skill("over_cap", body="# Skill\n" * 8)
+        self.skill("override", "max_lines: 20\nextract_to: reference.md\n", body="# Skill\n" * 8)
+        root = Path(self.tmp.name) / "skills"
+        result = subprocess.run([sys.executable, str(SCRIPT), str(root), "--max-lines", "10"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("Checked 3 skill file(s)", result.stdout)
+        self.assertEqual(result.stdout.count("PASS "), 2)
+        self.assertIn("11 lines exceeds max_lines=10", result.stderr)
+        self.assertEqual(result.stderr.count("FAIL "), 1)
+
+    def test_invalid_cli_max_lines_exit_two(self):
+        for value in ("0", "-1", "bad"):
+            with self.subTest(value=value):
+                result = self.check(flags=("--max-lines", value))
+                self.assertEqual(result.returncode, 2)
+
+    def test_empty_directory_exit_two(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), self.tmp.name, "--max-lines", "300"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("no SKILL.md files found", result.stderr)
+
+    def test_mixed_directory_missing_path_exit_two(self):
+        self.skill("over", body="# Skill\n" * 301)
+        root = Path(self.tmp.name) / "skills"
+        result = subprocess.run([sys.executable, str(SCRIPT), str(root), str(self.path)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("FAIL ", result.stderr)
+        self.assertIn("ERROR ", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

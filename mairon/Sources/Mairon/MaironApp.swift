@@ -710,12 +710,7 @@ private struct ConversationWorkspace: View {
             NavigationLink {
                 reviewDetail(card)
             } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("\(card.repository)  #\(card.number)").font(.caption).foregroundStyle(.secondary)
-                    Text(card.title).font(.headline).lineLimit(3)
-                    Text(card.decision ?? (card.needsDecision ? "Decision requested" : "Read only"))
-                        .font(.caption.weight(.medium)).foregroundStyle(.teal)
-                }.padding(.vertical, 5)
+                CompactLiveReviewCard(card: card).padding(.vertical, 5)
             }
             .accessibilityIdentifier("review-card-row-\(card.id)")
         }

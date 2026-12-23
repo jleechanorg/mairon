@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Lint SKILL.md line budgets and the limited skill metadata schema (stdlib only).
 
-Usage: python3 scripts/skill_lint_check.py [--strict-metadata] [SKILL.md ...]
+Usage: python3 scripts/skill_lint_check.py [--strict-metadata] [--max-lines N] [SKILL.md|skills-dir ...]
+A directory checks its immediate child SKILL.md files (e.g. .claude/skills).
 Omitting paths checks .claude/skills/*/SKILL.md relative to this repository.
 Exit 0: passed (including warnings); 1: lint failure; 2: invalid input/path.
-`max_lines` overrides the 300-line budget; `extract_to` names a relative
+Frontmatter `max_lines` overrides the CLI/default line budget (300); `extract_to` names a relative
 sibling reference for overflow, rather than implicitly waiving the budget.
 """
 import argparse
@@ -69,12 +70,12 @@ def model_versions(field):
     return versions
 
 
-def lint(path, strict_metadata=False):
+def lint(path, strict_metadata=False, default_max_lines=DEFAULT_MAX_LINES):
     lines = path.read_text(encoding="utf-8").splitlines()
     errors, warnings = [], []
     try:
         meta = metadata(lines)
-        budget = DEFAULT_MAX_LINES
+        budget = default_max_lines
         if "max_lines" in meta:
             value, nested = meta["max_lines"]
             value = scalar(value)
@@ -105,15 +106,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", type=Path)
     parser.add_argument("--strict-metadata", action="store_true")
+    parser.add_argument("--max-lines", type=int, default=DEFAULT_MAX_LINES)
     args = parser.parse_args(argv)
+    if args.max_lines < 1:
+        parser.error("--max-lines must be a positive integer")
     root = Path(__file__).resolve().parents[1]
-    paths = args.paths or sorted(root.glob(".claude/skills/*/SKILL.md"))
-    if not paths:
-        parser.error("no SKILL.md files found")
+    paths = []
     result = 0
+    for path in args.paths or [root / ".claude/skills"]:
+        if path.is_dir():
+            found = sorted(path.glob("*/SKILL.md"))
+            if not found:
+                print(f"ERROR {path}: no SKILL.md files found", file=sys.stderr)
+                result = 2
+            paths.extend(found)
+        else:
+            paths.append(path)
     for path in paths:
         try:
-            errors, warnings = lint(path, args.strict_metadata)
+            errors, warnings = lint(path, args.strict_metadata, args.max_lines)
         except (OSError, UnicodeError) as exc:
             print(f"ERROR {path}: {exc}", file=sys.stderr)
             result = 2

@@ -11,6 +11,8 @@ struct ThreadItemRow: View {
     var onQuote: (String) -> Void = { _ in }
     var onVerifiedReply: (() -> Void)?
     var mediaAccess: ThreadMedia.Access = .unavailable
+    /// Supplied only by a verified row-to-review binding; never infer from text.
+    var reviewCard: LiveCard? = nil
 
     var body: some View {
         VStack(alignment: item.fromMe ? .trailing : .leading, spacing: 4) {
@@ -20,6 +22,9 @@ struct ThreadItemRow: View {
             if item.retracted {
                 Text("Message unsent").font(.callout.italic()).foregroundStyle(.secondary)
                     .accessibilityIdentifier("thread-retracted-\(item.guid)")
+            } else if let reviewCard {
+                CompactLiveReviewCard(card: reviewCard)
+                    .padding(.trailing, 36)
             } else if let text = item.text, !text.isEmpty {
                 if item.fromMe {
                     HStack {
@@ -143,6 +148,38 @@ struct ThreadItemRow: View {
         case "emphasis": return "\u{203C}\u{FE0F}"
         case "question": return "\u{2753}"
         default: return reaction.emoji ?? "\u{2022}"
+        }
+    }
+}
+
+
+/// Shared display-only card. Existing verified review navigation owns proof and decisions.
+struct CompactLiveReviewCard: View {
+    let card: LiveCard
+
+    var body: some View {
+        let summary = LiveReviewPresentation(card: card)
+        VStack(alignment: .leading, spacing: 7) {
+            field("Decision", summary.decision)
+            field("Proof", summary.proof)
+            field("Key technical detail", summary.keyDetail)
+            field("Prod LOC", summary.prodLOC)
+            ForEach(Array(summary.blockers.enumerated()), id: \.offset) { _, blocker in
+                Label("\(blocker.kind): \(blocker.label)", systemImage: "exclamationmark.triangle")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("compact-review-card-\(card.id)")
+    }
+
+    private func field(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(value).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

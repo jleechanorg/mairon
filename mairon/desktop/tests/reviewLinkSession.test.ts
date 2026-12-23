@@ -189,3 +189,23 @@ finally:
   assert.equal(raw[2].review_links.complete, true);
   assert.equal(raw[3].review_links, undefined);
 });
+
+test("reported verdict belongs only to the verified row and is withdrawn with its binding", () => {
+  const raw = page({review_links: {...snapshot, cards: [{...card, evidence: [], verdict: "WITHHELD"}]}});
+  const {session, rows, bindings, state} = start(raw);
+  const linked = reviewCardFor(bindings, rows[0], scope, scope.epoch, [])!;
+  assert.equal(reviewFacts(linked).reportedVerdict, "WITHHELD");
+  assert.equal(reviewFacts(linked).decision, "Read only");
+  assert.equal(reviewFacts(linked).proof, "unknown");
+  assert.equal(reviewCardFor(bindings, rows[1], scope, scope.epoch, []), undefined);
+  assert.equal(reviewCardFor(bindings, {...rows[0], edited: true}, scope, scope.epoch, []), undefined);
+  assert.equal(reviewCardFor(bindings, rows[0], {...scope, account: "other"}, scope.epoch, []), undefined);
+  for (const verdict of [42, {}, "🟢".repeat(121)]) {
+    assert.equal(start(page({review_links: {...snapshot, cards: [{...card, verdict}]}})).bindings.rows.size, 0);
+  }
+  const revoked = page({items: [], review_links: {...snapshot, cards: [], links: []}});
+  const parsed = parseThreadPage(revoked);
+  const next = mergeThread(state, parsed, "after");
+  const cleared = session.accept(revoked, parsed, threadList(next), session.request())!;
+  assert.equal(reviewCardFor(cleared, rows[0], scope, scope.epoch, []), undefined);
+});

@@ -44,7 +44,7 @@ test("legacy and null wire metadata are unknown, not zero", () => {
   for (const raw of [legacy, { ...legacy, keyDetail: null, prodLoc: null, blockers: null }]) {
     const card = decodeSnapshot({ cards: [raw], history: [], errors: [] }).cards[0];
     assert.equal(card.prodLoc, undefined);
-    assert.deepEqual(reviewFacts(card), { decision: "Read only", proof: "unknown", keyDetail: "unknown", prodLoc: "unknown", blockers: [] });
+    assert.deepEqual(reviewFacts(card), { decision: "Read only", reportedVerdict: undefined, proof: "unknown", keyDetail: "unknown", prodLoc: "unknown", blockers: [] });
   }
 });
 
@@ -58,7 +58,7 @@ test("full card preserves explicit delta, detail and every blocker", () => {
   ];
   const raw = { ...legacy, needsDecision: true, evidence: ["receipt"], keyDetail: "Exact-head check", prodLoc: { added: 12, deleted: 3 }, blockers };
   const card = decodeCard(raw);
-  assert.deepEqual(reviewFacts(card), { decision: "Decision requested", proof: "Evidence supplied · see review details", keyDetail: "Exact-head check", prodLoc: "+12 / −3", blockers });
+  assert.deepEqual(reviewFacts(card), { decision: "Decision requested", reportedVerdict: undefined, proof: "Evidence supplied · see review details", keyDetail: "Exact-head check", prodLoc: "+12 / −3", blockers });
   assert.equal(card.prodLoc?.added, 12);
   assert.equal(requiresHumanDecision(card), true);
   assert.equal(decisionPayload(card, "approve").head, raw.head);
@@ -93,4 +93,27 @@ test("same-head refreshed drawer uses current facts without switching revision o
   assert.deepEqual(reviewFacts(current).blockers, [{ kind: "ci", label: "New failure" }]);
   assert.deepEqual(decisionPayload(current, "approve"), decisionPayload(old, "approve"));
   assert.throws(() => decodeSnapshot({ cards: [], history: [null], errors: [] }));
+});
+
+test("reported verdict is backward compatible, bounded by Unicode code points, and never grants authority", () => {
+  for (const raw of [legacy, {...legacy, verdict: null}, {...legacy, verdict: ""}, {...legacy, verdict: " \t\n"}]) {
+    assert.equal(reviewFacts(decodeCard(raw)).reportedVerdict, undefined);
+  }
+  assert.equal(decodeCard({...legacy, verdict: null}).verdict, undefined);
+  const limit = "🟢".repeat(120);
+  assert.equal(decodeCard({...legacy, verdict: limit}).verdict, limit);
+  for (const verdict of [5, false, {}, [], "x".repeat(121), "🟢".repeat(121)]) {
+    assert.throws(() => decodeCard({...legacy, verdict}));
+  }
+  const readOnly = decodeCard({...legacy, decisions: false, needsDecision: true, verdict: " APPROVED "});
+  assert.equal(reviewFacts(readOnly).reportedVerdict, "APPROVED");
+  assert.equal(reviewFacts(readOnly).decision, "Read only");
+  assert.equal(reviewFacts(readOnly).proof, "unknown");
+  assert.equal(requiresHumanDecision(readOnly), false);
+  assert.throws(() => decisionPayload(readOnly, "approve"));
+  const recorded = decodeCard({...legacy, decision: "approved", verdict: "WITHHELD"});
+  assert.equal(reviewFacts(recorded).decision, "approved");
+  assert.equal(reviewFacts(recorded).reportedVerdict, "WITHHELD");
+  assert.deepEqual(decisionPayload(recorded, "approve"), decisionPayload(decodeCard(legacy), "approve"));
+  assert.equal("verdict" in decisionPayload(recorded, "approve"), false);
 });

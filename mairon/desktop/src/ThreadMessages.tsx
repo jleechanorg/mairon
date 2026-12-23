@@ -250,6 +250,7 @@ export function ThreadMessages({
                 <small>{card.repository} · #{card.number} · {card.head.slice(0, 12)} · {card.workflow}</small>
                 <span className="review-facts">
                   <span>Decision: {facts.decision}</span>
+                  {facts.reportedVerdict && <span>Reported verdict: {facts.reportedVerdict}</span>}
                   <span>Proof: {facts.proof}</span>
                   <span>Key technical detail: {facts.keyDetail}</span>
                   <span>Prod LOC: {facts.prodLoc}</span>

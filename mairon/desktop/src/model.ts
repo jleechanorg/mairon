@@ -25,6 +25,7 @@ export type Card = {
   decisions: boolean;
   needsDecision?: boolean;
   decision?: string;
+  verdict?: string;
   workflow: string;
   keyDetail?: string;
   prodLoc?: ProdLoc;
@@ -74,6 +75,7 @@ export function decodeCard(value: unknown): Card {
       !strings(value.evidence) ||
       (value.needsDecision != null && typeof value.needsDecision !== "boolean") ||
       (value.decision != null && typeof value.decision !== "string") ||
+      (value.verdict != null && (typeof value.verdict !== "string" || Array.from(value.verdict).length > 120)) ||
       (value.keyDetail != null && typeof value.keyDetail !== "string")) {
     throw new Error("Invalid review card");
   }
@@ -99,6 +101,7 @@ export function decodeCard(value: unknown): Card {
     workflow: value.workflow, evidence: value.evidence,
     needsDecision: value.needsDecision ?? false,
     decision: value.decision ?? undefined,
+    verdict: value.verdict ?? undefined,
     keyDetail: value.keyDetail ?? undefined,
     prodLoc: loc ?? undefined,
     blockers: blockers ?? undefined,
@@ -122,6 +125,7 @@ export function currentReviewCard(cards: Card[], selected: Card): Card | undefin
 export function reviewFacts(card: Card) {
   return {
     decision: card.decision?.trim() || (card.needsDecision && card.decisions ? "Decision requested" : "Read only"),
+    reportedVerdict: card.verdict?.trim() || undefined,
     proof: card.evidence.some((item) => item.trim()) || card.media?.some((item) => item.attachments.length)
       ? "Evidence supplied · see review details" : "unknown",
     keyDetail: card.keyDetail?.trim() || "unknown",

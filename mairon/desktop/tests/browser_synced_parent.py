@@ -170,15 +170,15 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
         # transcript/proof; this tests browser lifecycle, not relay production.
         scope = next(lane["transcript_scope"] for lane in lanes["lanes"] if lane.get("transcript_scope"))
         identity = {"repository": "example/repo", "number": 7, "head": "a" * 40, "workflow": "review"}
-        def with_review(title):
+        def with_review(title, verdict):
             return {**verified, "review_links": {
                 "scope": {**scope, "contract": CONTRACT}, "complete": True,
                 "links": [{"row_guid": "fixture-generic-incoming", **identity}],
                 "cards": [{**identity, "title": title, "url": "https://github.com/example/repo/pull/7",
-                           "decisions": False, "needsDecision": False, "evidence": []}],
+                           "decisions": False, "needsDecision": False, "verdict": verdict, "evidence": []}],
             }}
-        old_visibility_page = with_review("Old review fixture")
-        new_visibility_page = with_review("Fresh review fixture")
+        old_visibility_page = with_review("Old review fixture", "APPROVED")
+        new_visibility_page = with_review("Fresh review fixture", "WITHHELD")
 
     async def route(request):
         nonlocal lane_reads, stale_burst_issued
@@ -370,6 +370,9 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             row = page.locator('[data-guid="fixture-generic-incoming"]')
             inline = row.get_by_test_id("inline-review-card")
             await expect(inline).to_contain_text("Old review fixture")
+            await expect(inline).to_contain_text("Decision: Read only")
+            await expect(inline).to_contain_text("Reported verdict: APPROVED")
+            await expect(inline).to_contain_text("Proof: unknown")
             reply_action = page.locator('[data-guid="fixture-parent-b"]').get_by_role("button", name=re.compile(r"^Reply\b", re.I))
             await expect(reply_action).to_be_visible()
             draft = page.get_by_role("textbox", name="Write a message")
@@ -396,13 +399,17 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                 await expect(draft).to_have_value("Keep this draft while hidden")
                 release_visibility_new.set()
                 await expect(inline).to_contain_text("Fresh review fixture")
+                await expect(inline).to_contain_text("Decision: Read only")
+                await expect(inline).to_contain_text("Reported verdict: WITHHELD")
+                await expect(inline).not_to_contain_text("Reported verdict: APPROVED")
+                await expect(inline).to_contain_text("Proof: unknown")
                 await expect(reply_action).to_be_visible(timeout=6500)
                 await expect(draft).to_have_value("Keep this draft while hidden")
                 assert not browser_sends and not external and not errors, (browser_sends, external, errors)
                 assert next(read_mode for phase, read_mode in visibility_reads if phase == "resuming") == "newest"
                 print(json.dumps({"case": mode, "pass": True, "injected_review_snapshot": True,
                                   "hidden_card_cleared": True, "old_timeline_and_proof_fenced": True,
-                                  "fresh_card_and_reply_restored": True, "draft_retained": True,
+                                  "fresh_card_and_reply_restored": True, "reported_verdict_read_only": True, "draft_retained": True,
                                   "browser_send_calls": len(browser_sends)}), flush=True)
                 return True
             finally:

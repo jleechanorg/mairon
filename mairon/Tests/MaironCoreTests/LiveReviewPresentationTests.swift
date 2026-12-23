@@ -80,4 +80,108 @@ final class LiveReviewPresentationTests: XCTestCase {
         XCTAssertEqual(view.proof, "unknown")
         XCTAssertEqual(view.keyDetail, "unknown")
     }
+
+    func testPresentBlankDecisionIsUnavailableNotRequested() throws {
+        for blank in ["", " ", "\t\n"] {
+            let value = try card(["decision": blank, "needsDecision": true, "decisions": true])
+            XCTAssertNotNil(value.decision)
+            XCTAssertTrue(LiveReviewPresentation(card: value).decision.hasSuffix("Decision unavailable"))
+        }
+        let absent: [[String: Any]] = [[:], ["decision": NSNull()]]
+        for metadata in absent {
+            XCTAssertTrue(LiveReviewPresentation(card: try card(metadata)).decision.hasSuffix("Decision requested"))
+        }
+        XCTAssertTrue(LiveReviewPresentation(card: try card(["decision": " approve "])).decision.hasSuffix("approve"))
+        XCTAssertTrue(LiveReviewPresentation(card: try card(["decision": "\n", "decisions": false])).decision.hasSuffix("Decision unavailable"))
+    }
+
+    func testDetailUsesOnlyFreshUniqueExactReviewEvidence() throws {
+        let old = try card(["evidence": ["old receipt"], "media": [
+            ["lane": "synthetic", "turnID": "12345678-1234-1234-1234-123456789abc",
+             "attachments": [["kind": "image", "id": "old-media"]]]
+        ]])
+        let refreshed = try card(["evidence": ["fresh receipt"], "media": [
+            ["lane": "synthetic", "turnID": "12345678-1234-1234-1234-123456789abc",
+             "attachments": [["kind": "image", "id": "fresh-media"]]]
+        ]])
+        let source = LiveReviewSource(origin: "https://example.test", pairing: "pair-a")
+        let current = LiveReviewDetailSelection(selected: old, selectedSource: source,
+                                                cards: [refreshed], loadedSource: source,
+                                                configuredSource: source, fresh: true)
+        XCTAssertTrue(current.current)
+        XCTAssertEqual(current.card, refreshed)
+        XCTAssertEqual(current.evidence, ["fresh receipt"])
+        XCTAssertEqual(current.media.flatMap(\.attachments).map(\.id), ["fresh-media"])
+
+        let stale = LiveReviewDetailSelection(selected: old, selectedSource: source,
+                                              cards: [refreshed], loadedSource: source,
+                                              configuredSource: source, fresh: false)
+        XCTAssertFalse(stale.current)
+        XCTAssertTrue(stale.evidence.isEmpty)
+        XCTAssertTrue(stale.media.isEmpty)
+        XCTAssertEqual(stale.card.head, old.head)
+
+        let replacements = try [
+            card(["head": String(repeating: "b", count: 40)]),
+            card(["workflow": "Different workflow"]),
+            card(["number": 43]),
+            card(["repository": "other/review"]),
+        ]
+        for candidates in replacements.map({ [$0] }) + [[], [old, refreshed]] {
+            let historical = LiveReviewDetailSelection(selected: old, selectedSource: source,
+                                                       cards: candidates, loadedSource: source,
+                                                       configuredSource: source, fresh: true)
+            XCTAssertFalse(historical.current)
+            XCTAssertEqual(historical.card, old)
+            XCTAssertTrue(historical.evidence.isEmpty)
+            XCTAssertTrue(historical.media.isEmpty)
+        }
+    }
+
+    func testReviewSourceMismatchRevokesEvenIdenticalCardIdentity() throws {
+        let old = try card(["evidence": ["old receipt"]])
+        let replacement = try card(["evidence": ["different source receipt"]])
+        let source = LiveReviewSource(origin: "https://example.test", pairing: "pair-a")
+        let newPair = LiveReviewSource(origin: source.origin, pairing: "pair-b")
+        let newOrigin = LiveReviewSource(origin: "https://other.test", pairing: source.pairing)
+        let legacy = LiveReviewSource(origin: source.origin, pairing: nil)
+        let changed: [LiveReviewSource?] = [newPair, newOrigin, legacy, nil]
+        for other in changed {
+            for (loaded, configured) in [(other, other), (source, other), (other, source)] {
+                let selection = LiveReviewDetailSelection(selected: old, selectedSource: source,
+                                                          cards: [replacement], loadedSource: loaded,
+                                                          configuredSource: configured, fresh: true)
+                XCTAssertFalse(selection.current)
+                XCTAssertEqual(selection.card, old)
+                XCTAssertTrue(selection.evidence.isEmpty)
+                XCTAssertTrue(selection.media.isEmpty)
+            }
+        }
+        let freshLegacy = LiveReviewDetailSelection(selected: old, selectedSource: legacy,
+                                                    cards: [replacement], loadedSource: legacy,
+                                                    configuredSource: legacy, fresh: true)
+        XCTAssertTrue(freshLegacy.current)
+        XCTAssertEqual(freshLegacy.evidence, ["different source receipt"])
+        let unbound = LiveReviewDetailSelection(selected: old, selectedSource: nil,
+                                               cards: [replacement], loadedSource: nil,
+                                               configuredSource: nil, fresh: true)
+        XCTAssertFalse(unbound.current)
+        XCTAssertTrue(unbound.evidence.isEmpty)
+    }
+
+    func testMediaDescriptorChangesEvenWithSameLocatorIDs() throws {
+        func group(kind: String, label: String) throws -> ReviewMedia {
+            let value = try card(["media": [
+                ["lane": "synthetic", "turnID": "12345678-1234-1234-1234-123456789abc",
+                 "attachments": [["kind": kind, "id": "same-media-id", "label": label]]]
+            ]])
+            return try XCTUnwrap(value.media?.first)
+        }
+        let original = try group(kind: "image", label: "before")
+        let changedLabel = try group(kind: "image", label: "after")
+        let changedKind = try group(kind: "video", label: "before")
+        XCTAssertEqual(original.attachments.map(\.id), changedLabel.attachments.map(\.id))
+        XCTAssertEqual(original.attachments.map(\.id), changedKind.attachments.map(\.id))
+        XCTAssertEqual(Set([original, changedLabel, changedKind]).count, 3)
+    }
 }

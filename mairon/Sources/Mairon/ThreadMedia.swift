@@ -20,19 +20,35 @@ struct ThreadMedia: View {
     var access: Access = .unavailable
 
     @MainActor struct Access {
-        enum Identity: Hashable { case unavailable, legacy, verified(AttachmentScope) }
+        enum Identity: Hashable { case unavailable, legacy, verified(AttachmentScope), review(LiveReviewSource) }
         let identity: Identity
         let client: @MainActor () -> InstinctChatClient?
         static let unavailable = Self(identity: .unavailable, client: { nil })
         static let legacy = Self(identity: .legacy, client: { InstinctChatClient.paired() })
+        static func review(_ source: LiveReviewSource) -> Self {
+            Self(identity: .review(source), client: {
+                guard let live = InstinctChatClient.paired(), live.origin == source.origin,
+                      live.currentReplyPairing == source.pairing else { return nil }
+                let defaults = UserDefaults.standard
+                guard LiveReviewSource.configured(
+                    origin: defaults.string(forKey: "instinctChatOrigin") ?? "",
+                    pairing: defaults.string(forKey: "instinctChatPairingNonce") ?? ""
+                ) == source else { return nil }
+                return live
+            })
+        }
         var pairing: String? {
-            if case .verified(let scope) = identity { return scope.pairing }
-            return nil
+            switch identity {
+            case .verified(let scope): scope.pairing
+            case .review(let source): source.pairing
+            default: nil
+            }
         }
         @MainActor func isCurrent() -> Bool {
             switch identity {
             case .unavailable: return false
             case .legacy: return true
+            case .review: return client() != nil
             case .verified(let scope):
                 guard let pairing = scope.pairing, let live = client() else { return false }
                 return live.origin == scope.origin && live.currentReplyPairing == pairing

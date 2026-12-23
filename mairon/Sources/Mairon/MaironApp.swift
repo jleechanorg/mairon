@@ -342,6 +342,12 @@ private struct ConversationWorkspace: View {
                     queueState = .loading
                 }
             }
+            .onChange(of: configuredReviewSource) { _, source in
+                if reviewSource != source {
+                    reviewsFresh = false
+                    if hasReviewSnapshot { reviewSnapshotState = .stale }
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active && startedWork { refreshAll() }
             }
@@ -364,7 +370,8 @@ private struct ConversationWorkspace: View {
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(brief.needsYou.rows) { row in
                     if let card = cards.first(where: { $0.id == row.id }) {
-                        NavigationLink { reviewDetail(card) } label: {
+                        let source = reviewSource
+                        NavigationLink { reviewDetail(card, source: source) } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(row.title).font(.headline)
                                 Text(row.detail).font(.caption).foregroundStyle(.secondary)
@@ -471,6 +478,14 @@ private struct ConversationWorkspace: View {
     @State private var records: [RecordedReview] = []
     @State private var reviewNotice: String? = "Checking for decisions…"
     @State private var reviewOrigin = ""
+    @State private var reviewSource: LiveReviewSource?
+    @AppStorage("instinctChatOrigin") private var configuredReviewOrigin = ""
+    @AppStorage("instinctChatPairingNonce") private var configuredReviewPairing = ""
+    private static let fixtureReviewSource = LiveReviewSource(origin: "https://example.test", pairing: nil)
+    private var configuredReviewSource: LiveReviewSource? {
+        if Self.uiFixtureState != nil { return Self.fixtureReviewSource }
+        return .configured(origin: configuredReviewOrigin, pairing: configuredReviewPairing)
+    }
     @State private var reloadID = UUID()
     @State private var deciding = false
     @State private var decidingID = ""
@@ -664,6 +679,7 @@ private struct ConversationWorkspace: View {
         queueState = isOffline ? .offline : isStale ? .stale : populated ? .loaded : .verifiedEmpty
         reviewSnapshotState = isOffline ? .offline : isStale ? .stale : .loaded
         reviewsFresh = !isOffline && !isStale
+        reviewSource = populated || state == "empty" ? Self.fixtureReviewSource : nil
         reviewNotice = isOffline ? "Waiting for the paired Mac." : isStale ? "Couldn’t update reviews. Pull down to retry." : nil
         hasReviewSnapshot = populated || state == "empty"
         liveStatus = "Fixture data · local only"
@@ -688,10 +704,17 @@ private struct ConversationWorkspace: View {
                 cards = []
                 records = []
                 reviewOrigin = ""
+                reviewSource = nil
             }
             return
         }
-        if bridge.origin != reviewOrigin {
+        let source = LiveReviewSource(origin: bridge.origin, pairing: bridge.currentReplyPairing)
+        guard source == configuredReviewSource else {
+            reviewNotice = "Waiting for the paired Mac."
+            reviewSnapshotState = hasReviewSnapshot ? .stale : .offline
+            return
+        }
+        if bridge.origin != reviewOrigin || (hasReviewSnapshot && source != reviewSource) {
             cards = []
             records = []
             hasReviewSnapshot = false
@@ -699,14 +722,20 @@ private struct ConversationWorkspace: View {
             reviewOrigin = bridge.origin
         }
         do {
-            let snapshot = try await bridge.reviews()
+            let snapshot = try await bridge.reviews(expectedPairing: source.pairing)
             guard current == reloadID else { return }
+            guard source == configuredReviewSource, bridge.currentReplyPairing == source.pairing else {
+                reviewNotice = "Waiting for the paired Mac."
+                reviewSnapshotState = hasReviewSnapshot ? .stale : .offline
+                return
+            }
             guard snapshot.errors.isEmpty else {
                 reviewNotice = snapshot.errors.joined(separator: "\n")
                 reviewSnapshotState = hasReviewSnapshot ? .stale : .offline
                 return
             }
             cards = snapshot.cards
+            reviewSource = source
             records = snapshot.history
             reviewNotice = nil
             hasReviewSnapshot = true
@@ -721,8 +750,9 @@ private struct ConversationWorkspace: View {
 
     private func cardRows(_ items: [LiveCard]) -> some View {
         ForEach(items) { card in
+            let source = reviewSource
             NavigationLink {
-                reviewDetail(card)
+                reviewDetail(card, source: source)
             } label: {
                 CompactLiveReviewCard(card: card).padding(.vertical, 5)
             }
@@ -730,47 +760,125 @@ private struct ConversationWorkspace: View {
         }
     }
 
-    private func reviewDetail(_ card: LiveCard) -> some View {
-        List {
-            Section {
-                Text(card.title).font(.title3.bold())
-                if let url = card.pullRequest { Link("\(card.repository) #\(card.number)", destination: url) }
-                Text(card.head).font(.caption.monospaced()).textSelection(.enabled)
-                    .accessibilityIdentifier("review-card-revision")
-                Label(card.workflow, systemImage: "list.bullet.clipboard")
-            }
-            Section("Evidence") {
-                if card.evidence.isEmpty && (card.media ?? []).isEmpty {
-                    Text("No evidence was supplied for this revision.").foregroundStyle(.secondary)
+    private func reviewDetail(_ card: LiveCard, source: LiveReviewSource?) -> some View {
+        LiveReviewDetail(selected: card, selectedSource: source,
+                         cards: $cards, loadedSource: $reviewSource, reviewsFresh: $reviewsFresh,
+                         configuredOrigin: $configuredReviewOrigin, configuredPairing: $configuredReviewPairing,
+                         fixtureSource: Self.uiFixtureState != nil ? Self.fixtureReviewSource : nil,
+                         deciding: $deciding, decidingID: $decidingID,
+                         decisionNotice: $decisionNotice, onDecide: decide)
+    }
+
+    /// Bound to the live snapshot even after the navigation link is opened.
+    private struct LiveReviewDetail: View {
+        @State private var selected: LiveCard
+        @State private var selectedSource: LiveReviewSource?
+        @Binding var cards: [LiveCard]
+        @Binding var loadedSource: LiveReviewSource?
+        @Binding var reviewsFresh: Bool
+        @Binding var configuredOrigin: String
+        @Binding var configuredPairing: String
+        let fixtureSource: LiveReviewSource?
+        @Binding var deciding: Bool
+        @Binding var decidingID: String
+        @Binding var decisionNotice: String
+        let onDecide: @MainActor (DecisionAction, LiveCard) -> Void
+
+        init(selected: LiveCard, selectedSource: LiveReviewSource?, cards: Binding<[LiveCard]>,
+             loadedSource: Binding<LiveReviewSource?>, reviewsFresh: Binding<Bool>,
+             configuredOrigin: Binding<String>, configuredPairing: Binding<String>,
+             fixtureSource: LiveReviewSource?, deciding: Binding<Bool>, decidingID: Binding<String>,
+             decisionNotice: Binding<String>, onDecide: @escaping @MainActor (DecisionAction, LiveCard) -> Void) {
+            // Keep the originally opened identity even if a NavigationLink's
+            // destination is rebuilt from a replacement snapshot.
+            _selected = State(initialValue: selected)
+            _selectedSource = State(initialValue: selectedSource)
+            _cards = cards
+            _loadedSource = loadedSource
+            _reviewsFresh = reviewsFresh
+            _configuredOrigin = configuredOrigin
+            _configuredPairing = configuredPairing
+            self.fixtureSource = fixtureSource
+            _deciding = deciding
+            _decidingID = decidingID
+            _decisionNotice = decisionNotice
+            self.onDecide = onDecide
+        }
+
+        private var selection: LiveReviewDetailSelection {
+            .init(selected: selected, selectedSource: selectedSource,
+                  cards: cards, loadedSource: loadedSource,
+                  configuredSource: fixtureSource ?? .configured(origin: configuredOrigin, pairing: configuredPairing),
+                  fresh: reviewsFresh)
+        }
+
+        private func requestDecision(_ action: DecisionAction) {
+            // Recheck at the tap, not just when the button was created.
+            let current = selection
+            guard current.current, current.card.needsDecision, current.card.decisions,
+                  current.card.decision == nil else { return }
+            onDecide(action, current.card)
+        }
+
+        var body: some View {
+            let detail = selection
+            let card = detail.card
+            List {
+                Section {
+                    Text(card.title).font(.title3.bold())
+                    if let url = card.pullRequest { Link("\(card.repository) #\(card.number)", destination: url) }
+                    Text(card.head).font(.caption.monospaced()).textSelection(.enabled)
+                        .accessibilityIdentifier("review-card-revision")
+                    Label(card.workflow, systemImage: "list.bullet.clipboard")
                 }
-                ForEach(Array(card.evidence.enumerated()), id: \.offset) { _, item in
-                    Text(item).font(.callout).textSelection(.enabled)
+                if detail.current {
+                    Section("Evidence") {
+                        if detail.evidence.isEmpty && detail.media.isEmpty {
+                            Text("No evidence was supplied for this revision.").foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(detail.evidence.enumerated()), id: \.offset) { _, item in
+                            Text(item).font(.callout).textSelection(.enabled)
+                        }
+                        if let source = selectedSource {
+                            ForEach(Array(detail.media.enumerated()), id: \.offset) { _, group in
+                                ThreadMedia(lane: group.lane, turnID: group.turnID, attachments: group.attachments,
+                                            access: fixtureSource == nil ? .review(source) : .unavailable)
+                                    .id(group)
+                            }
+                        }
+                    }
+                } else {
+                    Section {
+                        Text("Historical / unverified review context. This revision is not currently verified; evidence is unavailable.")
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("review-card-evidence-unavailable")
+                    }
                 }
-                ForEach(Array((card.media ?? []).enumerated()), id: \.offset) { _, group in
-                    ThreadMedia(lane: group.lane, turnID: group.turnID, attachments: group.attachments, access: .legacy)
-                }
-            }
-            Section {
-                if let current = cards.first(where: { $0.id == card.id }),
-                   reviewsFresh, current.needsDecision, current.decisions, current.decision == nil {
-                    Button("Approve this revision") { decide(.approve, card) }.disabled(deciding)
-                    Button("Request changes") { decide(.requestChanges, card) }.disabled(deciding)
-                } else { Text("No decision available for this revision.") }
-                if decidingID == card.id && !decisionNotice.isEmpty { Text(decisionNotice).foregroundStyle(.secondary) }
-            } header: { Text("Decision") }
-              footer: { Text("Recorded on the paired Mac for this commit only. This does not merge or post to GitHub.") }
-        }.navigationTitle("Review").onAppear { decisionNotice = "" }
+                Section {
+                    if detail.current, card.needsDecision, card.decisions, card.decision == nil {
+                        Button("Approve this revision") { requestDecision(.approve) }.disabled(deciding)
+                        Button("Request changes") { requestDecision(.requestChanges) }.disabled(deciding)
+                    } else { Text("No decision available for this revision.") }
+                    if decidingID == card.id && !decisionNotice.isEmpty { Text(decisionNotice).foregroundStyle(.secondary) }
+                } header: { Text("Decision") }
+                  footer: { Text("Recorded on the paired Mac for this commit only. This does not merge or post to GitHub.") }
+            }.navigationTitle("Review").onAppear { decisionNotice = "" }
+        }
     }
 
     private func decide(_ action: DecisionAction, _ card: LiveCard) {
         guard reviewsFresh, card.needsDecision, card.decisions, card.decision == nil,
-              !deciding, let bridge = InstinctChatClient.paired(), bridge.origin == reviewOrigin else { return }
+              !deciding, let bridge = InstinctChatClient.paired(), bridge.origin == reviewOrigin,
+              let source = reviewSource,
+              source == LiveReviewSource(origin: bridge.origin, pairing: bridge.currentReplyPairing),
+              source == configuredReviewSource else { return }
         deciding = true
         decidingID = card.id
         Task {
             defer { deciding = false }
             do {
-                if let previous = try await bridge.decide(action, card: card) {
+                guard source == reviewSource, source == configuredReviewSource else { return }
+                if let previous = try await bridge.decide(action, card: card, expectedPairing: source.pairing) {
                     let result = previous == .approve ? "Approved" : "Changes requested"
                     decisionNotice = "\(result) previously for \(card.head.prefix(12)). No new decision was recorded."
                 } else {

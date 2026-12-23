@@ -11,7 +11,8 @@ public struct LiveReviewPresentation: Equatable, Sendable {
     public let blockers: [ReviewBlocker]
 
     public init(card: LiveCard) {
-        let state = Self.nonempty(card.decision) ?? (card.needsDecision && card.decisions ? "Decision requested" : "Read only")
+        let state = card.decision.map { Self.nonempty($0) ?? "Decision unavailable" }
+            ?? (card.needsDecision && card.decisions ? "Decision requested" : "Read only")
         decision = "\(card.repository) #\(card.number)\n\(card.title)\n\(state)"
         reportedVerdict = Self.nonempty(card.verdict)
         let hasEvidence = card.evidence.contains { Self.nonempty($0) != nil }
@@ -26,5 +27,42 @@ public struct LiveReviewPresentation: Equatable, Sendable {
     private static func nonempty(_ value: String?) -> String? {
         guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
         return trimmed
+    }
+}
+
+/// Observed relay namespace. An absent nonce is the legacy origin-only identity.
+public struct LiveReviewSource: Equatable, Hashable, Sendable {
+    public let origin: String
+    public let pairing: String?
+
+    public init(origin: String, pairing: String?) {
+        self.origin = origin
+        self.pairing = pairing
+    }
+
+    public static func configured(origin: String, pairing: String) -> Self? {
+        guard let origin = PendingWorkSubmission.validatedEndpoint(origin) else { return nil }
+        return Self(origin: origin, pairing: pairing.isEmpty ? nil : pairing)
+    }
+}
+
+/// Display-only selection; a retained navigation card is not evidence authority.
+public struct LiveReviewDetailSelection: Equatable, Sendable {
+    public let card: LiveCard
+    public let current: Bool
+    public var evidence: [String] { current ? card.evidence : [] }
+    public var media: [ReviewMedia] { current ? card.media ?? [] : [] }
+
+    public init(selected: LiveCard, selectedSource: LiveReviewSource?,
+                cards: [LiveCard], loadedSource: LiveReviewSource?,
+                configuredSource: LiveReviewSource?, fresh: Bool) {
+        let matches = cards.filter {
+            $0.repository == selected.repository && $0.number == selected.number
+                && $0.head == selected.head && $0.workflow == selected.workflow
+        }
+        let sameSource = selectedSource != nil && selectedSource == loadedSource
+            && selectedSource == configuredSource
+        card = sameSource && matches.count == 1 ? matches[0] : selected
+        current = fresh && sameSource && matches.count == 1
     }
 }

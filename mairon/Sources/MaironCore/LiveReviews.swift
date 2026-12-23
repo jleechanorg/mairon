@@ -1,6 +1,6 @@
 import Foundation
 
-public struct ReviewMedia: Decodable, Equatable, Sendable {
+public struct ReviewMedia: Decodable, Hashable, Sendable {
     public let lane: String
     public let turnID: UUID
     public let attachments: [ChatMedia]
@@ -82,8 +82,8 @@ extension InstinctChatClient {
         return request
     }
 
-    public func reviews() async throws -> ReviewSnapshot {
-        let data = try await fetch(reviewRequest(["op": "reviews"]))
+    public func reviews(expectedPairing: String? = nil) async throws -> ReviewSnapshot {
+        let data = try await fetch(reviewRequest(["op": "reviews"]), expectedPairing: expectedPairing)
         return try JSONDecoder().decode(ReviewSnapshot.self, from: data)
     }
 
@@ -108,8 +108,8 @@ extension InstinctChatClient {
         return action
     }
 
-    public func decide(_ action: DecisionAction, card: LiveCard) async throws -> DecisionAction? {
-        let data = try await fetch(decisionRequest(action, card: card))
+    public func decide(_ action: DecisionAction, card: LiveCard, expectedPairing: String? = nil) async throws -> DecisionAction? {
+        let data = try await fetch(decisionRequest(action, card: card), expectedPairing: expectedPairing)
         return try Self.recordedDecision(data)
     }
 }

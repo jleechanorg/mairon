@@ -1,0 +1,23 @@
+name: Bus preflight (temporary test ref only)
+on:
+  push:
+    branches: [test/jlc-wa-bus-1938]
+permissions:
+  contents: read
+jobs:
+  bus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify exact candidate inputs
+        run: |
+          test "$(git rev-parse HEAD^)" = ed41d751cf0be430b3dffb0d88c8aad4382fc012
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/bus-preflight.yml
+      - name: Test standalone Rust bus
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 test --locked --manifest-path mairon/bus/Cargo.toml

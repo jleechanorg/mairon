@@ -296,7 +296,7 @@ class CapableTranscriptTests(Fixture):
         with sqlite3.connect(dbpath) as db:
             db.execute("UPDATE associations SET logical_id=?", (T2,))
         source.events.clear()
-        self.assertEqual(self.see()["same_row_receipts"], [])
+        self.assertNotIn("transcript_proof", self.thread(**self.protocol))
         key = self.state / "thread-proof-integrity.key"
         self.assertEqual(key.stat().st_size, 32)
         self.assertEqual(key.stat().st_mode & 0o777, 0o600)
@@ -366,9 +366,82 @@ class CapableTranscriptTests(Fixture):
         source2 = ProviderFixture()
         source2.events = [ProviderAssociation(scope, "out", T2, second, "first-event")]
         self.serve(thread_provenance_source=source2)
-        self.assertEqual(self.see()["same_row_receipts"], [])
+        self.assertNotIn("transcript_proof", self.thread(**self.protocol))
         with sqlite3.connect(path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM associations").fetchone()[0], 1)
+        self.assertNotIn("send", self.runner.calls)
+
+    def check_tampered_scope_cannot_release_event(self, column):
+        from mairon_thread_provenance import ProviderAssociation, ProofScope
+
+        source = ProviderFixture()
+        _, first = self.header_row(T1, "Original independent row")
+        _, second = self.header_row(T2, "Replay on a different native row")
+        self.serve(thread_provenance_source=source)
+        proof = self.see()
+        scope = ProofScope(proof["scope"]["binding"], proof["scope"]["epoch"])
+        source.events = [ProviderAssociation(scope, "out", T1, first, "original-event")]
+        (recorded,) = self.see()["same_row_receipts"]
+        self.assertEqual(recorded["canonical_guid"], first)
+        self.server.shutdown()
+        self.server.server_close()
+
+        # Each test uses its own journal and alters exactly one scope column.
+        # The old scoped SELECT no longer saw the original seal.
+        self.assertIn(column, ("binding", "epoch"))
+        path = self.state / "thread-associations.sqlite3"
+        with sqlite3.connect(path) as db:
+            db.execute(f"UPDATE associations SET {column}=? WHERE guid=?", ("e" * 64, first))
+            tampered = db.execute("SELECT * FROM associations").fetchall()
+            self.assertEqual(len(tampered), 1)
+        source2 = ProviderFixture()
+        source2.events = [ProviderAssociation(scope, "out", T2, second, "original-event")]
+        self.serve(thread_provenance_source=source2)
+        legacy = self.thread()
+        attempted = self.thread(**self.protocol)
+        self.assertEqual(attempted["items"], legacy["items"])
+        self.assertNotIn("transcript_proof", attempted)
+        self.assertNotIn("review_links", attempted)
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT * FROM associations").fetchall(), tampered)
+        # A different account must not bypass the corrupt journal either.
+        source2.verified_account = "another-synthetic-account"
+        self.assertNotIn("transcript_proof", self.thread(**self.protocol))
+        with sqlite3.connect(path) as db:
+            self.assertEqual(db.execute("SELECT * FROM associations").fetchall(), tampered)
+        self.assertNotIn("send", self.runner.calls)
+
+    def test_tampered_binding_cannot_release_event_after_restart(self):
+        self.check_tampered_scope_cannot_release_event("binding")
+
+    def test_tampered_epoch_cannot_release_event_after_restart(self):
+        self.check_tampered_scope_cannot_release_event("epoch")
+
+    def test_valid_foreign_scope_receipt_does_not_block_independent_reservation(self):
+        from mairon_thread_provenance import ProviderAssociation, ProofScope
+
+        source = ProviderFixture()
+        _, first = self.header_row(T1, "First scoped native row")
+        _, second = self.header_row(T2, "Second scoped native row")
+        self.serve(thread_provenance_source=source)
+        page = self.see()
+        first_scope = ProofScope(page["scope"]["binding"], page["scope"]["epoch"])
+        source.events = [ProviderAssociation(first_scope, "out", T1, first, "first-event")]
+        (original,) = self.see()["same_row_receipts"]
+        source.verified_account = "another-synthetic-account"
+        page = self.see()
+        second_scope = ProofScope(page["scope"]["binding"], page["scope"]["epoch"])
+        self.assertNotEqual(first_scope, second_scope)
+        self.assertEqual(page["same_row_receipts"], [])
+        source.events = [ProviderAssociation(second_scope, "out", T2, second, "second-event")]
+        (independent,) = self.see()["same_row_receipts"]
+        self.assertEqual(independent["canonical_guid"], second)
+        self.server.shutdown()
+        self.server.server_close()
+        self.serve(thread_provenance_source=ProviderFixture())
+        self.assertEqual(self.see()["same_row_receipts"], [original])
+        with sqlite3.connect(self.state / "thread-associations.sqlite3") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM associations").fetchone()[0], 2)
         self.assertNotIn("send", self.runner.calls)
 
     def test_historic_duplicate_event_tampering_never_exposes_either_mapping(self):
@@ -388,9 +461,9 @@ class CapableTranscriptTests(Fixture):
         with sqlite3.connect(self.state / "thread-associations.sqlite3") as db:
             db.execute("UPDATE associations SET event=? WHERE guid=?", ("first-event", second))
         source.events.clear()
-        self.assertEqual(self.see()["same_row_receipts"], [])
+        self.assertNotIn("transcript_proof", self.thread(**self.protocol))
         newest = self.thread(limit=1)
-        self.assertEqual(self.see(before=newest["prev_before"], limit=1)["same_row_receipts"], [])
+        self.assertNotIn("transcript_proof", self.thread(**self.protocol, before=newest["prev_before"], limit=1))
         self.assertNotIn("send", self.runner.calls)
 
 class ReviewLinkWireTests(Fixture):

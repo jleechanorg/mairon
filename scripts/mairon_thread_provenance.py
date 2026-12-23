@@ -360,15 +360,19 @@ class TranscriptProof:
                 UNIQUE (binding, epoch, guid)
             )""")
             db.execute("CREATE INDEX IF NOT EXISTS scoped_association_event ON associations(binding, epoch, event)")
-            # An altered persisted event could otherwise release its original
-            # reservation and let a replay create a different sealed receipt.
-            # Validate the entire scoped journal before trusting any reservation.
-            for values in db.execute(
-                "SELECT direction,logical_id,guid,event,ledger_hash,seal FROM associations WHERE binding=? AND epoch=?",
-                (scope.binding, scope.epoch),
+            # An altered routing column can move a reservation outside its
+            # original scope. Verify every stored seal using its own persisted
+            # binding and epoch before reserving any event in this transaction.
+            # This detects altered surviving rows, not deletion or replacement
+            # with a previously valid journal (no external rollback witness).
+            for binding, epoch, *values in db.execute(
+                "SELECT binding,epoch,direction,logical_id,guid,event,ledger_hash,seal FROM associations"
             ):
-                if not isinstance(values[-1], str) or not hmac.compare_digest(values[-1], self._seal(key, scope, values[:-1])):
-                    return []
+                if (not isinstance(binding, str) or not _HEX.fullmatch(binding)
+                        or not isinstance(epoch, str) or not _HEX.fullmatch(epoch)
+                        or not isinstance(values[-1], str) or not _HEX.fullmatch(values[-1])
+                        or not hmac.compare_digest(values[-1], self._seal(key, ProofScope(binding, epoch), values[:-1]))):
+                    raise ValueError("invalid thread receipt journal")
             for a in accepted:
                 row = rows.get(a.guid)
                 if (logical[a.direction, a.logical_id] != 1 or canonical[a.guid] != 1

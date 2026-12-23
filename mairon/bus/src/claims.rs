@@ -2,9 +2,9 @@
 use crate::{acquire_lock, check_clean, is_hex40};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub const REVIEW_LEASE_MS: u64 = 45 * 60 * 1000;
@@ -38,6 +38,8 @@ pub struct ClaimEntry {
     /// Stable 1-based slot; zero marks an ambiguous legacy/corrupt record.
     pub slot: usize,
     pub ts: u64,
+    /// Board cursor for new-format records; zero means legacy snapshot-only.
+    pub cursor_ts: u64,
     pub expires_at: u64,
     pub state: LeaseState,
     pub hold_until: u64,
@@ -115,16 +117,42 @@ fn claims_path(dir: &Path) -> std::path::PathBuf {
     dir.join("claims.jsonl")
 }
 
-fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), String> {
+#[derive(Default)]
+pub(crate) struct ClaimCursors {
+    pub high: u64,
+    pub seen: HashSet<u64>,
+    pub fault: bool,
+}
+impl ClaimCursors {
+    fn observe(&mut self, value: Option<&Value>, damaged: &mut usize) -> u64 {
+        match value {
+            None => 0, // legacy: snapshot only
+            Some(value) => match value.as_u64() {
+                Some(ts) if ts > self.high => {
+                    self.high = ts;
+                    self.seen.insert(ts);
+                    ts
+                }
+                _ => {
+                    *damaged += 1;
+                    self.fault = true;
+                    0
+                }
+            },
+        }
+    }
+}
+fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64, ClaimCursors), String> {
     let path = claims_path(dir);
     if !path.exists() {
-        return Ok((Vec::new(), 0, 0));
+        return Ok((Vec::new(), 0, 0, ClaimCursors::default()));
     }
     let file = File::open(&path).map_err(|e| format!("open claims: {e}"))?;
     let mut by_id: BTreeMap<String, ClaimEntry> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut damaged = 0usize;
     let mut high_water = 0u64;
+    let mut cursors = ClaimCursors::default();
 
     for line in BufReader::new(file).lines() {
         let line = match line {
@@ -137,7 +165,11 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
             Err(_) => { damaged += 1; continue; }
         };
         let Some(m) = val.as_object() else { damaged += 1; continue; };
-        match m.get("op").and_then(Value::as_str) {
+        let op = m.get("op").and_then(Value::as_str);
+        let cursor_ts = if matches!(op, Some("claim" | "release")) {
+            cursors.observe(m.get("cursor_ts"), &mut damaged)
+        } else { 0 };
+        match op {
             Some("claim") => {
                 let (Some(lease_id), Some(key), Some(seat), Some(ts), Some(expires_at)) = (
                     m.get("lease_id").and_then(Value::as_str),
@@ -180,6 +212,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
                     lane,
                     slot,
                     ts,
+                    cursor_ts,
                     expires_at,
                     state: LeaseState::Active,
                     hold_until: expires_at,
@@ -205,6 +238,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
                             if state == LeaseState::Done { hold_until.saturating_sub(DONE_HOLD_MS) } else { hold_until }
                         });
                         high_water = high_water.max(event_ts);
+                        entry.cursor_ts = cursor_ts;
                         entry.state = state;
                         entry.hold_until = hold_until;
                     }
@@ -214,13 +248,20 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64), Str
         }
     }
     let entries = order.into_iter().filter_map(|id| by_id.remove(&id)).collect();
-    Ok((entries, damaged, high_water))
+    Ok((entries, damaged, high_water, cursors))
 }
 
 fn append_record(dir: &Path, val: &Value) -> Result<(), String> {
-    let mut file = OpenOptions::new().create(true).append(true).open(claims_path(dir))
+    let mut file = OpenOptions::new().read(true).create(true).append(true).open(claims_path(dir))
         .map_err(|e| format!("open claims for append: {e}"))?;
-    let mut line = val.to_string();
+    let mut line = String::new();
+    if file.metadata().map_err(|e| e.to_string())?.len() > 0 {
+        file.seek(SeekFrom::End(-1)).map_err(|e| e.to_string())?;
+        let mut last = [0u8; 1];
+        file.read_exact(&mut last).map_err(|e| e.to_string())?;
+        if last[0] != b'\n' { line.push('\n'); }
+    }
+    line.push_str(&val.to_string());
     line.push('\n');
     file.write_all(line.as_bytes()).map_err(|e| format!("write claim: {e}"))?;
     file.sync_all().map_err(|e| format!("sync claims: {e}"))
@@ -246,7 +287,7 @@ pub fn claim_with_lane(dir: &Path, key: &str, seat: &str, lane: Option<&str>, no
     if let Some(l) = lane { check_clean("lane", l, false)?; }
     check_clean("seat", seat, false)?;
     let _guard = acquire_lock(dir, true)?;
-    let (entries, _, high_water) = read_claims_unlocked(dir)?;
+    let (entries, _, high_water, cursors) = read_claims_unlocked(dir)?;
     // The caller samples time before the lock. Persisted event order fences
     // older wall-clock samples from reviving a lease superseded by a takeover.
     let now_ms = now_ms.max(high_water);
@@ -277,6 +318,7 @@ pub fn claim_with_lane(dir: &Path, key: &str, seat: &str, lane: Option<&str>, no
                 }
                 let lane = e.lane.as_deref().or(lane);
                 let expires_at = e.expires_at.max(now_ms.saturating_add(lease_ms));
+                let cursor_ts = crate::next_board_cursor(dir, now_ms, cursors.high)?;
                 let rec = json!({
                     "op": "claim",
                     "lease_id": e.lease_id,
@@ -285,6 +327,7 @@ pub fn claim_with_lane(dir: &Path, key: &str, seat: &str, lane: Option<&str>, no
                     "slot": e.slot,
                     "lane": lane,
                     "ts": now_ms,
+                    "cursor_ts": cursor_ts,
                     "expires_at": expires_at,
                 });
                 append_record(dir, &rec)?;
@@ -319,6 +362,7 @@ pub fn claim_with_lane(dir: &Path, key: &str, seat: &str, lane: Option<&str>, no
         .ok_or("no free lease slot")?;
     let lease_id = make_lease_id(key, seat, now_ms, entries.len());
     let expires_at = now_ms.saturating_add(lease_ms);
+    let cursor_ts = crate::next_board_cursor(dir, now_ms, cursors.high)?;
     let rec = json!({
         "op": "claim",
         "lease_id": lease_id,
@@ -327,6 +371,7 @@ pub fn claim_with_lane(dir: &Path, key: &str, seat: &str, lane: Option<&str>, no
         "slot": slot,
         "lane": lane,
         "ts": now_ms,
+        "cursor_ts": cursor_ts,
         "expires_at": expires_at,
     });
     append_record(dir, &rec)?;
@@ -355,7 +400,7 @@ pub fn release(
         return Err("release state must be done or abandoned".into());
     }
     let _guard = acquire_lock(dir, true)?;
-    let (entries, _, high_water) = read_claims_unlocked(dir)?;
+    let (entries, _, high_water, cursors) = read_claims_unlocked(dir)?;
     // The caller samples time before the lock. Persisted event order fences
     // older wall-clock samples from reviving a lease superseded by a takeover.
     let now_ms = now_ms.max(high_water);
@@ -379,6 +424,7 @@ pub fn release(
         LeaseState::Abandoned => now_ms,
         LeaseState::Active => unreachable!(),
     };
+    let cursor_ts = crate::next_board_cursor(dir, now_ms, cursors.high)?;
     let rec = json!({
         "op": "release",
         "lease_id": lease_id,
@@ -387,6 +433,7 @@ pub fn release(
         "slot": entry.slot,
         "state": state.as_str(),
         "ts": now_ms,
+        "cursor_ts": cursor_ts,
         "hold_until": hold_until,
     });
     append_record(dir, &rec)?;
@@ -404,9 +451,11 @@ pub fn active_claims(dir: &Path, now_ms: u64) -> Result<Vec<ClaimEntry>, String>
 }
 
 pub(crate) fn active_claims_unlocked(dir: &Path, now_ms: u64) -> Result<Vec<ClaimEntry>, String> {
-    let (entries, _, high_water) = read_claims_unlocked(dir)?;
-    // The caller samples time before the lock. Persisted event order fences
-    // older wall-clock samples from reviving a lease superseded by a takeover.
+    Ok(claim_view_unlocked(dir, now_ms)?.0)
+}
+
+pub(crate) fn claim_view_unlocked(dir: &Path, now_ms: u64) -> Result<(Vec<ClaimEntry>, usize, ClaimCursors), String> {
+    let (entries, damaged, high_water, cursors) = read_claims_unlocked(dir)?;
     let now_ms = now_ms.max(high_water);
-    Ok(entries.into_iter().filter(|e| e.is_holding(now_ms)).collect())
+    Ok((entries.into_iter().filter(|e| e.is_holding(now_ms)).collect(), damaged, cursors))
 }

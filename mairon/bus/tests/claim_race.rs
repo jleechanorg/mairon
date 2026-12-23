@@ -76,3 +76,27 @@ fn cli_snapshot_routes_claims_by_lane() {
     assert!(stdout.contains("omitted=0"));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn cli_pull_observes_latest_claim_after_cursor() {
+    let dir = std::env::temp_dir().join(format!("mairon-bus-claim-pull-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_mairon-bus");
+    let key = "edit:repo:branch";
+    let invoke = |args: &[&str]| {
+        let out = Command::new(bin).args(args).arg("--dir").arg(&dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    invoke(&["claim", "--key", key, "--seat", "owner", "--lane", "bus"]);
+    let first = invoke(&["pull", "--lane", "bus"]);
+    assert!(first.contains("[claim]") && first.contains("owner"));
+    let cursor = first.split_whitespace().find_map(|s| s.strip_prefix("cursor=")).unwrap();
+    assert!(invoke(&["pull", "--lane", "bus", "--after", cursor]).is_empty());
+    invoke(&["claim", "--key", key, "--seat", "owner", "--lane", "bus"]);
+    let renewed = invoke(&["pull", "--lane", "bus", "--after", cursor]);
+    assert!(renewed.contains("owner") && renewed.contains("[claim]"));
+    let next = renewed.split_whitespace().find_map(|s| s.strip_prefix("cursor=")).unwrap();
+    assert!(next.parse::<u64>().unwrap() > cursor.parse::<u64>().unwrap());
+    fs::remove_dir_all(dir).unwrap();
+}

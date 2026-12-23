@@ -81,6 +81,10 @@ pub struct PullFilter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullResult {
     pub cards: Vec<Card>,
+    /// Latest still-holding new-format claims, not a tombstone stream.
+    /// Legacy claims lacking cursor_ts are snapshot-only; refresh snapshots
+    /// to observe expired/abandoned claims leaving the board.
+    pub claims: Vec<claims::ClaimEntry>,
     pub cursor: u64,
     pub more: usize,
     pub damaged: usize,
@@ -88,19 +92,19 @@ pub struct PullResult {
 
 impl PullResult {
     pub fn format(&self) -> String {
-        if self.cards.is_empty() && self.damaged == 0 {
+        if self.cards.is_empty() && self.claims.is_empty() && self.damaged == 0 {
             return String::new();
         }
         let dmg = if self.damaged > 0 { format!(" damaged={}", self.damaged) } else { String::new() };
-        if self.cards.is_empty() {
+        if self.cards.is_empty() && self.claims.is_empty() {
             return format!("cursor={} more=0{dmg}\n", self.cursor);
         }
         let mut out = String::from(PULL_HEADER);
         out.push('\n');
-        for c in &self.cards {
-            out.push_str(&c.render());
-            out.push('\n');
-        }
+        let mut lines: Vec<_> = self.cards.iter().map(|c| (c.ts, c.render()))
+            .chain(self.claims.iter().map(|c| (c.cursor_ts, c.render()))).collect();
+        lines.sort_by_key(|(ts, _)| *ts);
+        for (_, line) in lines { out.push_str(&line); out.push('\n'); }
         out.push_str(&format!("cursor={} more={}{dmg}\n", self.cursor, self.more));
         out
     }
@@ -340,6 +344,18 @@ fn read_cards_unlocked(dir: &Path) -> Result<(Vec<Card>, usize), String> {
     Ok((cards, damaged))
 }
 
+// Caller must hold bus.lock. Claims persist their cursor even after release.
+fn cursor_conflict(cards: &[Card], cursors: &claims::ClaimCursors) -> bool {
+    let mut seen = HashSet::new();
+    cursors.fault || cards.iter().any(|c| !seen.insert(c.ts) || cursors.seen.contains(&c.ts))
+}
+
+fn next_board_cursor(dir: &Path, now_ms: u64, claim_high: u64) -> Result<u64, String> {
+    let (cards, _) = read_cards_unlocked(dir)?;
+    let high = cards.iter().map(|c| c.ts).max().unwrap_or(0).max(claim_high);
+    Ok(now_ms.max(high.checked_add(1).ok_or("board cursor exhausted")?))
+}
+
 pub fn post_json(dir: &Path, raw_json: &str, now_ms: u64) -> Result<Card, String> {
     post(dir, parse_input_json(raw_json)?, now_ms)
 }
@@ -352,7 +368,8 @@ pub fn post(dir: &Path, input: CardInput, now_ms: u64) -> Result<Card, String> {
     if let Some(dup) = existing.iter().find(|c| c.id == id) {
         return Ok(dup.clone());
     }
-    let ts = existing.iter().map(|c| c.ts).max().map_or(now_ms, |m| now_ms.max(m.saturating_add(1)));
+    let (_, _, cursors) = claims::claim_view_unlocked(dir, now_ms)?;
+    let ts = next_board_cursor(dir, now_ms, cursors.high)?;
     let card = Card {
         id, ts, from: input.from, seat_class: input.seat_class, lane: input.lane,
         pr_or_bead: input.pr_or_bead, kind: input.kind, ttl, body: input.body,
@@ -409,18 +426,24 @@ pub fn pull(dir: &Path, filter: &PullFilter, now_ms: u64) -> Result<PullResult, 
     if let Some(ref p) = filter.pr_or_bead { parse_pr_or_bead(p)?; }
     let _guard = acquire_lock(dir, false)?;
     let (cards, damaged) = read_cards_unlocked(dir)?;
-    let mut matched: Vec<Card> = cards
-        .into_iter()
+    let (held, claim_damage, cursors) = claims::claim_view_unlocked(dir, now_ms)?;
+    if cursor_conflict(&cards, &cursors) { return Err("board cursor corruption; inspect snapshot and repair log before incremental pull".into()); }
+    enum Item { Card(Card), Claim(claims::ClaimEntry) }
+    impl Item { fn ts(&self) -> u64 { match self { Self::Card(c) => c.ts, Self::Claim(c) => c.cursor_ts } } }
+    let mut matched: Vec<Item> = cards.into_iter()
         .filter(|c| c.ts > filter.after)
         .filter(|c| c.ts.saturating_add(c.ttl.saturating_mul(1000)) > now_ms)
-        .filter(|c| matches_filter(c, filter))
-        .collect();
-    let total = matched.len();
-    let take = total.min(MAX_PULL_CARDS);
-    matched.truncate(take);
-    let more = total - take;
-    let cursor = matched.last().map_or(filter.after, |c| c.ts);
-    Ok(PullResult { cards: matched, cursor, more, damaged })
+        .filter(|c| matches_filter(c, filter)).map(Item::Card)
+        .chain(held.into_iter().filter(|c| c.cursor_ts > filter.after)
+            .filter(|c| matches_subject(c.lane.as_deref(), c.key.strip_prefix("review:"), filter))
+            .map(Item::Claim)).collect();
+    matched.sort_by_key(Item::ts);
+    let more = matched.len().saturating_sub(MAX_PULL_CARDS);
+    matched.truncate(MAX_PULL_CARDS);
+    let cursor = matched.last().map_or(filter.after, Item::ts);
+    let (mut cards, mut claims) = (Vec::new(), Vec::new());
+    for item in matched { match item { Item::Card(c) => cards.push(c), Item::Claim(c) => claims.push(c) } }
+    Ok(PullResult { cards, claims, cursor, more, damaged: damaged + claim_damage })
 }
 
 
@@ -475,8 +498,8 @@ pub fn pull_with_reader(
 ) -> Result<PullResult, String> {
     let res = pull(dir, filter, now_ms)?;
     if let Some(r) = reader {
-        if !res.cards.is_empty() || res.damaged > 0 {
-            append_read_log(dir, r, "pull", res.cursor, res.cards.len(), now_ms)?;
+        if !res.cards.is_empty() || !res.claims.is_empty() || res.damaged > 0 {
+            append_read_log(dir, r, "pull", res.cursor, res.cards.len() + res.claims.len(), now_ms)?;
         }
     }
     Ok(res)
@@ -509,11 +532,12 @@ pub fn snapshot(
     now_ms: u64,
 ) -> Result<SnapshotResult, String> {
     if let Some(ref p) = filter.pr_or_bead { parse_pr_or_bead(p)?; }
-    let (cards, damaged, active_claims) = {
+    let (cards, damaged, active_claims, cursor_fault) = {
         let _guard = acquire_lock(dir, false)?;
         let (cards, damaged) = read_cards_unlocked(dir)?;
-        let claims = claims::active_claims_unlocked(dir, now_ms)?;
-        (cards, damaged, claims)
+        let (claims, claim_damage, cursors) = claims::claim_view_unlocked(dir, now_ms)?;
+        let cursor_fault = cursor_conflict(&cards, &cursors);
+        (cards, damaged + claim_damage + usize::from(cursor_fault && !cursors.fault), claims, cursor_fault)
     };
     let live: Vec<Card> = hide_superseded_heads(
         cards
@@ -525,7 +549,7 @@ pub fn snapshot(
 
     enum Item {
         CardItem { ts: u64, line: String },
-        ClaimItem { line: String },
+        ClaimItem { ts: u64, line: String },
     }
     let mut ordered: Vec<Item> = Vec::new();
     for c in live.iter().filter(|c| c.kind == "blocker") {
@@ -537,7 +561,7 @@ pub fn snapshot(
     for cl in active_claims.iter().filter(|cl| {
         matches_subject(cl.lane.as_deref(), cl.key.strip_prefix("review:"), filter)
     }) {
-        ordered.push(Item::ClaimItem { line: cl.render() });
+        ordered.push(Item::ClaimItem { ts: cl.cursor_ts, line: cl.render() });
     }
     for c in live.iter().filter(|c| c.kind == "review_ready") {
         ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
@@ -546,13 +570,14 @@ pub fn snapshot(
         ordered.push(Item::CardItem { ts: c.ts, line: c.render() });
     }
 
-    let dmg = if damaged > 0 { format!(" damaged={damaged}") } else { String::new() };
+    let mut dmg = if damaged > 0 { format!(" damaged={damaged}") } else { String::new() };
+    if cursor_fault { dmg.push_str(" cursor_fault=true"); }
     let render_text = |included: &[usize], omitted: usize, cursor: u64| -> String {
         let mut s = String::from(PULL_HEADER);
         s.push('\n');
         for &idx in included {
             match &ordered[idx] {
-                Item::CardItem { line, .. } | Item::ClaimItem { line } => {
+                Item::CardItem { line, .. } | Item::ClaimItem { line, .. } => {
                     s.push_str(line);
                     s.push('\n');
                 }
@@ -564,11 +589,13 @@ pub fn snapshot(
     };
 
     let compute_cursor = |included: &[usize]| -> u64 {
+        if cursor_fault { return 0; }
         let mut oldest_omitted: Option<u64> = None;
         let mut newest_included: u64 = 0;
         let inc_set: HashSet<usize> = included.iter().copied().collect();
         for (i, item) in ordered.iter().enumerate() {
-            if let Item::CardItem { ts, .. } = item {
+            let ts = match item { Item::CardItem { ts, .. } | Item::ClaimItem { ts, .. } => ts };
+            if *ts > 0 {
                 if inc_set.contains(&i) {
                     newest_included = newest_included.max(*ts);
                 } else {
@@ -1208,4 +1235,135 @@ mod tests {
         assert!(matches!(blocked, claims::ClaimOutcome::Denied { .. }));
         fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn pull_interleaves_claims_and_cards_without_skip_on_clock_rollback() {
+        let dir = temp_dir("claim-cursor");
+        let t = BEFORE_MIDNIGHT;
+        let first = post(&dir, sample_input("first"), t).unwrap();
+        let mut ids = Vec::new();
+        for i in 0..3 {
+            let key = format!("edit:repo:branch-{i}");
+            let got = claims::claim_with_lane(&dir, &key, "seat", Some("bus"), t-10).unwrap();
+            let claims::ClaimOutcome::Granted { lease_id, .. } = got else { panic!("claim denied") };
+            ids.push(lease_id);
+            post(&dir, sample_input(&format!("after-{i}")), t-10).unwrap();
+        }
+        let initial = pull(&dir, &PullFilter { after: first.ts, ..PullFilter::default() }, t).unwrap();
+        assert_eq!(initial.cards.len()+initial.claims.len(), 5);
+        assert_eq!(initial.more, 1);
+        let replay = pull(&dir, &PullFilter { after: first.ts, ..PullFilter::default() }, t).unwrap();
+        assert_eq!(initial, replay);
+        let second = pull(&dir, &PullFilter { after: initial.cursor, ..PullFilter::default() }, t).unwrap();
+        assert_eq!(second.cards.len(), 1);
+        assert_eq!(second.cards[0].body, "after-2");
+        assert!(second.claims.is_empty());
+        let key = "edit:repo:branch-0";
+        claims::claim_with_lane(&dir, key, "seat", Some("bus"), t-20).unwrap();
+        let renewed = pull(&dir, &PullFilter { after: second.cursor, ..PullFilter::default() }, t).unwrap();
+        assert_eq!(renewed.claims[0].lease_id, ids[0]);
+        assert!(renewed.cursor > second.cursor);
+        claims::release(&dir, key, &ids[0], Some("seat"), claims::LeaseState::Done, t-30).unwrap();
+        let done = pull(&dir, &PullFilter { after: renewed.cursor, ..PullFilter::default() }, t).unwrap();
+        assert_eq!(done.claims[0].state, claims::LeaseState::Done);
+        assert!(done.cursor > renewed.cursor);
+        let snap = snapshot(&dir, &PullFilter::default(), None, t).unwrap();
+        assert_eq!(snap.cursor, done.cursor);
+        let empty = pull(&dir, &PullFilter { after: snap.cursor, ..PullFilter::default() }, t).unwrap();
+        assert_eq!(empty.format(), "");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn claim_cursor_filter_and_legacy_bootstrap() {
+        let dir = temp_dir("claim-cursor-filter");
+        let t = BEFORE_MIDNIGHT;
+        let key = format!("review:repo#1@{SHA_A}");
+        claims::claim_with_lane(&dir, &key, "legacy", Some("bus"), t).unwrap();
+        let path = dir.join("claims.jsonl");
+        let mut row: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
+        row.as_object_mut().unwrap().remove("cursor_ts");
+        fs::write(&path, format!("{row}\n")).unwrap();
+        assert!(snapshot(&dir, &PullFilter::default(), None, t).unwrap().text.contains("legacy"));
+        assert!(pull(&dir, &PullFilter::default(), t).unwrap().claims.is_empty());
+        let legacy_card = post(&dir, sample_input("legacy card"), t).unwrap();
+        // A torn append remains visible as damage, but cannot consume the next valid record.
+        OpenOptions::new().append(true).open(&path).unwrap().write_all(b"{broken").unwrap();
+        claims::claim_with_lane(&dir, &key, "legacy", Some("bus"), t-5).unwrap();
+        let old = PullFilter { lane: Some("bus".into()), pr_or_bead: Some(format!("repo#1@{SHA_B}")), after: legacy_card.ts };
+        let filtered = pull(&dir, &old, t).unwrap();
+        assert!(filtered.claims.is_empty());
+        assert_eq!(filtered.cursor, legacy_card.ts);
+        assert_eq!(filtered.damaged, 1);
+        let correct = PullFilter { pr_or_bead: Some(format!("repo#1@{SHA_A}")), after: legacy_card.ts, ..PullFilter::default() };
+        let renewed = pull(&dir, &correct, t).unwrap();
+        assert_eq!(renewed.claims.len(), 1);
+        assert!(renewed.cursor > legacy_card.ts);
+        assert_eq!(renewed.claims[0].seat, "legacy");
+        assert_eq!(renewed.damaged, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn snapshot_omitted_claim_is_delivered_by_pull() {
+        let dir = temp_dir("claim-snapshot-pagination");
+        let t = BEFORE_MIDNIGHT;
+        for i in 0..16 {
+            claims::claim_with_lane(&dir, &format!("edit:repo:{}", "x".repeat(100)+&i.to_string()), "seat", Some("bus"), t).unwrap();
+        }
+        let snap = snapshot(&dir, &PullFilter::default(), None, t).unwrap();
+        assert!(snap.omitted > 0);
+        let mut after = snap.cursor;
+        let mut total = 0;
+        loop {
+            let page = pull(&dir, &PullFilter { after, ..PullFilter::default() }, t).unwrap();
+            total += page.claims.len();
+            if page.more == 0 { break; }
+            assert!(page.cursor > after);
+            after = page.cursor;
+        }
+        assert_eq!(total, snap.omitted);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cursor_corruption_cannot_silently_skip_page_boundary() {
+        for invalid in [json!(null), json!(0), json!(-1), json!("bad"), json!(1)] {
+            let dir = temp_dir("invalid-claim-cursor");
+            let t = BEFORE_MIDNIGHT;
+            for i in 0..6 {
+                claims::claim_with_lane(&dir, &format!("edit:repo:b{i}"), "seat", Some("bus"), t).unwrap();
+            }
+            let path = dir.join("claims.jsonl");
+            let mut rows: Vec<Value> = fs::read_to_string(&path).unwrap().lines()
+                .map(|line| serde_json::from_str(line).unwrap()).collect();
+            rows[5]["cursor_ts"] = invalid;
+            fs::write(&path, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+            assert!(pull(&dir, &PullFilter::default(), t).is_err());
+            let snap = snapshot(&dir, &PullFilter::default(), None, t).unwrap();
+            assert_eq!(snap.cursor, 0);
+            assert!(snap.text.contains("cursor_fault=true") && snap.damaged > 0);
+            fs::remove_dir_all(dir).unwrap();
+        }
+        let dir = temp_dir("duplicate-claim-cursor");
+        let t = BEFORE_MIDNIGHT;
+        for i in 0..6 { claims::claim_with_lane(&dir, &format!("edit:repo:b{i}"), "seat", Some("bus"), t).unwrap(); }
+        let path = dir.join("claims.jsonl");
+        let mut rows: Vec<Value> = fs::read_to_string(&path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        rows[5]["cursor_ts"] = rows[4]["cursor_ts"].clone();
+        fs::write(&path, rows.iter().map(|row| format!("{row}\n")).collect::<String>()).unwrap();
+        assert!(pull(&dir, &PullFilter::default(), t).is_err());
+        fs::remove_dir_all(dir).unwrap();
+        let dir = temp_dir("cross-log-cursor-tie");
+        let t = BEFORE_MIDNIGHT;
+        for i in 0..5 { post(&dir, sample_input(&format!("card-{i}")), t).unwrap(); }
+        claims::claim_with_lane(&dir, "edit:repo:b", "seat", Some("bus"), t).unwrap();
+        let path = dir.join("claims.jsonl");
+        let mut row: Value = serde_json::from_str(fs::read_to_string(&path).unwrap().trim()).unwrap();
+        row["cursor_ts"] = json!(t+4); // equal to fifth card: strict > would lose sixth item
+        fs::write(&path, format!("{row}\n")).unwrap();
+        assert!(pull(&dir, &PullFilter::default(), t).is_err());
+        assert!(snapshot(&dir, &PullFilter::default(), None, t).unwrap().text.contains("cursor_fault=true"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
 }

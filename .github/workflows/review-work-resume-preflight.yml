@@ -1,0 +1,114 @@
+name: Review Work resume preflight 1138
+on:
+  push:
+    branches: [test/jlc-wa-review-work-resume-1138]
+
+permissions:
+  contents: read
+
+jobs:
+  desktop-and-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 852cf28cdb6411b92b99ad60f7411cca7b8518ee
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/review-work-resume-preflight.yml
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Test approval extensions
+        run: |
+          node extensions/shared/sync.js --check
+          node --test extensions/shared/test/*.test.js \
+            extensions/dot-auto-approve/test/*.test.mjs \
+            extensions/duet-auto-approve/test/*.test.mjs \
+            extensions/gemini-agent-auto-approve/test/*.test.js \
+            extensions/muse-auto-approve/test/*.test.js \
+            extensions/whatsapp-nudger/test/*.test.js \
+            extensions/telegram-nudger/test/*.test.js
+      - name: Build and test desktop UI
+        working-directory: mairon/desktop
+        run: |
+          npm ci --ignore-scripts
+          npm test
+          npm run build
+      - name: Reproduce hidden stale Work drawer on base and verify candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check playwright==1.51.0
+          test "$(git rev-parse HEAD^^)" = 6d76bba6b65e64b7a3ca77e1d616b5e2e2abb307
+          git show HEAD^^:mairon/desktop/src/main.tsx > mairon/desktop/src/main.tsx
+          npm --prefix mairon/desktop run build
+          set +e
+          python mairon/desktop/tests/browser_synced_parent.py --repo "$GITHUB_WORKSPACE" --case review-drawer-resume > "$RUNNER_TEMP/work-resume-red.log" 2>&1
+          red_status=$?
+          set -e
+          cat "$RUNNER_TEMP/work-resume-red.log"
+          test "$red_status" -ne 0
+          grep -F 'Historical / unverified review context' "$RUNNER_TEMP/work-resume-red.log"
+          grep -F 'Locator expected to contain text' "$RUNNER_TEMP/work-resume-red.log"
+          git show HEAD^:mairon/desktop/src/main.tsx > mairon/desktop/src/main.tsx
+          git diff --exit-code -- mairon/desktop/src/main.tsx
+          npm --prefix mairon/desktop run build
+          python mairon/desktop/tests/browser_synced_parent.py --repo "$GITHUB_WORKSPACE" --case review-drawer-resume --case review-drawer --case review-visibility
+      - name: Test desktop proxy and integration tools
+        run: |
+          python -m unittest discover -s tests -p 'test_mairon_*.py'
+          python -m unittest mairon.desktop.test_server
+          python3 -m unittest discover -s tests -p test_heartbeat_cli_probes.py -v
+      - name: Check skill budgets and model metadata
+        run: |
+          python3 scripts/skill_lint_check.py .claude/skills --max-lines 300
+          python3 -m unittest discover -s tests -p test_skill_lint_check.py -v
+          python3 -m unittest discover -s tests -p test_skill_model_eval.py -v
+      - name: Test Rust runtime
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          cargo +1.89.0 test --locked --manifest-path mairon/runtime/Cargo.toml
+      - name: Test Rust bus offline
+        run: cargo +1.89.0 test --locked --offline --manifest-path mairon/bus/Cargo.toml
+
+  iphone-simulator:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Verify exact candidate inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 852cf28cdb6411b92b99ad60f7411cca7b8518ee
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/review-work-resume-preflight.yml
+      - name: Test Swift package
+        run: |
+          xcodebuild -version
+          rustup toolchain install 1.89.0 --profile minimal
+          bash mairon/Tests/run_native_review_wire_synthetic.sh
+          bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Build and run offline launch and reply smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sim="$(xcrun simctl list devices available --json | python3 -c 'import json,sys; groups=json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime in sorted(groups,reverse=True) if ".iOS-" in runtime for d in groups[runtime] if d.get("isAvailable") and d["name"] == "iPhone 17"))')"
+          sim_arch="$(uname -m)"
+          xcodebuild test -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination "platform=iOS Simulator,id=$sim,arch=$sim_arch" -parallel-testing-enabled NO \
+            -only-testing:MaironUITests/ConversationUITests/testChatIsFirstAndSelectedOnLaunch \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionSendsFlatAndKeepsAssociationOnLane \
+            -only-testing:MaironUITests/ConversationUITests/testReplyActionFocusesIntendedComposerWithoutTap \
+            ARCHS="$sim_arch" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO

@@ -281,6 +281,11 @@ fn parse_stored_card(line: &str) -> Result<Card, String> {
         artifact_ref: opt_str(map, "artifact_ref")?,
     };
     let validated_ttl = validate_fields(&input)?;
+    // The ID is a stable content identity, not merely a hex-shaped label.
+    // Recompute the unchanged writer digest; timestamps are not part of it.
+    if id != content_id(&input, validated_ttl) {
+        return Err("stored card content identity mismatch".into());
+    }
     let card = Card {
         id, ts, from: input.from, seat_class: input.seat_class, lane: input.lane,
         pr_or_bead: input.pr_or_bead, kind: input.kind, ttl: validated_ttl,

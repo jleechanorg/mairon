@@ -618,3 +618,48 @@ fn real_cli_refuses_fifo_cursor_and_lock_without_blocking() {
         assert_eq!(board_bytes(), before, "rejected read must not append a board record");
     }
 }
+
+#[test]
+fn stored_content_identity_mismatch_does_not_advance_managed_cursor() {
+    let f = Fixture::new();
+    fs::create_dir(f.board()).unwrap();
+    // Slice 1's original writer used this exact SHA-256 prefix over
+    // NUL-delimited fixture/local/review/(no subject)/fact/21600/
+    // legacy-fixture/(no artifact). Optional fields were omitted on disk.
+    let path = f.board().join("bus-2026-09-21.jsonl");
+    let legacy = r#"{"id":"45877502243d6d8c","ts":1790000000000,"from":"fixture","seat_class":"local","lane":"review","kind":"fact","ttl":21600,"body":"legacy-fixture"}"#;
+    fs::write(&path, format!("{legacy}\n")).unwrap();
+    assert!(consume_text(&f, SCOPE, NOW).unwrap().contains("legacy-fixture"));
+    let cursor = fs::read(f.cursor()).unwrap();
+    let next = post_json(&f.board(), &json!({"from":"fixture","seat_class":"local",
+        "lane":"review","pr_or_bead":"bd-7q7u","kind":"fact","body":"new-fixture",
+        "artifact_ref":"fixture-ref"}).to_string(), NOW + 1).unwrap();
+    let good = fs::read_to_string(&path).unwrap();
+    let mut records: Vec<serde_json::Value> = good.lines().map(|line|
+        serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(records.len(), 2);
+    let original = records[1].clone();
+    assert_eq!(original["id"], json!(&next.id));
+    for (field, value) in [("body", "changed-fixture"), ("id", "ffffffffffffffff"),
+        ("pr_or_bead", "bd-other"), ("artifact_ref", "changed-ref")] {
+        records[1] = original.clone();
+        records[1][field] = json!(value);
+        assert_ne!(records[1], original);
+        let damaged = records.iter().map(serde_json::Value::to_string).collect::<Vec<_>>().join("\n") + "\n";
+        fs::write(&path, &damaged).unwrap();
+        let mut out = Vec::new();
+        assert_eq!(consume(&f.board(), &f.cursor(), SCOPE, NOW + 1, &mut out).unwrap_err(),
+            "unsafe incremental cursor; inspect board before retry", "tampered {field}");
+        assert!(out.is_empty());
+        assert_eq!(fs::read(f.cursor()).unwrap(), cursor);
+        assert_eq!(fs::read_to_string(&path).unwrap(), damaged);
+    }
+    // The fixture owner restores known-good bytes. No card was changed by
+    // a rejected read; read-audit telemetry may still record the damage.
+    fs::write(&path, &good).unwrap();
+    let recovered = consume_text(&f, SCOPE, NOW + 1).unwrap();
+    assert!(recovered.contains(&next.render()) && !recovered.contains("legacy-fixture"));
+    assert_ne!(fs::read(f.cursor()).unwrap(), cursor);
+    assert!(consume_text(&f, SCOPE, NOW + 1).unwrap().is_empty());
+    assert_eq!(fs::read_to_string(&path).unwrap(), good);
+}

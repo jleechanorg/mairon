@@ -121,21 +121,6 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function foreground(signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (!document.hidden) return resolve();
-    const done = () => {
-      document.removeEventListener("visibilitychange", check);
-      resolve();
-    };
-    const check = () => {
-      if (!document.hidden) done();
-    };
-    document.addEventListener("visibilitychange", check);
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
-
 type Children = {
   children?: React.ReactNode;
   className?: string;
@@ -383,6 +368,11 @@ export default function Chat({ icon }: { icon: string }) {
   const [threadSupported, setThreadSupported] = useState(true);
   const [threadStale, setThreadStale] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const earlierFlight = useRef<object | null>(null);
+  const visibilityRevision = useRef(0);
+  const [visibleRevision, setVisibleRevision] = useState(0);
+  const hiddenAt = useRef<number | null>(document.hidden ? Date.now() : null);
+  const visibilityCatchUp = useRef(false);
   const threadRef = useRef(thread);
   // Only a live accepted timeline page can authorize a separately fetched receipt.
   const timelineAuthority = useRef<{ epoch: string | null; generation: number }>({epoch: null, generation: 0});
@@ -643,6 +633,32 @@ export default function Chat({ icon }: { icon: string }) {
   }, [currentScope, scopeKey, reviewRouteKey, invalidateTimeline]);
   useLayoutEffect(() => () => { reviewSession.current.bind(null, "unmounted"); }, []);
 
+  // Revoke both read authorities synchronously, before old promises can resolve.
+  // A hide/show in one React batch still advances the revision and restarts polling.
+  useLayoutEffect(() => {
+    if (!threadMode || savedOpen) return;
+    let hidden = document.hidden;
+    const changed = () => {
+      if (hidden === document.hidden) return;
+      hidden = document.hidden;
+      if (hidden) {
+        hiddenAt.current = Date.now();
+      } else {
+        visibilityCatchUp.current = visibilityCatchUp.current ||
+          (hiddenAt.current !== null && Date.now() - hiddenAt.current > THREAD_STALE_MS);
+        hiddenAt.current = null;
+      }
+      // Preserve the forward cursor and cached rows; anchor first, then drain it.
+      needsNewest.current ||= "anchor";
+      invalidateTimeline();
+      earlierFlight.current = null;
+      setLoadingEarlier(false);
+      setVisibleRevision(++visibilityRevision.current);
+    };
+    document.addEventListener("visibilitychange", changed);
+    return () => document.removeEventListener("visibilitychange", changed);
+  }, [threadMode, savedOpen, invalidateTimeline]);
+
   const applyThread = useCallback((raw: unknown, mode: ThreadMode, reviewRequest: ReviewRequest) => {
     const state = threadRef.current;
     const prepared = prepareThreadPage(raw, state, mode, reviewRequest, reviewSession.current, needsNewest.current === "reset");
@@ -676,19 +692,14 @@ export default function Chat({ icon }: { icon: string }) {
   }, [invalidateTimeline]);
 
   useEffect(() => {
-    if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen) return;
+    if (selectedLane !== THREAD_LANE || !threadSupported || savedOpen || document.hidden) return;
+    const revision = visibleRevision;
     const controller = new AbortController();
     const { signal } = controller;
     const run = async () => {
       let delay = POLL_ERROR_MIN;
-      let lastSync = Date.now();
-      let catchUp = false;
-      while (!signal.aborted) {
-        if (document.hidden) {
-          await foreground(signal);
-          catchUp = Date.now() - lastSync > THREAD_STALE_MS;
-          continue;
-        }
+      while (!signal.aborted && visibilityRevision.current === revision && !document.hidden) {
+        const catchUp = visibilityCatchUp.current;
         const cursor = threadRef.current.after;
         const mode: ThreadMode = catchUp || needsNewest.current || !cursor ? "newest" : "after";
         const reviewRequest = reviewSession.current.request();
@@ -698,17 +709,16 @@ export default function Chat({ icon }: { icon: string }) {
             ...(reviewRequest.scope ? { transcript_contract: "scope-receipts-v1" } : {}),
             ...(mode === "after" ? { after: cursor, wait_ms: 6000 } : {}),
           }, signal);
-          if (signal.aborted) break;
+          if (signal.aborted || visibilityRevision.current !== revision || document.hidden) break;
           if (applyThread(page, mode, reviewRequest) !== "applied") {
             await pause(POLL_ERROR_MIN, signal);
             continue;
           }
-          catchUp = false;
-          lastSync = Date.now();
+          visibilityCatchUp.current = false;
           delay = POLL_ERROR_MIN;
           setThreadStale(false);
         } catch (error) {
-          if (signal.aborted) break;
+          if (signal.aborted || visibilityRevision.current !== revision || document.hidden) break;
           if (!reviewSession.current.owns(reviewRequest)) continue;
           invalidateTimeline();
           const failure = error as { status?: number; body?: { error?: string } };
@@ -723,21 +733,17 @@ export default function Chat({ icon }: { icon: string }) {
     };
     void run();
     return () => controller.abort();
-  }, [selectedLane, threadSupported, savedOpen, applyThread, invalidateTimeline]);
+  }, [selectedLane, threadSupported, savedOpen, applyThread, invalidateTimeline, visibleRevision]);
 
   useEffect(() => {
     setSyncedProof(null);
-    if (!currentScope || liveTimeline.epoch !== currentScope.epoch || timelineAuthority.current !== liveTimeline) return;
+    if (!currentScope || document.hidden || liveTimeline.epoch !== currentScope.epoch || timelineAuthority.current !== liveTimeline) return;
     const controller = new AbortController();
     const { signal } = controller;
     // Proof is a bounded latest-window capability read, never a timeline/cursor writer.
     const refreshProof = async () => {
       while (!signal.aborted) {
-        if (document.hidden) {
-          await foreground(signal);
-          if (signal.aborted) return;
-        }
-        if (timelineAuthority.current !== liveTimeline) return;
+        if (document.hidden || timelineAuthority.current !== liveTimeline) return;
         const request = crypto.randomUUID();
         const expected: NegotiatedReadback = {
           scope: currentScope, request, mode: "newest", transcriptContract: "scope-receipts-v1",
@@ -747,7 +753,7 @@ export default function Chat({ icon }: { icon: string }) {
             transcript_contract: receipt.transcriptContract}, AbortSignal.any([signal, AbortSignal.timeout(8500)]));
           return signal.aborted ? null : {body, receipt};
         });
-        if (signal.aborted || timelineAuthority.current !== liveTimeline) return;
+        if (signal.aborted || document.hidden || timelineAuthority.current !== liveTimeline) return;
         setSyncedProof(page ? {request, page, generation: liveTimeline.generation} : null);
         await pause(2500, signal);
       }
@@ -758,18 +764,23 @@ export default function Chat({ icon }: { icon: string }) {
 
   const loadEarlier = async () => {
     const cursor = threadRef.current.before;
-    if (!cursor || loadingEarlier || needsNewest.current) return;
+    if (!cursor || earlierFlight.current || needsNewest.current || document.hidden) return;
     const authority = timelineAuthority.current;
     const reviewRequest = reviewSession.current.request();
+    const flight = {};
+    earlierFlight.current = flight;
     setLoadingEarlier(true);
     try {
       const raw = await chat<unknown>({ op: "thread", lane: THREAD_LANE, before: cursor, limit: 100,
         ...(reviewRequest.scope ? { transcript_contract: "scope-receipts-v1" } : {}) });
-      if (authority === timelineAuthority.current) applyThread(raw, "before", reviewRequest);
+      if (!document.hidden && authority === timelineAuthority.current) applyThread(raw, "before", reviewRequest);
     } catch {
-      if (authority === timelineAuthority.current && reviewSession.current.owns(reviewRequest)) invalidateTimeline();
+      if (!document.hidden && authority === timelineAuthority.current && reviewSession.current.owns(reviewRequest)) invalidateTimeline();
     } finally {
-      setLoadingEarlier(false);
+      if (earlierFlight.current === flight) {
+        earlierFlight.current = null;
+        setLoadingEarlier(false);
+      }
     }
   };
 

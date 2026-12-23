@@ -158,6 +158,27 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
     allow_fresh_proof = asyncio.Event()
     accepted_fresh_timeline = asyncio.Event()
     recovery_modes = []
+    visibility_phase = "initial"
+    old_timeline_held = asyncio.Event()
+    old_proof_held = asyncio.Event()
+    fresh_visibility_read = asyncio.Event()
+    release_visibility_old = asyncio.Event()
+    release_visibility_new = asyncio.Event()
+    visibility_reads = []
+    if mode == "review-visibility":
+        # Inject only typed synthetic review facts into the genuine loopback
+        # transcript/proof; this tests browser lifecycle, not relay production.
+        scope = next(lane["transcript_scope"] for lane in lanes["lanes"] if lane.get("transcript_scope"))
+        identity = {"repository": "example/repo", "number": 7, "head": "a" * 40, "workflow": "review"}
+        def with_review(title):
+            return {**verified, "review_links": {
+                "scope": {**scope, "contract": CONTRACT}, "complete": True,
+                "links": [{"row_guid": "fixture-generic-incoming", **identity}],
+                "cards": [{**identity, "title": title, "url": "https://github.com/example/repo/pull/7",
+                           "decisions": False, "needsDecision": False, "evidence": []}],
+            }}
+        old_visibility_page = with_review("Old review fixture")
+        new_visibility_page = with_review("Fresh review fixture")
 
     async def route(request):
         nonlocal lane_reads, stale_burst_issued
@@ -195,6 +216,27 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
             await request.fulfill(json={"cards": [], "history": [], "errors": []})
         elif op == "thread":
             requests.append(body.get("transcript_contract"))
+            if mode == "review-visibility":
+                read_phase = visibility_phase
+                read_mode = "after" if "after" in body else "newest"
+                visibility_reads.append((read_phase, read_mode))
+                if body.get("transcript_contract") != CONTRACT:
+                    await request.fulfill(json=legacy)
+                    return
+                if read_phase == "hold-old":
+                    (old_timeline_held if read_mode == "after" else old_proof_held).set()
+                    await release_visibility_old.wait()
+                elif read_phase == "resuming":
+                    fresh_visibility_read.set()
+                    await release_visibility_new.wait()
+                try:
+                    if read_mode == "after":
+                        await asyncio.sleep(0.2)
+                    await request.fulfill(json=new_visibility_page if read_phase == "resuming" else old_visibility_page)
+                except Exception:
+                    if read_phase not in ("hold-old", "resuming") and not page.is_closed():
+                        raise
+                return
             allowed = not withdrawn and (
                 mode == "inject-verified" or (mode in ("negotiate", "revoked", "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming")
                                                and body.get("transcript_contract") == CONTRACT)
@@ -309,7 +351,63 @@ async def browser_case(browser, base, mode, fixture_pages, screenshot_dir):
                     "nested_child": nested, "top_level_child": child_exists - nested,
                     "reply_action": await reply_b.count()}
 
+        if mode == "review-visibility":
+            # Headless Chromium's tab remains foreground: synthetic visibility
+            # transitions deterministically exercise the real DOM event handlers.
+            await page.add_init_script("""
+                window.testVisibility = false;
+                Object.defineProperty(document, 'hidden', {configurable: true, get: () => window.testVisibility});
+                Object.defineProperty(document, 'visibilityState', {configurable: true,
+                    get: () => window.testVisibility ? 'hidden' : 'visible'});
+                window.setTestVisibility = hidden => {
+                    window.testVisibility = hidden;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                };
+            """)
         await page.goto(base)
+        if mode == "review-visibility":
+            await page.get_by_role("button", name="Chat", exact=True).click()
+            row = page.locator('[data-guid="fixture-generic-incoming"]')
+            inline = row.get_by_test_id("inline-review-card")
+            await expect(inline).to_contain_text("Old review fixture")
+            reply_action = page.locator('[data-guid="fixture-parent-b"]').get_by_role("button", name=re.compile(r"^Reply\b", re.I))
+            await expect(reply_action).to_be_visible()
+            draft = page.get_by_role("textbox", name="Write a message")
+            await draft.fill("Keep this draft while hidden")
+            visibility_phase = "hold-old"
+            try:
+                await asyncio.wait_for(asyncio.gather(old_timeline_held.wait(), old_proof_held.wait()), timeout=9)
+                await page.evaluate("window.setTestVisibility(true)")
+                await expect(inline).to_have_count(0)
+                await expect(reply_action).to_have_count(0)
+                await expect(row).to_be_visible()
+                before = len(visibility_reads)
+                await page.wait_for_timeout(200)
+                assert len(visibility_reads) == before, "unexpected hidden transcript reads"
+                visibility_phase = "resuming"
+                await page.evaluate("window.setTestVisibility(false)")
+                await asyncio.wait_for(fresh_visibility_read.wait(), timeout=6)
+                # Old replies are intentionally released only after resume;
+                # they must not restore stale facts or reply authority.
+                release_visibility_old.set()
+                await page.wait_for_timeout(300)
+                await expect(inline).to_have_count(0)
+                await expect(reply_action).to_have_count(0)
+                await expect(draft).to_have_value("Keep this draft while hidden")
+                release_visibility_new.set()
+                await expect(inline).to_contain_text("Fresh review fixture")
+                await expect(reply_action).to_be_visible(timeout=6500)
+                await expect(draft).to_have_value("Keep this draft while hidden")
+                assert not browser_sends and not external and not errors, (browser_sends, external, errors)
+                assert next(read_mode for phase, read_mode in visibility_reads if phase == "resuming") == "newest"
+                print(json.dumps({"case": mode, "pass": True, "injected_review_snapshot": True,
+                                  "hidden_card_cleared": True, "old_timeline_and_proof_fenced": True,
+                                  "fresh_card_and_reply_restored": True, "draft_retained": True,
+                                  "browser_send_calls": len(browser_sends)}), flush=True)
+                return True
+            finally:
+                release_visibility_old.set()
+                release_visibility_new.set()
         if mode in ("incoming", "incoming-fallback"):
             results = []
             for turn in range(2):
@@ -498,7 +596,7 @@ async def run(args):
     nested_pages = loopback_fixture(args.repo, nested=True) if not args.case or any(mode in args.case for mode in ("nested", "quote-jump")) else None
     rotated_capture = {} if args.incoming_fixture_out else None
     incoming_pages = loopback_fixture(args.repo, incoming=True, rotated_capture=rotated_capture) if (
-        not args.case or any(m.startswith("incoming") for m in args.case)) else None
+        not args.case or any(m.startswith("incoming") or m == "review-visibility" for m in args.case)) else None
     if args.incoming_fixture_out:
         assert incoming_pages is not None and rotated_capture
         legacy, verified, lanes = incoming_pages
@@ -516,9 +614,9 @@ async def run(args):
                 browser = await tooling.chromium.launch(channel="chrome", headless=True)
                 try:
                     for mode in (args.case or ("fallback", "negotiate", "inject-verified", "revoked",
-                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback")):
+                                               "stale", "nested", "quote-jump", "same-scope-refresh", "scope-rotation", "burst", "stale-burst", "cursor-stale", "cursor-reset", "incoming", "incoming-fallback", "review-visibility")):
                         results.append(await browser_case(browser, url, mode,
-                                                          nested_pages if mode in ("nested", "quote-jump") else (incoming_pages if mode.startswith("incoming") else fixture_pages),
+                                                          nested_pages if mode in ("nested", "quote-jump") else (incoming_pages if mode.startswith("incoming") or mode == "review-visibility" else fixture_pages),
                                                           args.screenshot_dir))
                 finally:
                     await browser.close()

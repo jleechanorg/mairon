@@ -19,10 +19,31 @@ final class LiveReviewPresentationTests: XCTestCase {
     func testLegacyMetadataIsUnknownNotZeroOrInventedProof() throws {
         let view = LiveReviewPresentation(card: try card())
         XCTAssertEqual(view.decision, "example/review #42\nReview the exact change\nDecision requested")
+        XCTAssertNil(view.reportedVerdict)
         XCTAssertEqual(view.prodLOC, "unknown")
         XCTAssertEqual(view.proof, "unknown")
         XCTAssertEqual(view.keyDetail, "unknown")
         XCTAssertTrue(view.blockers.isEmpty)
+    }
+
+    func testReportedVerdictIsSeparateFromDecisionAndUnavailableWhenAbsent() throws {
+        let missing: [[String: Any]] = [[:], ["verdict": NSNull()], ["verdict": " \n "]]
+        for metadata in missing {
+            XCTAssertNil(LiveReviewPresentation(card: try card(metadata)).reportedVerdict)
+        }
+        let reported = LiveReviewPresentation(card: try card([
+            "verdict": " APPROVED ", "decisions": false, "needsDecision": true
+        ]))
+        XCTAssertEqual(reported.reportedVerdict, "APPROVED")
+        XCTAssertTrue(reported.decision.hasSuffix("Read only"))
+        XCTAssertEqual(reported.proof, "unknown")
+
+        let recorded = LiveReviewPresentation(card: try card([
+            "verdict": "WITHHELD", "decision": "approve"
+        ]))
+        XCTAssertEqual(recorded.reportedVerdict, "WITHHELD")
+        XCTAssertTrue(recorded.decision.hasSuffix("approve"))
+        XCTAssertEqual(recorded.proof, "unknown")
     }
 
     func testExplicitZeroAndNullAreDistinct() throws {

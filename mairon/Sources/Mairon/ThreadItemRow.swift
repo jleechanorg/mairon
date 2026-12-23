@@ -161,6 +161,9 @@ struct CompactLiveReviewCard: View {
         let summary = LiveReviewPresentation(card: card)
         VStack(alignment: .leading, spacing: 7) {
             field("Decision", summary.decision)
+            if let verdict = summary.reportedVerdict {
+                field("Reported verdict", verdict)
+            }
             field("Proof", summary.proof)
             field("Key technical detail", summary.keyDetail)
             field("Prod LOC", summary.prodLOC)

@@ -48,7 +48,7 @@ def dot_request(tag):
     return (f"From Codex P0, Mairon hourly health only {tag}. Preserve your assignments. "
             "From your own session: (A) Tailscale POST /exec Mac then Ubuntu doors serially, once each, "
             "command hostname && date -u; rc=$?; echo REMOTE_EXIT=$rc. Report remote exit, not curl status. "
-            f"(B) Read-only Google/GH CLI checks (once each, exit code + 1-line summary only, NO secrets/tokens): {CLI_PROBES}. "
+            f"(B) Read-only Google/GH CLI checks via your existing authorized Tailscale POST /exec Mac door (not inside your container, where gcloud/bq are absent; once each, exit code + 1-line summary only, NO secrets/tokens): {CLI_PROBES}. "
             f"Reply with {tag}, seat, each check/host, exit code and 1-line sanitized summary or failure. "
             "Never reveal URLs, tokens, keys or private settings. No changes, retries, "
             "new access, spend, task assignments or additional scheduling.")

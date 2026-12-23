@@ -28,6 +28,8 @@ class TestHeartbeatCliProbes(unittest.TestCase):
         self.assertIn("Tailscale POST /exec", msg)
         self.assertIn("Mac then Ubuntu", msg)
         self.assertIn("NO secrets/tokens", msg)
+        self.assertIn("not inside your container", msg)
+        self.assertIn("via your existing authorized Tailscale POST /exec Mac door", msg)
         for cmd in self.EXPECTED_CMDS:
             self.assertIn(cmd, msg)
 

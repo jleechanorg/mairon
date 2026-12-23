@@ -1,9 +1,7 @@
-name: Standalone checks
+name: Exact real checkout skill plan preflight
 on:
-  pull_request:
   push:
-    branches: [main]
-  workflow_dispatch:
+    branches: [test/jlc-wa-skill-real-plan-1038]
 
 permissions:
   contents: read
@@ -16,6 +14,22 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Exact test-only source guard
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "5b0918b34624ffa917c12b889579306d8f5baa9e"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/standalone-checks.yml"
+          test "$(git hash-object tests/test_skill_model_eval.py)" = "b40c24fa320ec093596c13a0551b6225972183aa"
+          test "$(git hash-object .claude/skills/cli-quota-audit/SKILL.md)" = "5edd4913430a01e8437b2cc3a818aabca1d564ae"
+          test "$(git hash-object .claude/skills/fleet-slot-saturation/SKILL.md)" = "bf54c0ab7ea8e6de64a3f0ab75fe344e251faa24"
+          test "$(git hash-object .claude/skills/host-class-workload-isolation/SKILL.md)" = "7479335934f610a0d2378a9ff99446a79d708231"
+          test "$(git hash-object .claude/skills/mairon/SKILL.md)" = "4d5996720a401ef35d0b0e2318b92a0c0697ae2e"
+          test "$(git hash-object .claude/skills/mairon-babysit/SKILL.md)" = "bbe4f6da146a946ea1635564ed145338eb8e9eb5"
+          test "$(git hash-object .claude/skills/mairon-hourly-loop/SKILL.md)" = "fbd6573a8021b4a3351a26364fbaf22ce00e7b3a"
+          test "$(git hash-object .claude/skills/mairon-timeline/SKILL.md)" = "70e242c4d4c6a93732bbdefea4875fe2498968a0"
+          test "$(git hash-object .claude/skills/stage5-review-slot/SKILL.md)" = "ef5a181f8a978128a53757c4442fbd7f3afc5eb3"
+          test "$(git hash-object scripts/skill_model_eval.py)" = "b4dc34c3541f1505801ecde9555463c17d2f1352"
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12'
@@ -62,6 +76,13 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Exact test-only source guard
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "5b0918b34624ffa917c12b889579306d8f5baa9e"
+          test "$(git diff --name-only HEAD^ HEAD)" = ".github/workflows/standalone-checks.yml"
+          test "$(git hash-object tests/test_skill_model_eval.py)" = "b40c24fa320ec093596c13a0551b6225972183aa"
       - name: Test Swift package
         run: |
           xcodebuild -version

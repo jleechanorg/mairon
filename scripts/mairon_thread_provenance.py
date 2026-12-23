@@ -22,6 +22,7 @@ import uuid
 
 CONTRACT = "scope-receipts-v1"
 REVIEW_ROW_VERSION = "review-row-v2"
+MAX_REVIEW_ROW_BYTES = 512 * 1024
 MAX_SCOPE_ASSOCIATIONS = 2048
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _OPAQUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,255}\Z")
@@ -168,8 +169,20 @@ def review_row_bytes(row):
         seen.add(ident)
         ordered.append(entry)
     ordered.sort(key=lambda entry: entry[0])
-    return _encode([REVIEW_ROW_VERSION, row["guid"], row["rowid"], row["ts"], row["text"],
-                    row["orig"], ordered])
+    parts = [REVIEW_ROW_VERSION, row["guid"], row["rowid"], row["ts"], row["text"],
+             row["orig"], ordered]
+    # Bound the private encoded observation, not the display text or raw
+    # attachment lengths. JSON escapes can multiply even short native fields.
+    # Prebound individual row strings before the encoder allocates a chunk.
+    if any(isinstance(value, str) and len(value) > MAX_REVIEW_ROW_BYTES for value in parts[:-1]):
+        return None
+    encoded = bytearray()
+    for chunk in json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).iterencode(parts):
+        data = chunk.encode("utf-8")
+        if len(data) > MAX_REVIEW_ROW_BYTES - len(encoded):
+            return None
+        encoded.extend(data)
+    return bytes(encoded)
 
 
 def review_row_revision(row):

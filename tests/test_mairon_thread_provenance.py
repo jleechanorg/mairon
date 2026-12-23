@@ -470,6 +470,42 @@ class CapableTranscriptTests(Fixture):
         self.assertNotIn("send", self.runner.calls)
 
 class SharedReviewRowV2Tests(unittest.TestCase):
+    def test_shared_aggregate_encoded_cap_and_control_unicode_parity(self):
+        from mairon_thread import ROW, ThreadReader
+        from mairon_thread_provenance import review_row_bytes, review_row_revision
+
+        fixtures = Path(__file__).parent / "fixtures"
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        for name in ("review_row_v2.sql", "review_row_v2_aggregate.sql"):
+            db.executescript((fixtures / name).read_text(encoding="utf-8"))
+        reader = ThreadReader(None, "+12025550103", b"synthetic-review-row")
+
+        def observe():
+            row = db.execute(ROW + " AND m.guid=?", (1, "review-v2-fixture")).fetchone()
+            return reader.review_row_observation(db, row)
+
+        exact = observe()
+        data = review_row_bytes(exact)
+        self.assertEqual(len(data), 512 * 1024)
+        self.assertEqual(review_row_revision(exact), "d4a419ffeae34ede1544307c23ee2669d4dd6f6f6adeb205ffb7c8c40c094192")
+        self.assertIn("\\u0000", data.decode("utf-8"))
+        self.assertIn(chr(127) + chr(8232) + chr(8233) + "é e\u0301", data.decode("utf-8"))
+        # One byte over: no digest and no over-limit raw result.
+        db.execute("UPDATE attachment SET filename=filename||'x' WHERE ROWID=22")
+        self.assertTrue(review_row_bytes(observe()) is None, "oversized private observation returned bytes")
+        self.assertIsNone(review_row_revision(observe()))
+        # Just below the cap, removing the composed or decomposed spelling is
+        # significant; do not silently normalize private observations.
+        db.execute("UPDATE attachment SET filename=substr(filename,1,length(filename)-3) WHERE ROWID=22")
+        shorter = observe()
+        self.assertEqual(len(review_row_bytes(shorter)), 512 * 1024 - 2)
+        before = review_row_revision(shorter)
+        db.execute("UPDATE attachment SET transfer_name=replace(transfer_name,char(233),char(101,769)) WHERE ROWID=22")
+        self.assertNotEqual(review_row_revision(observe()), before)
+        self.assertIsNotNone(review_row_revision(observe()))
+
     def test_shared_sqlite_attachment_bytes_and_invalid_native_controls(self):
         from mairon_thread import ChatUnavailable, ROW, ThreadReader
         from mairon_thread_provenance import review_row_bytes, review_row_revision

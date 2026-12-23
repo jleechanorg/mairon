@@ -15,6 +15,7 @@ use std::{
 };
 
 const PAGE_MAX: usize = 1536 * 1024;
+const MAX_REVIEW_ROW_BYTES: usize = 512 * 1024;
 const PHYSICAL_MAX: usize = 800;
 const CHANGED_MAX: usize = 2048;
 const ROW: &str = "SELECT m.ROWID,m.guid,m.date,m.is_from_me,
@@ -342,9 +343,25 @@ fn review_row_bytes(
     body: Option<&str>,
     origin: &Option<String>,
     attachments: &[thread_assets::ReviewAttachment],
-) -> Result<Vec<u8>, HistoryError> {
-    serde_json::to_vec(&(super::review_links::REVIEW_ROW_VERSION, &item.guid,
-        item.row, item.ts, body, origin, attachments)).map_err(|_| HistoryError::Unavailable)
+) -> Option<Vec<u8>> {
+    // Limit private canonical UTF-8, including JSON escapes, before the
+    // serializer can accumulate an oversized digest input.
+    struct BoundedBytes(Vec<u8>);
+    impl std::io::Write for BoundedBytes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > MAX_REVIEW_ROW_BYTES - self.0.len() {
+                return Err(std::io::Error::other("native review observation too large"));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut encoded = BoundedBytes(Vec::new());
+    serde_json::to_writer(&mut encoded, &(super::review_links::REVIEW_ROW_VERSION, &item.guid,
+        item.row, item.ts, body, origin, attachments)).ok()?;
+    Some(encoded.0)
 }
 
 fn review_rows_in_snapshot(
@@ -372,7 +389,7 @@ fn review_rows_in_snapshot(
         if item.from_me || edited || retracted || item.undecodable || plain_len > 64*1024
             || body.is_some_and(|text| text.len() > 64*1024) { continue; }
         let attachments = thread_assets::review_attachments(db, item.row, item.has_attachments)?;
-        let bytes = review_row_bytes(&item, body, &origin, &attachments)?;
+        let Some(bytes) = review_row_bytes(&item, body, &origin, &attachments) else { continue; };
         let digest = format!("{:x}", Sha256::digest(bytes));
         if result.insert(item.guid,digest).is_some() { return Err(HistoryError::Unavailable); }
     }
@@ -1099,6 +1116,41 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn shared_review_row_v2_aggregate_encoded_cap_and_control_unicode_parity() {
+        const SQL: &str = include_str!("../../../../tests/fixtures/review_row_v2.sql");
+        const AGGREGATE: &str = include_str!("../../../../tests/fixtures/review_row_v2_aggregate.sql");
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SQL).unwrap();
+        db.execute_batch(AGGREGATE).unwrap();
+        let guids = ["review-v2-fixture".to_owned()];
+        let digest = || review_rows_in_snapshot(&db, 1, PEER, &guids).unwrap();
+        let bytes = || {
+            let mut stmt = db.prepare(&format!("{ROW} AND m.guid=?2")).unwrap();
+            let mut rows = stmt.query(params![1, &guids[0]]).unwrap();
+            let row = rows.next().unwrap().unwrap();
+            let item = parse(row, PEER).unwrap();
+            let origin: Option<String> = row.get(6).unwrap();
+            let raw = thread_assets::review_attachments(&db, item.row, item.has_attachments).unwrap();
+            review_row_bytes(&item, item.text.as_deref(), &origin, &raw)
+        };
+        let exact = bytes().unwrap();
+        assert_eq!(exact.len(), 512 * 1024);
+        assert_eq!(digest()[&guids[0]], "d4a419ffeae34ede1544307c23ee2669d4dd6f6f6adeb205ffb7c8c40c094192");
+        let text = std::str::from_utf8(&exact).unwrap();
+        assert!(text.contains("\\u0000"));
+        assert!(text.contains("\u{7f}\u{2028}\u{2029}é e\u{301}"));
+        db.execute_batch("UPDATE attachment SET filename=filename||'x' WHERE ROWID=22").unwrap();
+        assert!(bytes().is_none());
+        assert!(digest().is_empty());
+        db.execute_batch("UPDATE attachment SET filename=substr(filename,1,length(filename)-3) WHERE ROWID=22").unwrap();
+        assert_eq!(bytes().unwrap().len(), 512 * 1024 - 2);
+        let before = digest();
+        db.execute_batch("UPDATE attachment SET transfer_name=replace(transfer_name,char(233),char(101,769)) WHERE ROWID=22").unwrap();
+        assert!(!digest().is_empty());
+        assert_ne!(digest(), before);
     }
 
     #[test]

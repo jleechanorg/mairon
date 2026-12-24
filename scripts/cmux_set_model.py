@@ -11,7 +11,12 @@ import sys
 import time
 
 CONFIRM_RE = re.compile(r"Switch model\?")
-DONE_RE = re.compile(r"Set model to ([^\n]+?)(?: and saved| \(|$)")
+DONE_RE = re.compile(r"Set model to ([^\n]+?)(?: and saved| \(|$)", re.M)
+
+
+def since_command(screen, model):
+    """Text after the last echo of our command, so an earlier switch never counts as this one."""
+    return screen.rpartition(f"/model {model}")[2] if f"/model {model}" in screen else ""
 
 
 def needs_confirm(screen):
@@ -24,7 +29,10 @@ def done_model(screen):
 
 
 def _cmux(*args):
-    return subprocess.run(["cmux", *args], capture_output=True, text=True, timeout=20).stdout
+    result = subprocess.run(["cmux", *args], capture_output=True, text=True, timeout=20)
+    if result.returncode:
+        sys.exit(f"cmux {args[0]} failed: {result.stderr.strip() or result.returncode}")
+    return result.stdout
 
 
 def main(argv):
@@ -36,7 +44,7 @@ def main(argv):
     _cmux("send-key", "--force", "--surface", surface, "Return")
     for _ in range(8):
         time.sleep(2)
-        screen = _cmux("read-screen", "--surface", surface, "--lines", "30")
+        screen = since_command(_cmux("read-screen", "--surface", surface, "--lines", "30"), model)
         if needs_confirm(screen):
             _cmux("send-key", "--force", "--surface", surface, "Return")
             continue

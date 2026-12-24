@@ -2,8 +2,7 @@
 """Look up the single owning cmux surface for an area (mairon/surface-owners.json).
 
 Usage: mairon_owner.py <area-substring>   prints matching area -> surface
-       mairon_owner.py --check            exit 1 if any surface name is duplicated across areas
-                                          unless intentionally shared, or an entry is malformed
+       mairon_owner.py --check            exit 1 if an entry is missing surface, workspace or scope
 """
 import json
 import sys

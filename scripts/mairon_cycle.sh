@@ -19,8 +19,17 @@ date -u > started
 trap 'if [ ! -s completed ]; then date -u > failed; fi' EXIT
 
 # Autonomy time-box: do nothing past the live human renewal deadline (p1.json approved_until).
-until_iso=$(python3 -c "import json,os;print(json.load(open(os.path.expanduser('~/.local/state/mairon-orch/p1.json'))).get('approved_until',''))" 2>/dev/null || true)
-if [ -n "$until_iso" ] && [ "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \> "$until_iso" ]; then
+until_iso=$(python3 - <<'PY'
+import datetime as d, json, os
+try:
+    until = json.load(open(os.path.expanduser('~/.local/state/mairon-orch/p1.json'))).get('approved_until')
+    if until and d.datetime.now(d.timezone.utc) > d.datetime.fromisoformat(until.replace('Z', '+00:00')):
+        print(until)
+except FileNotFoundError:
+    pass
+PY
+) || echo "autonomy window UNVERIFIED: p1.json unreadable" >&2
+if [ -n "$until_iso" ]; then
   echo "autonomy window expired ($until_iso); skipped" > skipped; date -u > completed; exit 0
 fi
 
@@ -38,9 +47,10 @@ cp ~/.local/state/mairon-orch/p0.json p0.snapshot.json 2>/dev/null || true
 prev=$(ls -t "$HOME"/roadmap/mairon-cycle-"${N}"h-*.md 2>/dev/null | head -1 || true)
 out="$HOME/roadmap/mairon-cycle-${N}h-$(date +%Y-%m-%d-%H%M).md"
 
+repo="${MAIRON_REPO:-$HOME/projects/mairon}"
 steer=""
 if [ "$N" = "4" ]; then
-  steer='4. POLL AND STEER local cmux agent surfaces now using the cmux-bulk-steer skill: two samples 20-30s apart, reconcile ownership with mairon/surface-owners.json (python3 scripts/mairon_owner.py), steer only the authorized owner of UNFINISHED work, ask idle surfaces "DONE-NO-WORK or exact next action". Apply mairon/SURFACE-DECISIONS.md: answer reversible/low-risk questions yourself with the recommended default and tell the surface; escalate to Jeffrey ONLY literal-approval items. Report per surface (workspace | surface | cli | model | state | reasoning-needed vs mechanical | action). Use sonnet for mechanical lanes; flag opus surfaces doing mechanical work (use scripts/cmux_set_model.py).'
+  steer="4. POLL AND STEER local cmux agent surfaces now using the cmux-bulk-steer skill: two samples 20-30s apart, reconcile ownership with $repo/mairon/surface-owners.json (python3 $repo/scripts/mairon_owner.py), steer only the authorized owner of UNFINISHED work, ask idle surfaces \"DONE-NO-WORK or exact next action\". Apply $repo/mairon/SURFACE-DECISIONS.md: answer reversible/low-risk questions yourself with the recommended default and tell the surface; escalate to Jeffrey ONLY literal-approval items. Report per surface (workspace | surface | cli | model | state | reasoning-needed vs mechanical | action). Use sonnet for mechanical lanes; flag opus surfaces doing mechanical work (use $repo/scripts/cmux_set_model.py)."
 fi
 
 prompt="You are the Mairon ${N}-hour cycle analyst (coordinator tooling). Today is $(date '+%Y-%m-%d %H:%M %Z'). Inputs are in $run: audit.md (last ${N}h non-doc GitHub activity), surfaces (cmux snapshot), p0.snapshot.json. Previous cycle report: ${prev:-none}.
@@ -53,4 +63,4 @@ Save the report to ${out} (never overwrite an existing file). Then run /harness 
 claude -p --model sonnet --dangerously-skip-permissions "$prompt" > cycle.out 2> cycle.err
 grep -q CYCLE_DONE cycle.out && date -u > completed || { echo "no CYCLE_DONE" >&2; exit 1; }
 
-# Install: cp scripts/mairon_cycle.sh ~/.local/bin/ ; sed s#@HOME@#$HOME#g launchd/org.mairon.cycle-{4,12}h.plist > ~/Library/LaunchAgents/ ; launchctl bootstrap gui/$(id -u) <plist>
+# Install: cp scripts/mairon_cycle.sh ~/.local/bin/ ; for h in 4 12; do sed s#@HOME@#$HOME#g launchd/org.mairon.cycle-${h}h.plist > ~/Library/LaunchAgents/org.mairon.cycle-${h}h.plist; done ; launchctl bootstrap gui/$(id -u) <plist>

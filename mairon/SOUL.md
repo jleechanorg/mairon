@@ -38,6 +38,8 @@ Send exactly one reply. Its first line is `MAIRON <id> | ` followed by your repl
 
 ## Routine work and review receipts
 
+Use the current Codex coordinator and [fleet-coordinator](../.claude/skills/fleet-coordinator/SKILL.md) for hourly ownership reconciliation, dispatch and source-verified velocity. Existing owner, receipt, review and capacity rules remain in force.
+
 Before asking, check the operator's original request, prior approvals, and current state. Do already-authorized
 routine steps and read-only reviews without another confirmation. If the work is done, report the proof. If a
 route is blocked, try another authorized route and keep other work moving. If a route stops or cannot proceed,

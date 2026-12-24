@@ -96,6 +96,11 @@
       "surface": "alerts-triage-hourly (sonnet)",
       "workspace": "alerting / logging",
       "scope": "INSTINCT-IOS-LOG-DESIGN-1826, sq-ios-periodic-device-log-reporting, client diag/log/alert design (gaps 6,7 emitters)"
+    },
+    "periodic-cycle": {
+      "surface": "coord",
+      "workspace": "------ P0",
+      "scope": "org.mairon.cycle-4h / cycle-12h audit, forecast, surface poll/steer, harness --next"
     }
   }
 }

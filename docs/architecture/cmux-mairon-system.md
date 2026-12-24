@@ -61,9 +61,9 @@ Workspaces are ordered top-to-bottom by urgency so operators and agents can scan
 
 Running release gates, feature tracking, and cloud-agent health inside a single long LLM conversation leads to stale summaries and silent background expirations after context compaction. We split coordination into **two focused LLM orchestrators**, **one cloud-health orchestrator**, and **one deterministic zero-LLM watchdog**:
 
-- **Release & Priority 0 coordinator:** owns release gates, high-priority fixes, merge holds, and human escalations.
-- **Priority 1 coordinator:** owns secondary roadmap tracks and dispatches unclaimed work to high-capacity cloud agents first.
-- **Cloud health & saturation coordinator:** keeps remote agent schedules, heartbeats, and mesh networking (such as Tailscale) healthy.
+- **Release & Priority 0 coordinator:** live surface `------ P0` / `coord`. Owns release gates, high-priority fixes, merge holds, local Mac work, and human escalations.
+- **Priority 1 coordinator:** live surface `------ P0` / `mairon p1`. Owns secondary roadmap tracks and dispatches unclaimed work to high-capacity cloud agents first.
+- **Cloud health & saturation coordinator:** live surface `------ P0` / `cloud sat`. Keeps remote agent schedules, heartbeats, and mesh networking (such as Tailscale) healthy.
 - **Deterministic watchdog:** [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py), scheduled via [`launchd/org.mairon.watchdog.plist`](../../launchd/org.mairon.watchdog.plist) every 600 seconds. It makes **zero LLM calls**, never prints secrets or URLs, never edits agent configs, and never performs broad process kills. Tests live in [`tests/test_mairon_watchdog.py`](../../tests/test_mairon_watchdog.py).
 
 ```mermaid

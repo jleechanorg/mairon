@@ -62,13 +62,18 @@
       "workspace": "payments",
       "scope": "payments/subscriptions readiness; Prod sales OFF hold"
     },
+    "p0-coord": {
+      "surface": "coord",
+      "workspace": "------ P0",
+      "scope": "P0 coordinator: drive P0 and local work on this computer; does not own P1 cloud dispatch"
+    },
     "fleet-orchestration-p1": {
       "surface": "mairon p1",
       "workspace": "------ P0",
       "scope": "owns ALL P1 and cloud productivity: dispatch+refill of Dots, G1-G3, Instinct, Duet, and Muse; seats.json collector; dispatch receipts; activity.js approve; watchdog alerts"
     },
     "cloud-seat-health": {
-      "surface": "cloud-sat-orch (helium)",
+      "surface": "cloud sat",
       "workspace": "------ P0",
       "scope": "reachability/auth only (tailscale, dot-door, logins); reads seats.json; does not judge HEALTHY or dispatch"
     },

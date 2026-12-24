@@ -6,6 +6,7 @@ Durable notes from the Cursor CLI P0 takeover on 2026-12-24. These belong in the
 
 - This session is **P0 `coord`**: drive P0 work and local work on this computer.
 - **P1** goes to `------ P0` / `mairon p1`. That lane uses cloud agents first.
+- **Cloud sat** is `------ P0` / `cloud sat`. It owns cloud-seat health, not P0/P1 dispatch.
 - Keep **`pet`** and **`2d + autobattle`** local, including `donut-web-github`.
 - Canonical rule: `mairon/SOUL.md` line 198. Owner map: `mairon/surface-owners.json`.
 

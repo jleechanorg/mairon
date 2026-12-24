@@ -274,9 +274,9 @@ const NudgeMode = (() => {
     return clean;
   }
 
-  // Editors re-render line breaks and add zero-width characters, so compare without whitespace.
+  // Editors re-render line breaks as other whitespace and add zero-width characters.
   function pendingTextKey(text) {
-    return String(text || '').replace(/[\s\u200b-\u200d\u2060]+/g, '');
+    return String(text || '').replace(/[\u200b-\u200d\u2060]/g, '').replace(/\s+/g, ' ').trim();
   }
 
   function livePending(entry, now) {
@@ -442,10 +442,11 @@ const NudgeMode = (() => {
   // Writes the composer and sends, then verifies the site actually accepted the message
   // (the composer clears). Returns { ok, method?, reason?, recovered? }.
   // options.pending (scheduled nudges and Send now) lets a leftover own nudge be submitted once:
+  //   owns(text): true if the text is ours
   //   claim(text): null if the text is not ours, else { ok } once the attempt is saved
   //   save(text): remember the text we are about to write
   //   forget(): drop it when nothing was written
-  //   active(): false once another chat is open
+  //   active(): false once another chat is open or an automatic send is no longer wanted
   async function sendMessage(options, text) {
     const opts = options || {};
     const pending = opts.pending || null;
@@ -455,11 +456,16 @@ const NudgeMode = (() => {
     const leftover = composerText(composer);
     if (leftover) {
       // Never overwrite or send an unsent draft the user is typing.
-      const claimed = pending ? await pending.claim(leftover) : null;
-      if (!claimed) return { ok: false, reason: 'composer draft' };
-      if (!claimed.ok) return { ok: false, reason: 'stuck composer' };
+      const draft = { ok: false, reason: 'composer draft' };
+      if (!pending || !pending.owns(leftover)) return draft;
       const unchanged = () => composer.isConnected && pending.active() && composerText(composer) === leftover;
-      const result = await submitComposer(opts, composer, unchanged);
+      // Wait for the button first, so the one attempt is only used when we are about to press.
+      const button = await whenSendEnabled(opts, 3500);
+      if (!unchanged()) return draft;
+      const claimed = await pending.claim(leftover);
+      if (!claimed) return draft;
+      if (!claimed.ok) return { ok: false, reason: 'stuck composer' };
+      const result = await submitComposer(composer, button, opts, unchanged);
       return { ...result, recovered: true };
     }
     if (pending) {
@@ -472,15 +478,14 @@ const NudgeMode = (() => {
       }
     }
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
-    return submitComposer(opts, composer, () => true);
+    // The Send button may be disabled for a tick after the input event.
+    return submitComposer(composer, await whenSendEnabled(opts, 3500), opts, () => true);
   }
 
-  // Submit what is in the composer. mayPress is checked right before every press, because the
-  // user can type or change chats while we wait.
-  async function submitComposer(opts, composer, mayPress) {
+  // Submit what is in the composer, Send button first. Recovery passes mayPress, checked right
+  // before every press, because the user can type or change chats while we wait.
+  async function submitComposer(composer, button, opts, mayPress) {
     const changed = { ok: false, reason: 'composer draft' };
-    // Try the Send button first (it may be disabled for a tick after the input event).
-    const button = await whenSendEnabled(opts, 3500);
     if (!mayPress()) return changed;
     if (button) {
       try { button.click(); } catch (e) { /* fall through */ }
@@ -510,7 +515,8 @@ const NudgeMode = (() => {
     let lastAtByKey = {};
     let pendingByKey = {};
     let sending = false;
-    let emptySeen = null;
+    let emptySeen = null; // { pk, sent, at, gone }: this tab's composer is empty for that fingerprint
+    let heldAt = 0; // `at` of the last leftover seen in this tab's composer
     let loaded = false;
     let timer = null;
 
@@ -586,6 +592,12 @@ const NudgeMode = (() => {
       return livePending(entry, Date.now()) ? entry : null;
     }
 
+    // Still this tab's leftover. Other tabs share the fingerprint, so an empty composer here says
+    // nothing about theirs: remember it locally and leave the stored entry alone.
+    function goneHere(pk, entry) {
+      return !!(emptySeen && emptySeen.gone && emptySeen.pk === pk && emptySeen.sent === entry.at);
+    }
+
     function matchesPending(entry, text) {
       const key = pendingTextKey(text);
       return !!(entry && key && key === pendingTextKey(entry.text));
@@ -594,7 +606,12 @@ const NudgeMode = (() => {
     // True when text is this chat's own unsent nudge, so callers need not treat it as a human
     // draft. False while a send is in flight, because that text is still being submitted.
     function isOwnLeftover(text) {
-      return !sending && matchesPending(livePendingFor(activePageKey(currentContext())), text);
+      return !sending && ownsText(activePageKey(currentContext()), text);
+    }
+
+    function ownsText(pk, text) {
+      const entry = livePendingFor(pk);
+      return matchesPending(entry, text) && !goneHere(pk, entry);
     }
 
     async function forgetPending(pk) {
@@ -602,30 +619,44 @@ const NudgeMode = (() => {
       try { await updatePending((map) => { delete map[pk]; }); } catch (_) {}
     }
 
-    // Look at the open chat's fingerprint: true when its leftover should be submitted now. Once
-    // the composer has stayed empty the leftover is gone, so the same words later are a human's.
+    // Look at the open chat's fingerprint: true when its leftover should be submitted now, with a
+    // Send button ready to take it. Once the composer has stayed empty the leftover is gone, so
+    // the same words later are a human's.
     function recoveryDue(ctx, pk) {
       const entry = livePendingFor(pk);
       const composer = entry && firstVisible(ctx.composerSelectors || DEFAULT_COMPOSER_SELECTORS);
+      if (emptySeen && !emptySeen.gone && !composer) emptySeen = null;
+      if (!composer || goneHere(pk, entry)) return false;
       const now = Date.now();
-      if (!composer || composerText(composer)) {
-        emptySeen = null;
-      } else if (!emptySeen || emptySeen.pk !== pk) {
-        emptySeen = { pk, at: now };
-      } else if (now - emptySeen.at >= EMPTY_SETTLE_MS) {
-        emptySeen = null;
-        forgetPending(pk);
+      if (!composerText(composer)) {
+        if (!emptySeen || emptySeen.pk !== pk || emptySeen.sent !== entry.at) emptySeen = { pk, sent: entry.at, at: now, gone: false };
+        else if (now - emptySeen.at >= EMPTY_SETTLE_MS) {
+          emptySeen.gone = true;
+          if (heldAt === entry.at) forgetPending(pk); // the leftover was in this tab, so no other tab needs it
+        }
+        return false;
       }
-      return !!composer && settings.enabled && entry.attempts === 1 && now - entry.at >= RECOVERY_DELAY_MS
-        && matchesPending(entry, composerText(composer));
+      emptySeen = null;
+      if (!matchesPending(entry, composerText(composer))) return false;
+      heldAt = entry.at;
+      return settings.enabled && entry.attempts === 1 && now - entry.at >= RECOVERY_DELAY_MS
+        && !!firstVisible(ctx.sendButtonSelectors || DEFAULT_SEND_SELECTORS);
+    }
+
+    // Our leftover still has its attempt: a due nudge waits for recoveryDue rather than spend it early.
+    function recoveryWaiting(ctx, pk) {
+      const entry = livePendingFor(pk);
+      const composer = entry && entry.attempts === 1 && firstVisible(ctx.composerSelectors || DEFAULT_COMPOSER_SELECTORS);
+      return !!composer && ownsText(pk, composerText(composer));
     }
 
     // One nudge for this chat: send the text, or submit our own leftover instead.
-    async function sendNudge(ctx, pk, text) {
+    async function sendNudge(ctx, pk, text, automatic) {
       if (sending) return { ok: false, reason: 'send in progress' };
       sending = true;
       try {
         const pending = {
+          owns: (leftover) => ownsText(pk, leftover),
           claim: async (leftover) => {
             let own = false;
             try {
@@ -644,13 +675,15 @@ const NudgeMode = (() => {
             try { await updatePending((map) => { map[pk] = { text: value, at: Date.now(), attempts: 1 }; }); } catch (_) {}
           },
           forget: () => forgetPending(pk),
-          active: () => activePageKey(currentContext()) === pk,
+          active: () => activePageKey(currentContext()) === pk && (!automatic || settings.enabled),
         };
         const result = await sendMessage({ ...ctx, pending }, text);
         if (result.ok) {
           await forgetPending(pk);
           await recordSent(pk);
         }
+        const left = livePendingFor(pk);
+        if (left && !result.ok && result.reason === 'send not confirmed') heldAt = left.at;
         return result;
       } finally { sending = false; }
     }
@@ -663,8 +696,9 @@ const NudgeMode = (() => {
     function check() {
       if (!loaded || sending) return;
       const ctx = currentContext();
-      if (!urlAllowed(ctx)) return;
       const pk = activePageKey(ctx);
+      if (emptySeen && !emptySeen.gone && emptySeen.pk !== pk) emptySeen = null; // left the chat
+      if (!urlAllowed(ctx)) return;
       if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk })) return;
       const currentLast = readLastAt(pk);
       if (!currentLast) {
@@ -672,12 +706,16 @@ const NudgeMode = (() => {
         writeLastAt(pk, Date.now());
         return;
       }
-      if (due(settings, currentLast, Date.now())) {
+      if (recoveryDue(ctx, pk)) {
+        // A recovered nudge is this interval's nudge.
+        sendNudge(ctx, pk, livePendingFor(pk).text, true).then((result) => {
+          if (result.ok) writeLastAt(pk, Date.now());
+        }).catch(() => {});
+      } else if (due(settings, currentLast, Date.now())) {
         writeLastAt(pk, Date.now());
+        if (recoveryWaiting(ctx, pk)) return; // the leftover is this interval's nudge
         // No visible toast: the sent message itself (in the chat) is the feedback.
-        sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk })).catch(() => {});
-      } else if (recoveryDue(ctx, pk)) {
-        sendNudge(ctx, pk, livePendingFor(pk).text).catch(() => {});
+        sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk }), true).catch(() => {});
       }
     }
 

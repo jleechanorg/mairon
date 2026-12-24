@@ -13,3 +13,9 @@ step-3 cleanup, restart or /compact at memory warning, mechanical rebase/CI choi
 Batch the genuine human-only items into ONE message listing the exact phrase needed. A surface idle
 with a question for more than 30 minutes is a coord miss: the 4h cycle (scripts/mairon_cycle.sh 4)
 polls every surface, answers decidable questions, and escalates only the literal-approval items.
+
+## CPU routing (Jeffrey 10:54 PT Dec 24)
+Measure Mac CPU idle (top -l 2, second sample; never load average) before heavy work (full test
+suites, builds, real-model runs, large CI reproductions). Below 25% idle, run it on Linux
+(jeff-ubuntu) with /lm (mirror the branch and continue) or /lr; below 10% start no new heavy Mac
+lane. Check Linux idle first (disk is 95% full there: use scratch leases, clean up after).

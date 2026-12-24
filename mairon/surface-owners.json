@@ -106,6 +106,11 @@
       "surface": "Grok Alerting (cloud bot c2149087-0d73-4ecd-867d-3eed822c7ec2)",
       "workspace": "cloud (not a cmux surface)",
       "scope": "runtime stall heartbeat, tiered alerts, backend latency alerting, orch-sd25 gaps; branch feat/runtime-stall-heartbeat-and-tiered-alerts on wa#13037"
+    },
+    "mairon-repo-cleanliness": {
+      "surface": "mairon-cs (tmux session on jeff-ubuntu, claude sonnet)",
+      "workspace": "linux (not a cmux surface)",
+      "scope": "/ponytail + /cs whole-repo cleanliness of jleechanorg/mairon; report mairon-cs-clean-2026-12-24.md"
     }
   }
 }

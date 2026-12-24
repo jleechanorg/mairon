@@ -2,6 +2,8 @@
 
 Use this after a machine restart, cmux restart, or lost coordinator tabs. The source of truth is this repository, not `~/.local/state` and not old numeric surface ids.
 
+If `~/Library/LaunchAgents` or `~/.local/state` may be gone (Mac reboot / fresh login), first run [restart-rebuild.md](restart-rebuild.md) to restore the tracked launchd jobs and the main-tracking checkout.
+
 ## Three roles
 
 | Role | Live surface name | Workspace | Brief |

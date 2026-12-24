@@ -38,8 +38,12 @@ DEFAULT_CMUX_TARGETS = (
 APPROVED_SOON_MINUTES = 60
 RECEIPT_MAX_AGE_MINUTES = 40
 ORCH_MAX_AGE_MINUTES = 60
+NEEDS_APPROVAL_STUCK_COUNT = 3
+FLATLINE_MIN_COUNT = 6
+FLATLINE_MIN_SPAN_MINUTES = 60
 MAX_SNAPSHOT_BYTES = 1024
 SUBPROCESS_TIMEOUT_S = 10
+ENV_GEMINI_RECEIPTS_PATHS = ("MAIRON_GEMINI_RECEIPTS_PATH", "GEMINI_RECEIPTS_PATH")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -114,6 +118,122 @@ def check_gemini_receipts(
     if now - ts > timedelta(minutes=max_age_minutes):
         return ["gemini_receipts_stale"], age_min
     return [], age_min
+
+
+def resolve_receipts_path(
+    gemini_dir: Path, receipts_path: Path | None = None
+) -> Path:
+    """Resolve the Gemini receipts.jsonl path with arg and env overrides."""
+    if receipts_path is not None:
+        return receipts_path
+    for env_name in ENV_GEMINI_RECEIPTS_PATHS:
+        override = os.environ.get(env_name, "").strip()
+        if override:
+            return Path(override)
+    return gemini_dir / "receipts.jsonl"
+
+
+def _as_non_bool_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def parse_valid_gemini_receipts(
+    path: Path,
+) -> dict[str, list[tuple[datetime, int, dict[str, Any]]]]:
+    """Parse receipts.jsonl into per-agent chronological lists of valid entries."""
+    if not path.is_file():
+        return {}
+    try:
+        raw_lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {}
+
+    by_agent: dict[str, list[tuple[datetime, int, dict[str, Any]]]] = {}
+    for idx, line in enumerate(raw_lines):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            entry = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        agent = entry.get("agent")
+        if not isinstance(agent, str) or not agent.strip():
+            continue
+        ts = parse_iso_utc(entry.get("time"))
+        if ts is None:
+            continue
+        by_agent.setdefault(agent.strip(), []).append((ts, idx, entry))
+
+    for entries in by_agent.values():
+        entries.sort(key=lambda item: (item[0], item[1]))
+    return by_agent
+
+
+def check_gemini_receipt_trends(
+    path: Path,
+    *,
+    stuck_count: int = NEEDS_APPROVAL_STUCK_COUNT,
+    flatline_count: int = FLATLINE_MIN_COUNT,
+    flatline_min_span_minutes: int = FLATLINE_MIN_SPAN_MINUTES,
+) -> tuple[list[str], dict[str, dict[str, int]], dict[str, dict[str, int]]]:
+    """Check receipts.jsonl for consecutive stuck Needs-approval and flatline active counts."""
+    by_agent = parse_valid_gemini_receipts(path)
+    alerts: list[str] = []
+    stuck_detail: dict[str, dict[str, int]] = {}
+    flatline_detail: dict[str, dict[str, int]] = {}
+    min_span = timedelta(minutes=flatline_min_span_minutes)
+
+    for agent, entries in sorted(by_agent.items()):
+        readable_entries = [
+            item for item in entries if item[2].get("action") != "unverified"
+        ]
+        if len(readable_entries) >= stuck_count:
+            latest_stuck = readable_entries[-stuck_count:]
+            counts = [
+                (
+                    _as_non_bool_int(item[2].get("needsApprovalFound")),
+                    _as_non_bool_int(item[2].get("needsApprovalRemaining")),
+                )
+                for item in latest_stuck
+            ]
+            if all(
+                found is not None and found > 0 and remaining is not None and remaining > 0
+                for found, remaining in counts
+            ):
+                last_found, last_remaining = counts[-1]
+                assert last_found is not None and last_remaining is not None
+                stuck_detail[agent] = {
+                    "found": last_found,
+                    "remaining": last_remaining,
+                }
+
+        active_reads: list[tuple[datetime, int]] = []
+        for ts, _, entry in readable_entries:
+            active_val = _as_non_bool_int(entry.get("active"))
+            if active_val is not None:
+                active_reads.append((ts, active_val))
+
+        if len(active_reads) >= flatline_count:
+            latest_reads = active_reads[-flatline_count:]
+            active_values = {val for _, val in latest_reads}
+            span = latest_reads[-1][0] - latest_reads[0][0]
+            if len(active_values) == 1 and span >= min_span:
+                alerts.append(f"gemini_flatline:{agent}")
+                flatline_detail[agent] = {
+                    "active": latest_reads[-1][1],
+                    "reads": len(latest_reads),
+                    "span_min": int(span.total_seconds() // 60),
+                }
+
+    if stuck_detail:
+        alerts.append("gemini_needs_approval_stuck")
+
+    return alerts, stuck_detail, flatline_detail
 
 
 def check_orch_file(
@@ -324,6 +444,7 @@ def run_watchdog(
     *,
     orch_dir: Path = DEFAULT_ORCH_DIR,
     gemini_dir: Path = DEFAULT_GEMINI_DIR,
+    receipts_path: Path | None = None,
     snapshot_path: Path | None = None,
     launchd_labels: Sequence[str] = DEFAULT_LAUNCHD_LABELS,
     cmux_targets: Sequence[str] = DEFAULT_CMUX_TARGETS,
@@ -335,14 +456,20 @@ def run_watchdog(
 ) -> tuple[dict[str, Any], bytes, str | None]:
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     snap_path = snapshot_path or (orch_dir / "watchdog.json")
+    resolved_receipts_path = resolve_receipts_path(gemini_dir, receipts_path)
     effective_notify = notify_on_change or notify_cmux_enabled
 
     alerts: list[str] = []
     cfg_alerts, approved_min = check_gemini_config(gemini_dir / "config.json", ts)
     alerts.extend(cfg_alerts)
 
-    rcpt_alerts, receipt_age_min = check_gemini_receipts(gemini_dir / "receipts.jsonl", ts)
+    rcpt_alerts, receipt_age_min = check_gemini_receipts(resolved_receipts_path, ts)
     alerts.extend(rcpt_alerts)
+
+    trend_alerts, stuck_detail, flatline_detail = check_gemini_receipt_trends(
+        resolved_receipts_path
+    )
+    alerts.extend(trend_alerts)
 
     orch_age_min: dict[str, int | None] = {}
     for name in DEFAULT_ORCH_NAMES:
@@ -368,6 +495,8 @@ def run_watchdog(
         "checks": {
             "approved_until_min": approved_min,
             "receipt_age_min": receipt_age_min,
+            "needs_approval_stuck": stuck_detail,
+            "gemini_flatline": flatline_detail,
             "orch_age_min": orch_age_min,
             "tailscale": ts_status,
             "launchd": ld_status,
@@ -415,6 +544,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory holding gemini-agent config.json and receipts.jsonl.",
     )
     parser.add_argument(
+        "--receipts-path",
+        type=Path,
+        default=None,
+        help="Override path to gemini-agent receipts.jsonl (or set MAIRON_GEMINI_RECEIPTS_PATH).",
+    )
+    parser.add_argument(
         "--snapshot",
         type=Path,
         default=None,
@@ -451,6 +586,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _, payload, message = run_watchdog(
         orch_dir=args.orch_dir,
         gemini_dir=args.gemini_dir,
+        receipts_path=args.receipts_path,
         snapshot_path=args.snapshot,
         cmux_targets=targets,
         dry_run=args.dry_run,

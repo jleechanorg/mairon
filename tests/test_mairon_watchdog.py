@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
@@ -259,6 +261,250 @@ class MaironWatchdogTests(unittest.TestCase):
             runner=runner,
         )
         self.assertEqual(set(snap["alerts"]), {"launchd_unavailable", "tailscale_unavailable"})
+
+    def _write_receipts(self, lines: list[str | dict], path: Path | None = None) -> Path:
+        target = path or (self.gemini_dir / "receipts.jsonl")
+        encoded = [ln if isinstance(ln, str) else json.dumps(ln) for ln in lines]
+        target.write_text("\n".join(encoded) + "\n", encoding="utf-8")
+        return target
+
+    def test_needs_approval_stuck_fires_and_includes_details(self) -> None:
+        self._seed_healthy()
+        lines = [
+            {
+                "time": (self.now - timedelta(minutes=50)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 11,
+                "action": "observe",
+                "needsApprovalFound": 4,
+                "approvedCount": 0,
+                "needsApprovalRemaining": 4,
+                "approvalAction": "dry_run",
+            },
+            {
+                "time": (self.now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 12,
+                "action": "observe",
+                "needsApprovalFound": 4,
+                "approvedCount": 0,
+                "needsApprovalRemaining": 4,
+                "approvalAction": "dry_run",
+            },
+            {
+                "time": (self.now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 13,
+                "action": "observe",
+                "needsApprovalFound": 5,
+                "approvedCount": 0,
+                "needsApprovalRemaining": 5,
+                "approvalAction": "dry_run",
+            },
+        ]
+        self._write_receipts(lines)
+        snap, payload, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertIn("gemini_needs_approval_stuck", snap["alerts"])
+        self.assertEqual(snap["checks"]["needs_approval_stuck"], {"G1": {"found": 5, "remaining": 5}})
+        self.assertLess(len(payload), 1024)
+
+    def test_needs_approval_clears_when_approved_count_resolves_remaining(self) -> None:
+        self._seed_healthy()
+        lines = [
+            {
+                "time": (self.now - timedelta(minutes=50)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 11,
+                "needsApprovalFound": 4,
+                "approvedCount": 0,
+                "needsApprovalRemaining": 4,
+            },
+            {
+                "time": (self.now - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 11,
+                "needsApprovalFound": 4,
+                "approvedCount": 0,
+                "needsApprovalRemaining": 4,
+            },
+            {
+                "time": (self.now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 11,
+                "needsApprovalFound": 4,
+                "approvedCount": 4,
+                "needsApprovalRemaining": 0,
+            },
+        ]
+        self._write_receipts(lines)
+        snap, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertNotIn("gemini_needs_approval_stuck", snap["alerts"])
+        self.assertEqual(snap["checks"]["needs_approval_stuck"], {})
+
+    def test_old_receipts_without_needs_approval_fields_do_not_crash(self) -> None:
+        self._seed_healthy()
+        lines = [
+            {
+                "time": (self.now - timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 1,
+                "action": "observe",
+            },
+            {
+                "time": (self.now - timedelta(minutes=25)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 2,
+                "action": "observe",
+                "needsApprovalFound": 2,
+                "needsApprovalRemaining": 2,
+            },
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 3,
+                "action": "observe",
+                "needsApprovalFound": 2,
+                "needsApprovalRemaining": 2,
+            },
+        ]
+        self._write_receipts(lines)
+        snap, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertTrue(snap["ok"])
+        self.assertEqual(snap["alerts"], [])
+
+    def test_flatline_fires_at_six_identical_over_60m_and_per_agent_isolation(self) -> None:
+        self._seed_healthy()
+        lines = []
+        for idx, minutes_ago in enumerate([105, 85, 65, 45, 25, 5]):
+            ts = (self.now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            lines.append({"time": ts, "agent": "G1", "active": 11, "action": "observe"})
+            lines.append({"time": ts, "agent": "G2", "active": 100, "action": "observe"})
+            lines.append({"time": ts, "agent": "G3", "active": idx + 1, "action": "observe"})
+        self._write_receipts(lines)
+        snap, payload, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertEqual(
+            set(snap["alerts"]),
+            {"gemini_flatline:G1", "gemini_flatline:G2"},
+        )
+        self.assertEqual(snap["checks"]["gemini_flatline"]["G1"]["active"], 11)
+        self.assertEqual(snap["checks"]["gemini_flatline"]["G2"]["active"], 100)
+        self.assertNotIn("G3", snap["checks"]["gemini_flatline"])
+        self.assertLess(len(payload), 1024)
+
+    def test_flatline_does_not_fire_for_five_varying_or_short_span(self) -> None:
+        self._seed_healthy()
+        # 5 identical spanning 80 minutes -> must NOT fire
+        five_lines = [
+            {
+                "time": (self.now - timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 11,
+            }
+            for m in [85, 65, 45, 25, 5]
+        ]
+        # 6 varying spanning 100 minutes -> must NOT fire
+        varying_lines = [
+            {
+                "time": (self.now - timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G2",
+                "active": 10 if i != 2 else 11,
+            }
+            for i, m in enumerate([105, 85, 65, 45, 25, 5])
+        ]
+        # 6 identical spanning 50 minutes (<60 min) -> must NOT fire
+        short_span_lines = [
+            {
+                "time": (self.now - timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G3",
+                "active": 1,
+            }
+            for m in [55, 45, 35, 25, 15, 5]
+        ]
+        self._write_receipts(five_lines + varying_lines + short_span_lines)
+        snap, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertEqual(snap["alerts"], [])
+
+    def test_flatline_skips_null_unverified_and_tolerates_junk_and_missing(self) -> None:
+        self._seed_healthy()
+        # Missing receipts file tolerated by trend checker and run_watchdog
+        missing_path = self.root / "nonexistent-receipts.jsonl"
+        alerts, stuck, flat = wd.check_gemini_receipt_trends(missing_path)
+        self.assertEqual((alerts, stuck, flat), ([], {}, {}))
+
+        # All-null/unverified receipts must NOT fire flatline
+        null_only = [
+            {
+                "time": (self.now - timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": None,
+                "action": "unverified",
+            }
+            for m in [120, 100, 80, 60, 40, 20, 5]
+        ]
+        custom_path = self.root / "custom-receipts.jsonl"
+        self._write_receipts(null_only, path=custom_path)
+        alerts, _, _ = wd.check_gemini_receipt_trends(custom_path)
+        self.assertEqual(alerts, [])
+
+        # Interleaved junk lines + null/unverified receipts around 6 valid identical reads
+        mixed_lines: list[str | dict] = [
+            "not-json-at-all",
+            "[1, 2, 3]",
+            {"time": "bad-time", "agent": "G1", "active": 11},
+            {"time": (self.now - timedelta(minutes=100)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": 11},
+            {"time": (self.now - timedelta(minutes=80)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": 11},
+            {"time": (self.now - timedelta(minutes=70)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": None, "action": "unverified"},
+            {"time": (self.now - timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": 11},
+            "{corrupt json",
+            {"time": (self.now - timedelta(minutes=40)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": 11},
+            {"time": (self.now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": 11},
+            {"time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"), "agent": "G1", "active": 11},
+        ]
+        self._write_receipts(mixed_lines, path=custom_path)
+
+        # Verify both explicit receipts_path arg and env override
+        snap_arg, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            receipts_path=custom_path,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertIn("gemini_flatline:G1", snap_arg["alerts"])
+
+        with mock.patch.dict(os.environ, {"MAIRON_GEMINI_RECEIPTS_PATH": str(custom_path)}):
+            snap_env, _, _ = wd.run_watchdog(
+                orch_dir=self.orch_dir,
+                gemini_dir=self.gemini_dir,
+                now=self.now,
+                runner=FakeRunner(),
+            )
+        self.assertIn("gemini_flatline:G1", snap_env["alerts"])
 
 
 if __name__ == "__main__":

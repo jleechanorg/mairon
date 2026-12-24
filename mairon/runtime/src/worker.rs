@@ -246,7 +246,7 @@ fn execute(
     } else {
         result.1
     };
-    let output: String = output.chars().take(8192).collect();
+    let output = tail_chars(&output, 8192);
     match result.0.and_then(|status| status.code()) {
         Some(0) => Ok(ExecutionOutcome::Complete { exit: 0, output }),
         Some(exit) => Ok(ExecutionOutcome::Failed {
@@ -433,4 +433,19 @@ fn cancellation_stops_the_entire_job_process_group() {
         thread::sleep(Duration::from_millis(10));
     }
     fs::remove_dir_all(directory).unwrap();
+}
+
+/// Failures print at the end of a log, so keep the end.
+fn tail_chars(text: &str, limit: usize) -> String {
+    let skip = text.chars().count().saturating_sub(limit);
+    text.chars().skip(skip).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tail_chars_keeps_the_end_of_a_long_log() {
+        assert_eq!(super::tail_chars("é-start-FAILED", 6), "FAILED");
+        assert_eq!(super::tail_chars("ok", 6), "ok");
+    }
 }

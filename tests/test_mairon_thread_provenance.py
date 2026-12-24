@@ -474,7 +474,7 @@ class SharedReviewRowV2Tests(unittest.TestCase):
         from mairon_thread import ChatUnavailable, ROW, ThreadReader
         from mairon_thread_provenance import review_row_bytes, review_row_revision
 
-        fixtures = Path(__file__).parent / "fixtures"
+        fixtures = Path(__file__).parent.parent / "mairon/runtime/tests/fixtures"
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
@@ -522,7 +522,7 @@ class SharedReviewRowV2Tests(unittest.TestCase):
         from mairon_thread import ROW, ThreadReader
         from mairon_thread_provenance import review_row_bytes, review_row_revision
 
-        fixtures = Path(__file__).parent / "fixtures"
+        fixtures = Path(__file__).parent.parent / "mairon/runtime/tests/fixtures"
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
@@ -558,7 +558,7 @@ class SharedReviewRowV2Tests(unittest.TestCase):
         from mairon_thread import ChatUnavailable, ROW, ThreadReader
         from mairon_thread_provenance import review_row_bytes, review_row_revision
 
-        fixtures = Path(__file__).parent / "fixtures"
+        fixtures = Path(__file__).parent.parent / "mairon/runtime/tests/fixtures"
         expected = (fixtures / "review_row_v2.json").read_bytes()
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)

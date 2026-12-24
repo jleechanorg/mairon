@@ -1137,8 +1137,8 @@ mod tests {
 
     #[test]
     fn shared_review_row_v2_core_sqlite_bounds_and_timestamp_parity() {
-        const SQL: &str = include_str!("../../../../tests/fixtures/review_row_v2.sql");
-        const BOUNDS: &str = include_str!("../../../../tests/fixtures/review_row_v2_bounds.sql");
+        const SQL: &str = include_str!("../../tests/fixtures/review_row_v2.sql");
+        const BOUNDS: &str = include_str!("../../tests/fixtures/review_row_v2_bounds.sql");
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(SQL).unwrap();
         db.execute_batch(BOUNDS).unwrap();
@@ -1156,8 +1156,8 @@ mod tests {
 
     #[test]
     fn shared_review_row_v2_aggregate_encoded_cap_and_control_unicode_parity() {
-        const SQL: &str = include_str!("../../../../tests/fixtures/review_row_v2.sql");
-        const AGGREGATE: &str = include_str!("../../../../tests/fixtures/review_row_v2_aggregate.sql");
+        const SQL: &str = include_str!("../../tests/fixtures/review_row_v2.sql");
+        const AGGREGATE: &str = include_str!("../../tests/fixtures/review_row_v2_aggregate.sql");
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(SQL).unwrap();
         db.execute_batch(AGGREGATE).unwrap();
@@ -1191,8 +1191,8 @@ mod tests {
 
     #[test]
     fn shared_review_row_v2_attachment_bytes_and_invalid_native_controls() {
-        const SQL: &str = include_str!("../../../../tests/fixtures/review_row_v2.sql");
-        const EXPECTED: &[u8] = include_bytes!("../../../../tests/fixtures/review_row_v2.json");
+        const SQL: &str = include_str!("../../tests/fixtures/review_row_v2.sql");
+        const EXPECTED: &[u8] = include_bytes!("../../tests/fixtures/review_row_v2.json");
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(SQL).unwrap();
         let guids = ["review-v2-fixture".to_owned()];

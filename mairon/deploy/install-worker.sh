@@ -11,14 +11,14 @@ case "$(uname)" in
     peer=${1:?supply the SSH alias of the Linux queue}
     [[ "$peer" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
     plist="$HOME/Library/LaunchAgents/$unit.plist"
-    [[ ! -e "$plist" ]]
+    [[ ! -e "$plist" ]] || { echo "not replacing existing $plist" >&2; exit 1; }
     ;;
   Linux)
-    [[ ! -e "$HOME/.config/systemd/user/mairon.service" ]]
+    [[ ! -e "$HOME/.config/systemd/user/mairon.service" ]] || { echo "mairon.service already installed; not replacing it" >&2; exit 1; }
     ;;
   *) exit 2 ;;
 esac
-[[ ! -e "$app" ]]
+[[ ! -e "$app" ]] || { echo "not installing over existing $app" >&2; exit 1; }
 cargo build --release --locked --manifest-path runtime/Cargo.toml
 mkdir -p "$app/bin" "$app/runtime" "$state"
 cp -R runtime/{Cargo.toml,Cargo.lock,src,tests} "$app/runtime/"

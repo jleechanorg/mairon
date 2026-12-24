@@ -65,12 +65,12 @@
     "fleet-orchestration-p1": {
       "surface": "p1-orch (helium)",
       "workspace": "------ P0",
-      "scope": "jlc-wa/jlc-mini seats, activity.js auto-approve, watchdog alerts"
+      "scope": "owns ALL cloud productivity: dispatch+refill of Dots, G1-G3, Instinct; seats.json collector; dispatch receipts; activity.js approve; watchdog alerts"
     },
     "cloud-seat-health": {
       "surface": "cloud-sat-orch (helium)",
       "workspace": "------ P0",
-      "scope": "G1-G3, Muse, TestDot health matrix"
+      "scope": "reachability/auth only (tailscale, dot-door, logins); reads seats.json; does not judge HEALTHY or dispatch"
     },
     "2d-autobattle": {
       "surface": "2d-coord (opus)",

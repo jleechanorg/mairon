@@ -47,7 +47,7 @@ cp ~/.local/state/mairon-orch/p0.json p0.snapshot.json 2>/dev/null || true
 prev=$(ls -t "$HOME"/roadmap/mairon-cycle-"${N}"h-*.md 2>/dev/null | head -1 || true)
 out="$HOME/roadmap/mairon-cycle-${N}h-$(date +%Y-%m-%d-%H%M).md"
 
-repo="${MAIRON_REPO:-$HOME/projects/mairon}"
+repo="${MAIRON_REPO:-$M}"   # same main-tracking checkout the watchdog runs from
 steer=""
 if [ "$N" = "4" ]; then
   steer="4. POLL AND STEER local cmux agent surfaces now using the cmux-bulk-steer skill: two samples 20-30s apart, reconcile ownership with $repo/mairon/surface-owners.json (python3 $repo/scripts/mairon_owner.py), steer only the authorized owner of UNFINISHED work, ask idle surfaces \"DONE-NO-WORK or exact next action\". Apply $repo/mairon/SURFACE-DECISIONS.md: answer reversible/low-risk questions yourself with the recommended default and tell the surface; escalate to Jeffrey ONLY literal-approval items. Report per surface (workspace | surface | cli | model | state | reasoning-needed vs mechanical | action). Use sonnet for mechanical lanes; flag opus surfaces doing mechanical work (use $repo/scripts/cmux_set_model.py)."

@@ -1,0 +1,231 @@
+"""Unit tests for scripts/mairon_dispatch_receipt.py."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import mairon_dispatch_receipt as dr  # noqa: E402
+
+
+class MaironDispatchReceiptTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.dispatches_dir = self.root / "dispatches"
+        self.dispatches_dir.mkdir()
+        self.seats_path = self.root / "seats.json"
+        self.now = datetime(2026, 12, 24, 19, 30, 0, tzinfo=timezone.utc)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_write_creates_expected_receipt_and_enforces_window_end(self) -> None:
+        out_buf = io.StringIO()
+        with redirect_stdout(out_buf):
+            rc = dr.main(
+                [
+                    "write",
+                    "--seat",
+                    "G1",
+                    "--task",
+                    "Drive wa#13040",
+                    "--expected-artifact",
+                    "pr:wa#13040",
+                    "--deadline",
+                    "2026-12-24T22:30:00Z",
+                    "--backlog-id",
+                    "orch-101",
+                    "--class",
+                    "gemini",
+                    "--dispatches-dir",
+                    str(self.dispatches_dir),
+                    "--now",
+                    "2026-12-24T19:30:00Z",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        written_path = Path(out_buf.getvalue().strip())
+        self.assertTrue(written_path.is_file())
+        self.assertEqual(written_path.name, "G1-20261224T193000Z.json")
+
+        payload = json.loads(written_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            payload,
+            {
+                "seat": "G1",
+                "task": "Drive wa#13040",
+                "backlog_id": "orch-101",
+                "expected_artifact": "pr:wa#13040",
+                "dispatched_at": "2026-12-24T19:30:00Z",
+                "deadline": "2026-12-24T22:30:00Z",
+                "class": "gemini",
+                "owner": "p1-orch",
+            },
+        )
+
+        # Deadline later than 2026-12-24T23:06:11Z must be refused
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            rc_late = dr.main(
+                [
+                    "write",
+                    "--seat",
+                    "G2",
+                    "--task",
+                    "Too late",
+                    "--expected-artifact",
+                    "pr:wa#13041",
+                    "--deadline",
+                    "2026-12-24T23:06:12Z",
+                    "--dispatches-dir",
+                    str(self.dispatches_dir),
+                    "--now",
+                    "2026-12-24T19:30:00Z",
+                ]
+            )
+        self.assertEqual(rc_late, 1)
+        self.assertIn("window end", err_buf.getvalue())
+
+        # --window-end override allows later deadline
+        out_buf2 = io.StringIO()
+        with redirect_stdout(out_buf2):
+            rc_override = dr.main(
+                [
+                    "write",
+                    "--seat",
+                    "G2",
+                    "--task",
+                    "Extended window",
+                    "--expected-artifact",
+                    "pr:wa#13041",
+                    "--deadline",
+                    "2026-12-25T01:00:00Z",
+                    "--window-end",
+                    "2026-12-25T02:00:00Z",
+                    "--dispatches-dir",
+                    str(self.dispatches_dir),
+                    "--now",
+                    "2026-12-24T19:30:00Z",
+                ]
+            )
+        self.assertEqual(rc_override, 0)
+
+    def test_write_refuses_duplicate_open_backlog_id_but_allows_expired_or_completed(self) -> None:
+        dr.write_dispatch_receipt(
+            seat="jlc-wa",
+            task="First",
+            expected_artifact="commit:abc",
+            deadline="2026-12-24T21:00:00Z",
+            backlog_id="bd-dup",
+            seat_class="dot",
+            dispatches_dir=self.dispatches_dir,
+            now=self.now,
+        )
+
+        # Open receipt exists -> refuse
+        with self.assertRaises(ValueError):
+            dr.write_dispatch_receipt(
+                seat="jlc-mini",
+                task="Duplicate",
+                expected_artifact="commit:def",
+                deadline="2026-12-24T22:00:00Z",
+                backlog_id="bd-dup",
+                seat_class="dot",
+                dispatches_dir=self.dispatches_dir,
+                now=self.now + timedelta(minutes=10),
+            )
+
+        # After deadline passes, same backlog_id is no longer open -> allowed
+        dr.write_dispatch_receipt(
+            seat="jlc-mini",
+            task="Retry after deadline",
+            expected_artifact="commit:def",
+            deadline="2026-12-24T22:30:00Z",
+            backlog_id="bd-dup",
+            seat_class="dot",
+            dispatches_dir=self.dispatches_dir,
+            now=datetime(2026, 12, 24, 21, 5, 0, tzinfo=timezone.utc),
+        )
+
+    def test_list_overdue_filters_by_class_timeout_and_seats_artifact(self) -> None:
+        # 1. jlc-wa (dot, 90m timeout) dispatched 95m ago, no artifact -> OVERDUE
+        dr.write_dispatch_receipt(
+            seat="jlc-wa",
+            task="One-shot fix",
+            expected_artifact="commit:fix1",
+            deadline="2026-12-24T22:00:00Z",
+            backlog_id="bd-1",
+            seat_class="dot",
+            dispatches_dir=self.dispatches_dir,
+            now=self.now - timedelta(minutes=95),
+        )
+        # 2. jlc-mini (dot, 90m timeout) dispatched 120m ago, HAS post-dispatch artifact (age 20m) -> NOT overdue
+        dr.write_dispatch_receipt(
+            seat="jlc-mini",
+            task="One-shot with artifact",
+            expected_artifact="pr:wa#13099",
+            deadline="2026-12-24T22:00:00Z",
+            backlog_id="bd-2",
+            seat_class="dot",
+            dispatches_dir=self.dispatches_dir,
+            now=self.now - timedelta(minutes=120),
+        )
+        # 3. G1 (gemini, 240m timeout) dispatched 120m ago, no artifact -> NOT overdue yet
+        dr.write_dispatch_receipt(
+            seat="G1",
+            task="Long E2E",
+            expected_artifact="pr:wa#13100",
+            deadline="2026-12-24T23:00:00Z",
+            backlog_id="bd-3",
+            seat_class="gemini",
+            dispatches_dir=self.dispatches_dir,
+            now=self.now - timedelta(minutes=120),
+        )
+
+        self.seats_path.write_text(
+            json.dumps(
+                {
+                    "updated_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "seats": {
+                        "jlc-wa": {"last_artifact": None},
+                        "jlc-mini": {"last_artifact": {"kind": "pr", "ref": "wa#13099", "age_min": 20}},
+                        "G1": {"last_artifact": None},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        out_buf = io.StringIO()
+        with redirect_stdout(out_buf):
+            rc = dr.main(
+                [
+                    "list-overdue",
+                    "--dispatches-dir",
+                    str(self.dispatches_dir),
+                    "--seats-path",
+                    str(self.seats_path),
+                    "--now",
+                    self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                ]
+            )
+        self.assertEqual(rc, 0)
+        text = out_buf.getvalue()
+        self.assertIn("OVERDUE jlc-wa [dot]", text)
+        self.assertNotIn("jlc-mini", text)
+        self.assertNotIn("G1", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

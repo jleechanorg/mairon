@@ -13,9 +13,9 @@
 	<string>Background</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@HOME@/.local/orch-venv/bin/python3</string>
-		<string>@HOME@/projects/mairon/scripts/mairon_watchdog.py</string>
-		<string>--notify-on-change</string>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>M=@HOME@/.local/share/mairon-main; git -C "$M" fetch -q origin main &amp;&amp; git -C "$M" reset -q --hard origin/main; exec @HOME@/.local/orch-venv/bin/python3 "$M/scripts/mairon_watchdog.py" --notify-on-change</string>
 	</array>
 	<key>RunAtLoad</key>
 	<false/>

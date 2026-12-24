@@ -9,6 +9,8 @@ case "$N" in 4|12) ;; *) echo "N must be 4 or 12" >&2; exit 2;; esac
 export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/v22.22.0/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 state="$HOME/.local/state/mairon-cycle/${N}h"
 mkdir -p "$state"
+M="$HOME/.local/share/mairon-main"
+[ -d "$M/.git" ] && { git -C "$M" fetch -q origin main && git -C "$M" reset -q --hard origin/main || true; }   # keep the main-tracking checkout current
 slot=$(date -u +%Y%m%dT%H%M)
 run="$state/$slot"
 mkdir "$run" 2>/dev/null || exit 0

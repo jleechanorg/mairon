@@ -549,3 +549,17 @@ test("browser: approves remote computer network-access Allow card while holding 
     assert.equal(await evaluate("document.getElementById('net-pay').getAttribute('data-gemini-agent-auto-approve')"), "held");
   });
 });
+
+test("userBusy ignores only the nudge's own leftover text, never a human draft", () => {
+  const src = contentSrc.slice(contentSrc.indexOf("function composerHasDraft()"), contentSrc.indexOf("function inActivityPanel("));
+  const busy = (texts, nudge) => vm.runInNewContext("const USER_IDLE_MS = 8000; let lastUserActivity = 0;" + src + "; userBusy()", {
+    nudge, Date, visible: () => true, norm: (s) => (s || "").replace(/\s+/g, " ").trim(),
+    document: { querySelectorAll: () => texts.map((t) => ({ tagName: "DIV", innerText: t })) },
+  });
+  const nudge = { isOwnLeftover: (t) => t === "Keep going" };
+  assert.equal(busy(["Keep going"], nudge), null);
+  assert.equal(busy(["my draft"], nudge), "composer draft");
+  assert.equal(busy(["Keep going", "my draft"], nudge), "composer draft", "another box with a draft still counts");
+  assert.equal(busy(["Keep going"], null), "composer draft");
+  assert.equal(busy([""], nudge), null);
+});

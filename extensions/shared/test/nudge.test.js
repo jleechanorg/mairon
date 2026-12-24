@@ -1047,3 +1047,384 @@ test('sendMessage with sendOnMouseDown clicks first and falls back to mousedown(
     if (prevCS === undefined) delete global.getComputedStyle; else global.getComputedStyle = prevCS;
   }
 });
+
+// ---- Stuck composer recovery (orch-w8of) ----
+// One browser profile: storage outlives content-script mounts, so a second mount() is a page reload.
+// Timers run on a fake clock, so the real 3-second send confirmations take no wall time.
+function stuckComposerPage(opts = {}) {
+  const page = {
+    now: 10_000_000,
+    url: 'https://chatgpt.com/dots/jlc-mini',
+    accepts: true, // false: the site ignores both Send and Enter
+    clicks: 0,
+    enters: 0,
+    sent: [],
+    events: [],
+    sync: { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: 'Keep going', ...(opts.sync || {}) },
+    local: {},
+    failLocalSet: null,
+    onLocalSet: null,
+    onTimer: null,
+    // navigator.locks: one holder at a time, shared by every tab.
+    locks: { tail: Promise.resolve(), request(_name, fn) { const run = this.tail.then(fn); this.tail = run.catch(() => {}); return run; } },
+  };
+  let text = '';
+  const box = { getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, querySelectorAll: () => [], isConnected: true };
+  const submit = () => { if (page.accepts) { page.sent.push(text); text = ''; } };
+  page.comp = {
+    ...box, tagName: 'DIV', focus() {},
+    get textContent() { return text; },
+    set textContent(v) { page.events.push('write'); text = opts.render ? opts.render(v) : v; },
+    get innerText() { return text; },
+    dispatchEvent(e) { if (e.type === 'keydown' && e.key === 'Enter') { page.enters++; submit(); } },
+  };
+  page.button = { ...box, tagName: 'BUTTON', disabled: false, click() { page.clicks++; submit(); } };
+  page.type = (v) => { text = v; };
+  page.text = () => text;
+  page.settle = async () => { for (let i = 0; i < 400; i++) await new Promise((r) => setImmediate(r)); };
+  page.record = () => (page.local.nudgePendingSend || {})[page.url.toLowerCase()];
+  page.mount = async () => {
+    let onMessage = null;
+    const chrome = {
+      runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener() {} } },
+      storage: {
+        sync: { get: (d) => Promise.resolve({ ...d, ...page.sync }) },
+        local: {
+          get: (d) => Promise.resolve(JSON.parse(JSON.stringify({ ...d, ...page.local }))),
+          set: (o) => {
+            if (page.failLocalSet && page.failLocalSet(o)) return Promise.reject(new Error('storage failed'));
+            Object.assign(page.local, JSON.parse(JSON.stringify(o)));
+            if (o.nudgePendingSend) page.events.push('persist');
+            if (page.onLocalSet) page.onLocalSet(o);
+            return Promise.resolve();
+          },
+        },
+        onChanged: { addListener: (f) => { page.onChanged = f; } },
+      },
+    };
+    const mod = { exports: {} };
+    vm.runInNewContext(SRC, {
+      module: mod, exports: mod.exports, globalThis: {}, chrome, URL, TextEncoder,
+      navigator: { locks: page.locks },
+      window: { location: { get href() { return page.url; } } },
+      document: {
+        title: 'Dot', documentElement: { querySelectorAll: () => [] }, getElementById: () => null,
+        querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [page.comp] : String(sel).includes('Send') ? [page.button] : []),
+      },
+      Date: { now: () => page.now },
+      setTimeout: (f, ms) => { page.now += ms || 0; if (page.onTimer) page.onTimer(); return setImmediate(f); }, clearTimeout: clearImmediate,
+      setInterval: () => 1, clearInterval() {},
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      Event: function Event(t) { this.type = t; },
+      InputEvent: function InputEvent(t) { this.type = t; },
+      KeyboardEvent: function KeyboardEvent(t, init) { this.type = t; this.key = init.key; },
+    });
+    const handle = mod.exports.attachContentScript({ marker: 'dot-auto-approve' });
+    await page.settle();
+    return {
+      // Time passes, then the content script's own timer runs one check.
+      after: async (minutes) => { page.now += minutes * 60 * 1000; handle.check(); await page.settle(); },
+      isOwnLeftover: (t) => handle.isOwnLeftover(t),
+      sendNow: (msg = {}) => new Promise((r) => onMessage({ type: 'nudge-now', ...msg }, {}, r)),
+      stop: () => handle.stop(),
+    };
+  };
+  return page;
+}
+
+test('stuck composer: empty composer sends as before; text, at and attempts are saved before the write and cleared once it empties', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  let saved = null;
+  page.onLocalSet = (o) => { if (!saved && o.nudgePendingSend) saved = page.record(); };
+  await tab.after(21);
+  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(Object.keys(saved).sort(), ['at', 'attempts', 'text']);
+  assert.equal(saved.text, 'Keep going');
+  assert.equal(saved.attempts, 1);
+  assert.equal(saved.at, 10_000_000 + 21 * 60 * 1000);
+  assert.ok(page.events.indexOf('persist') < page.events.indexOf('write'), 'saved before the first composer write');
+  assert.equal(page.record(), undefined, 'cleared after the composer emptied');
+  assert.equal(page.sync.nudgePendingSend, undefined, 'never written to storage.sync');
+  tab.stop();
+});
+
+test('stuck composer: an unconfirmed send keeps its fingerprint', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.accepts = false;
+  const res = await tab.sendNow();
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'send not confirmed');
+  assert.equal(page.text(), 'Keep going');
+  assert.equal(page.record().text, 'Keep going');
+  assert.equal(page.record().attempts, 1);
+  assert.equal(page.local.nudgeSentCount, undefined);
+  tab.stop();
+});
+
+test('stuck composer: leftover own text is recovered once on its own, even after a reload, without rewriting it', async () => {
+  const page = stuckComposerPage();
+  let tab = await page.mount();
+  page.accepts = false;
+  await tab.after(21);
+  assert.deepEqual(page.sent, []);
+  tab.stop();
+
+  tab = await page.mount(); // reload; the site restored the leftover
+  page.accepts = true;
+  page.events.length = 0;
+  let atSubmit = null;
+  const click = page.button.click;
+  page.button.click = () => { atSubmit = page.record().attempts; click(); };
+  await tab.after(2); // well before the next 20-minute nudge, inside the 10-minute limit
+  assert.deepEqual(page.sent, ['Keep going']);
+  assert.equal(atSubmit, 2, 'the attempt is saved before the submit');
+  assert.ok(!page.events.includes('write'), 'submits what is there without rewriting it');
+  assert.equal(page.local.nudgeSentCount, 1);
+  assert.equal(page.record(), undefined);
+
+  await tab.after(2);
+  assert.deepEqual(page.sent, ['Keep going'], 'nothing extra goes out before the next interval');
+  await tab.after(20);
+  assert.deepEqual(page.sent, ['Keep going', 'Keep going'], 'normal nudging resumes');
+  tab.stop();
+});
+
+test('stuck composer: recovery already used returns stuck composer and leaves the text, across checks, Send now, reloads and expiry', async () => {
+  const page = stuckComposerPage();
+  let tab = await page.mount();
+  page.accepts = false;
+  await tab.after(21);
+  const first = page.clicks;
+  await tab.after(2);
+  assert.equal(page.clicks, first + 1, 'one recovery attempt');
+  assert.equal(page.record().attempts, 2);
+
+  const { clicks, enters } = page;
+  await tab.after(1);
+  assert.equal((await tab.sendNow()).reason, 'stuck composer');
+  tab.stop();
+  tab = await page.mount();
+  await tab.after(1);
+  assert.equal((await tab.sendNow()).reason, 'stuck composer');
+  await tab.after(21); // fingerprint expired, next nudge due
+  assert.equal((await tab.sendNow()).reason, 'composer draft');
+  assert.deepEqual([page.clicks, page.enters], [clicks, enters], 'no further clicks or Enter presses');
+  assert.equal(page.text(), 'Keep going', 'the leftover is left in place');
+
+  page.type(''); // the user clears it
+  page.accepts = true;
+  await tab.after(21);
+  assert.deepEqual(page.sent, ['Keep going'], 'the next nudge starts fresh');
+  assert.equal(page.record(), undefined);
+  tab.stop();
+});
+
+test('stuck composer: human drafts return composer draft and are never submitted or changed', async () => {
+  for (const draft of ['my draft', 'Keep going, but only on the tests', 'Keep goin']) {
+    const page = stuckComposerPage();
+    const tab = await page.mount();
+    page.accepts = false;
+    await tab.after(21); // leaves a live fingerprint behind
+    page.accepts = true;
+    page.type(draft);
+    const { clicks, enters } = page;
+    page.events.length = 0;
+    await tab.after(2);
+    assert.equal((await tab.sendNow()).reason, 'composer draft');
+    assert.equal(page.text(), draft);
+    assert.deepEqual([page.clicks, page.enters, page.sent.length, page.events.length], [clicks, enters, 0, 0]);
+    assert.equal(page.record().attempts, 1, 'a draft does not use up the attempt');
+    tab.stop();
+  }
+  // The same words with no fingerprint were not written by us.
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.type('Keep going');
+  assert.equal((await tab.sendNow()).reason, 'composer draft');
+  assert.equal(page.clicks, 0);
+  tab.stop();
+});
+
+test('stuck composer: fingerprints older than 10 minutes are ignored', async () => {
+  for (const [minutes, reason] of [[9.9, null], [10.1, 'composer draft']]) {
+    const page = stuckComposerPage({ sync: { nudgeEnabled: false } });
+    const tab = await page.mount();
+    page.accepts = false;
+    await tab.sendNow();
+    page.accepts = true;
+    page.now = page.record().at + minutes * 60 * 1000;
+    assert.equal(tab.isOwnLeftover('Keep going'), !reason);
+    const res = await tab.sendNow();
+    assert.equal(res.reason, reason);
+    assert.equal(page.sent.length, reason ? 0 : 1);
+    tab.stop();
+  }
+});
+
+test('stuck composer: a leftover carried into another chat is a draft there', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.accepts = false;
+  await tab.after(21);
+  page.accepts = true;
+  page.url = 'https://chatgpt.com/dots/other';
+  assert.equal((await tab.sendNow()).reason, 'composer draft');
+  assert.deepEqual(page.sent, []);
+  tab.stop();
+});
+
+test('stuck composer: turning nudging off stops automatic recovery', async () => {
+  const page = stuckComposerPage({ sync: { nudgeEnabled: false } });
+  const tab = await page.mount();
+  page.accepts = false;
+  await tab.sendNow();
+  page.accepts = true;
+  await tab.after(2);
+  assert.deepEqual(page.sent, []);
+  tab.stop();
+});
+
+test('stuck composer: a multi-line nudge still matches when the editor drops the line breaks', async () => {
+  const page = stuckComposerPage({ sync: { nudgeCustomMessage: 'Line one\nLine two' }, render: (v) => v.replace(/\n/g, '') + '\u200b' });
+  const tab = await page.mount();
+  page.accepts = false;
+  await tab.after(21);
+  page.accepts = true;
+  await tab.after(2);
+  assert.equal(page.sent.length, 1);
+  tab.stop();
+});
+
+test('stuck composer: Send now during a send in flight does not submit the same nudge twice', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.accepts = false;
+  const first = tab.sendNow();
+  for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(page.text(), 'Keep going', 'the first send has written the composer');
+  assert.equal(tab.isOwnLeftover('Keep going'), false, 'a send in flight is not a leftover');
+  const second = await tab.sendNow();
+  assert.equal(second.ok, false);
+  assert.equal(second.reason, 'send in progress');
+  assert.equal((await first).ok, false);
+  assert.equal(page.clicks, 1);
+  assert.equal(page.record().attempts, 1, 'the overlapping call did not use up the attempt');
+  assert.equal(tab.isOwnLeftover('Keep going'), true);
+  assert.equal(tab.isOwnLeftover('my draft'), false);
+  assert.equal(tab.isOwnLeftover(''), false);
+  tab.stop();
+});
+
+test('stuck composer: text typed while a send is starting or a recovery is waiting is left alone', async () => {
+  // Typed between saving the fingerprint and writing the composer.
+  let page = stuckComposerPage();
+  let tab = await page.mount();
+  page.onLocalSet = (o) => { if (o.nudgePendingSend) page.type('typing now'); };
+  assert.equal((await tab.sendNow()).reason, 'composer draft');
+  assert.equal(page.text(), 'typing now');
+  assert.equal(page.clicks, 0);
+  tab.stop();
+
+  // Added to the leftover while recovery waits for the Send button to enable.
+  page = stuckComposerPage();
+  tab = await page.mount();
+  page.accepts = false;
+  await tab.sendNow();
+  page.accepts = true;
+  page.button.disabled = true;
+  const { clicks, enters } = page;
+  page.onTimer = () => { page.type('Keep going and also this'); page.button.disabled = false; page.onTimer = null; };
+  assert.equal((await tab.sendNow()).reason, 'composer draft');
+  assert.equal(page.text(), 'Keep going and also this');
+  assert.deepEqual([page.clicks, page.enters], [clicks, enters]);
+  tab.stop();
+});
+
+test('stuck composer: no recovery when the attempt cannot be saved, but a storage failure does not block a normal nudge', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.accepts = false;
+  await tab.sendNow();
+  page.accepts = true;
+  page.failLocalSet = (o) => !!o.nudgePendingSend;
+  const { clicks } = page;
+  assert.equal((await tab.sendNow()).reason, 'stuck composer');
+  assert.equal(page.clicks, clicks, 'the cap must be saved before the submit');
+  page.type('');
+  assert.equal((await tab.sendNow()).ok, true);
+  assert.deepEqual(page.sent, ['Keep going']);
+  tab.stop();
+});
+
+test('stuck composer: Send now with a newer message submits only the leftover, and the popup says so', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.accepts = false;
+  await tab.sendNow();
+  page.accepts = true;
+  const res = await tab.sendNow({ customMessage: 'Something newer' });
+  assert.equal(res.ok, true);
+  assert.equal(res.recovered, true);
+  assert.deepEqual(page.sent, ['Keep going']);
+  tab.stop();
+
+  const els = {};
+  const el = (id) => (els[id] = els[id] || { id, value: '', textContent: '', listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
+  const area = { get: (d, cb) => cb({ ...d }), set() {} };
+  const mod = { exports: {} };
+  vm.runInNewContext(SRC, {
+    module: mod, exports: mod.exports, globalThis: {}, document: { getElementById: el, querySelectorAll: () => [] },
+    chrome: { runtime: {}, tabs: { query: (_q, cb) => cb([{ id: 9 }]), sendMessage: (_id, _m, cb) => cb(res) }, storage: { sync: area, local: area, onChanged: { addListener() {} } } },
+  });
+  mod.exports.attachPopup();
+  els.nudgeSendNow.listeners.click();
+  assert.match(els.nudgeSendStatus.textContent, /leftover/i);
+});
+
+test('stuck composer: the same words typed after the composer emptied are a human draft', async () => {
+  const page = stuckComposerPage();
+  const tab = await page.mount();
+  page.accepts = false;
+  await tab.sendNow();
+  page.accepts = true;
+  page.type(''); // the site took it late, or the user removed it
+  await tab.after(0.1);
+  assert.equal(page.record().attempts, 1, 'a page that is still restoring its draft keeps the fingerprint');
+  await tab.after(0.5);
+  assert.equal(page.record(), undefined);
+  page.type('Keep going');
+  await tab.after(2);
+  assert.equal((await tab.sendNow()).reason, 'composer draft');
+  assert.deepEqual(page.sent, []);
+  tab.stop();
+});
+
+test('stuck composer: typing or changing chats before the write stops the send and forgets the fingerprint', async () => {
+  for (const [change, reason] of [
+    [(page) => page.type('typing now'), 'composer draft'],
+    [(page) => { page.url = 'https://chatgpt.com/dots/other'; }, 'chat changed'],
+  ]) {
+    const page = stuckComposerPage();
+    const tab = await page.mount();
+    page.onLocalSet = (o) => { if (o.nudgePendingSend) { page.onLocalSet = null; change(page); } };
+    assert.equal((await tab.sendNow()).reason, reason);
+    assert.deepEqual(page.sent, []);
+    assert.deepEqual(page.local.nudgePendingSend, {});
+    assert.ok(!page.events.includes('write'));
+    tab.stop();
+  }
+});
+
+test('stuck composer: two tabs asking at the same moment recover the leftover only once', async () => {
+  const page = stuckComposerPage();
+  const [a, b] = [await page.mount(), await page.mount()];
+  page.accepts = false;
+  await a.sendNow();
+  const { clicks } = page;
+  const results = await Promise.all([a.sendNow(), b.sendNow()]);
+  assert.equal(page.clicks, clicks + 1);
+  assert.deepEqual(results.map((r) => r.reason).sort(), ['send not confirmed', 'stuck composer']);
+  a.stop(); b.stop();
+});

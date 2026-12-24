@@ -161,7 +161,8 @@
     for (const b of boxes) {
       if (!visible(b)) continue;
       const t = norm(b.tagName === "TEXTAREA" ? b.value : (b.innerText || b.textContent));
-      if (t) return true;
+      // Our own unsent nudge is not the user's draft.
+      if (t && !(nudge && nudge.isOwnLeftover && nudge.isOwnLeftover(t))) return true;
     }
     return false;
   }

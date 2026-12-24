@@ -18,7 +18,7 @@
   <label><input type="checkbox" id="includeActions"> Include connector actions (posts, sends, commands)</label>
   <label><input type="checkbox" id="preferAlways"> Prefer "Always allow"</label>
   <label><input type="checkbox" id="openBackground"> Open approvals from other chats / scheduled tasks</label>
-  <div class="muted">Purchases, checkout, payments and billing are never auto-approved. Destructive commands (rm -rf, git reset --hard, force-push, …) are held for you.</div>
+  <div class="muted">Only purchase, payment, billing and subscription cards are held for you; everything else, including delete and other destructive actions, is auto-approved.</div>
   <fieldset><legend>Nudging mode (optional)</legend>
     <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
     <div id="nudgeSentCount" style="font-weight:600;margin:4px 0">Nudges sent: 0</div>
@@ -36,7 +36,7 @@
       <textarea id="nudgeAssignmentsJson" rows="3" placeholder='{"https://muse.ai/...": "Assignment text"}' style="width:100%;box-sizing:border-box;margin:4px 0;font:11px/1.3 ui-monospace,monospace"></textarea>
       <div style="display:flex;gap:6px"><button id="nudgeAssignmentsImport" type="button">Import JSON</button><button id="nudgeAssignmentsExport" type="button">Load JSON</button></div>
     </details>
-    <div class="muted">When blank, sends "Look at your last X hours of asks and keep working until goals are truly complete. Use all internal workers; do not stop." into the chat once per interval.</div>
+    <div class="muted">When blank, sends the shared default nudge (keep working on your last X hours of asks; hold prod deploys, payments, force-pushes and external sends) into the chat once per interval.</div>
     <button id="nudgeSendNow" type="button">Send now</button>
     <div id="nudgeSendStatus" class="muted"></div>
   </fieldset>

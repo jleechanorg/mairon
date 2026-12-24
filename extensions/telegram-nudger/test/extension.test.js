@@ -497,3 +497,28 @@ test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ig
 
   if (typeof sandbox.window.__telegramNudgerCleanup === 'function') sandbox.window.__telegramNudgerCleanup();
 });
+
+test('owner gate holds destructive deletes, new spend, prod deploys and customer sends', () => {
+  const PaymentHold = require(path.join(ROOT, 'payment-hold.js'));
+  for (const msg of [
+    'Should I delete all the user data?',
+    'Can I drop the production database?',
+    'Should I deploy this to production?',
+    'Can I send the email to the customer?',
+    'Should I try force pushing?',
+    'Do you want me to add new spend for a second runner?',
+  ]) {
+    assert.equal(T.shouldAutoApproveMessage(msg, PaymentHold).approve, false, msg);
+  }
+});
+
+test('latestIncomingMessage ignores an ask that already has an outgoing reply', () => {
+  const bubble = (out, text) => ({
+    classList: { contains: (c) => c === (out ? 'is-out' : 'is-in') },
+    getAttribute: () => null, closest: () => null, querySelector: () => null, innerText: text, dataset: {},
+  });
+  const ask = bubble(false, 'Should I rebase?');
+  const doc = (all) => ({ querySelectorAll: (sel) => (sel.includes(',') ? all : [ask]) });
+  assert.ok(T.latestIncomingMessage(doc([ask])));
+  assert.equal(T.latestIncomingMessage(doc([ask, bubble(true, 'No')])), null);
+});

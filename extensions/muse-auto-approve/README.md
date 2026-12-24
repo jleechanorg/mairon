@@ -46,7 +46,7 @@ This is a personal, local unpacked extension; it is not published to the Chrome 
 ./package.sh          # runs node --test, then writes dist/muse-auto-approve-2.1.0.zip
 ```
 
-The zip contains the runtime files at the archive root (`manifest.json`, `payment-hold.js`, `shared.js`, `content.js`, `bridge.js`, `popup.html`, `popup.js`, `icons/`, `README.md`). Unzip it into its own folder and load that folder with **Load unpacked**.
+The zip contains the runtime files at the archive root (`manifest.json`, `payment-hold.js`, `approval-runtime.js`, `shared.js`, `nudge.js`, `content.js`, `bridge.js`, `popup.html`, `popup.js`, `icons/`, `README.md`). Unzip it into its own folder and load that folder with **Load unpacked**.
 
 ## Tests
 

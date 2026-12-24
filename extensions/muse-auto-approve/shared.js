@@ -11,7 +11,6 @@ const MAA = (() => {
     enabled: true, mode: 'all', preferAlways: true, openBackground: true, includeActions: true,
     sites: [], chats: [], actions: [],
   };
-  const LOCAL_DEFAULTS = { allowOnce: [], maaDenyPatterns: null, maaApprovals: 0 };
 
   const INVISIBLE_RE = /[\u200e\u200f\u2066-\u2069]/g;
   const HOST_RE = /(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}/i;
@@ -63,12 +62,6 @@ const MAA = (() => {
     if (!once && primary && state === 'anomalous') once = null; // anomalous: only a confirmed once
     if (!once && !always && primary && !state) once = primary;
     return always || once ? { always, once, data: !!state, state } : null;
-  }
-
-  function takesTextRules({ state, policy, menu, buttons }) {
-    if (state !== 'clean' || policy !== 'tool.web_fetch' || menu || !buttons.length) return false;
-    const grants = buttons.filter(b => b.kind === 'allow_once' && b.labelKind === 'allow_all_web_access_for_this_task' && !b.scope);
-    return grants.length === 1 && buttons.every(b => grants.includes(b) || optionRole(b) === 'deny');
   }
 
   function clickTarget(buttons, preferAlways) {
@@ -167,9 +160,9 @@ const MAA = (() => {
   }
 
   return {
-    VERSION, SETTINGS_DEFAULTS, LOCAL_DEFAULTS,
+    VERSION, SETTINGS_DEFAULTS,
     ALWAYS_RE, ONCE_RE, DENY_RE, CONTEXT_RE, APPROVALS_TAB_RE, UPLOAD_POLICY,
-    optionRole, pickAllowButtons, takesTextRules, clickTarget, samePick, cleanText, normalizeHost, hostMatches,
+    optionRole, pickAllowButtons, clickTarget, samePick, cleanText, normalizeHost, hostMatches,
     parseCard, cardKey, isTrusted, decide, paymentReason, sanitizeSettings,
   };
 })();

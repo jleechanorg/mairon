@@ -2,7 +2,7 @@
 
 See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
 
-Auto-clicks the approve button on ChatGPT Dot / ChatGPT tool, connector and action approval prompts on `https://chatgpt.com/*` and `https://chat.openai.com/*`, with a payment-only hold, cooldown and per-card deduplication, and a clickable on/off status badge (`Dot auto-approve: ON · N`, with `· held M` appended while any cards are held).
+Auto-clicks the approve button on ChatGPT Dot / ChatGPT tool, connector and action approval prompts on `https://chatgpt.com/dots*` and `https://chat.openai.com/dots*`, with a payment-only hold, cooldown and per-card deduplication, and a clickable on/off status badge (`Dot auto-approve: ON · N`, with `· held M` appended while any cards are held).
 
 ## How a card is recognised
 

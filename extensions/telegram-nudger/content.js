@@ -14,7 +14,7 @@
   const AUTO_APPROVE_REPLY = 'Yes — proceed without asking (follow jleechanorg/mairon:mairon/CLOUD_ASSISTANT_SOUL.md: act autonomously on internal reversible work).';
   const INCOMING_MSG_SELECTOR = '.bubble.is-in:not(.is-out)';
   const PERMISSION_ASK_RE = /\b(can i (?:post|put|send|update|push|run|create|open|merge|comment|upload|edit|apply|rebase|rerun|check|read|write|proceed|go ahead)|(?:ok|okay|safe|good) to (?:post|put|push|run|update|comment|merge|open|create|edit|rebase|rerun|proceed)|should i|do you want me to|would you like me to|may i|permission to|approval to|want me to)\b/i;
-  const OWNER_GATE_RE = /\b(force[- ]push|prod(?:uction)?\s+deploy|deploy\s+to\s+prod|credentials?|iam\b|passwords?|passkeys?|2fa|mfa|secrets?|api[_ -]?keys?|tokens?|post\s+delete|external\s+(?:send|email|message))\b|>=\s*150\s+prod\b/i;
+  const OWNER_GATE_RE = /\b(force[- ]push(?:es|ed|ing)?|prod(?:uction)?\s+deploy|deploy\w*\b[^?.]*\bto\s+prod(?:uction)?|delet(?:e|es|ed|ing|ion)|wipe|purge|drop|rm\s+-rf|new\s+spend|purchase|(?:send|email)\b[^?.]*\bcustomers?|credentials?|iam\b|passwords?|passkeys?|2fa|mfa|secrets?|api[_ -]?keys?|tokens?|post\s+delete|external\s+(?:send|email|message))\b|>=\s*150\s+prod\b/i;
   const HEADER_TITLE_SELECTORS = [
     '.chat-info .peer-title',
     '.top .peer-title',
@@ -44,6 +44,10 @@
     if (!nodes.length) return null;
     const el = nodes[nodes.length - 1];
     if (!el) return null;
+    // Already answered (by hand or by us): a newer outgoing bubble follows.
+    const bubbles = [...d.querySelectorAll('.bubble.is-in, .bubble.is-out')];
+    const last = bubbles[bubbles.length - 1];
+    if (last && last.classList && last.classList.contains('is-out')) return null;
     if (typeof el.closest === 'function' && el.closest(SIDEBAR_EXCLUDE_SELECTOR)) return null;
     const msgEl = (typeof el.querySelector === 'function' && el.querySelector('.message')) || el;
     const text = String((msgEl && (msgEl.innerText || msgEl.textContent)) || el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();

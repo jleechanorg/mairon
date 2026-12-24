@@ -765,7 +765,7 @@ final class ReviewLinkSessionTests: XCTestCase {
     private func card(workflow: String = "review") -> [String: Any] {
         ["repository": "example/review", "number": 42, "head": head,
          "workflow": workflow, "title": "Review fixture", "url": "https://github.com/example/review/pull/42",
-         "decisions": true, "evidence": [], "keyDetail": "exact detail",
+         "decisions": false, "needsDecision": false, "evidence": [], "keyDetail": "exact detail",
          "prodLoc": ["added": 0, "deleted": 0],
          "blockers": [["kind": "hold", "label": "first"], ["kind": "hold", "label": "second"]]]
     }
@@ -935,6 +935,71 @@ final class ReviewLinkSessionTests: XCTestCase {
         let revoked = ThreadReviewRowContent(item: row, boundCard: resolve(session, row))
         XCTAssertEqual(revoked.text, content.text)
         XCTAssertNil(revoked.card)
+    }
+
+    func testFreshEditedTruncatedAndDecisionOfferingLinksCannotBind() throws {
+        let exact = try page()
+        let ordinary = exact.items[0]
+        var session = session()
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        let bound = try XCTUnwrap(resolve(session, ordinary))
+
+        for flag in ["edited", "truncated"] {
+            var changed = row
+            changed[flag] = true
+            let candidate = try page(rows: [changed])
+            let item = candidate.items[0]
+            session.accept(candidate, requestedAt: session.generation, visibleRows: candidate.items)
+            XCTAssertNil(resolve(session, item), flag)
+            let content = ThreadReviewRowContent(item: item, boundCard: bound)
+            XCTAssertNil(content.card, flag)
+            XCTAssertEqual(content.text, ordinary.text, flag)
+        }
+        for flag in ["decisions", "needsDecision"] {
+            var offering = card()
+            offering[flag] = true
+            let candidate = try page(cards: [offering])
+            session.accept(candidate, requestedAt: session.generation, visibleRows: candidate.items)
+            XCTAssertNil(resolve(session, candidate.items[0]), flag)
+            let supplied = try XCTUnwrap(candidate.reviewLinks?.cards.first)
+            XCTAssertNil(ThreadReviewRowContent(item: ordinary, boundCard: supplied).card, flag)
+        }
+        // needsDecision is optional on legacy cards; null and missing stay false.
+        let legacyValues: [Any?] = [nil, NSNull()]
+        for value in legacyValues {
+            var legacyCard = card()
+            legacyCard["needsDecision"] = value
+            let legacy = try page(cards: [legacyCard])
+            session.accept(legacy, requestedAt: session.generation, visibleRows: legacy.items)
+            XCTAssertEqual(resolve(session, legacy.items[0]), bound)
+        }
+        // decisions is required; a malformed grant omits metadata, not the row.
+        var malformedCard = card()
+        malformedCard.removeValue(forKey: "decisions")
+        let malformed = try page(cards: [malformedCard])
+        XCTAssertNil(malformed.reviewLinks)
+        XCTAssertEqual(malformed.items[0], ordinary)
+        session.accept(malformed, requestedAt: session.generation, visibleRows: malformed.items)
+        XCTAssertNil(resolve(session, ordinary))
+
+        // Work remains the only decision route: the same pending card is valid
+        // in a fresh Work selection but cannot be supplied as an inline card.
+        var work = card()
+        work["decisions"] = true
+        work["needsDecision"] = true
+        let workPage = try page(cards: [work])
+        let pending = try JSONDecoder().decode(LiveCard.self, from: JSONSerialization.data(withJSONObject: work))
+        session.accept(workPage, requestedAt: session.generation, visibleRows: workPage.items)
+        XCTAssertNil(resolve(session, ordinary))
+        let source = LiveReviewSource(origin: origin, pairing: pairing)
+        let selection = LiveReviewDetailSelection(selected: pending, selectedSource: source,
+            cards: [pending], loadedSource: source, configuredSource: source, fresh: true)
+        XCTAssertEqual(selection.decisionCard(active: true), pending)
+        let client = InstinctChatClient(endpoint: URL(string: origin)!)
+        XCTAssertNoThrow(try client.decisionRequest(.approve, card: pending))
+
+        session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+        XCTAssertEqual(resolve(session, ordinary), bound)
     }
 
     func testExactUniqueTypedLinkShowsCardWhileLegacyTextNeverInfersOne() throws {

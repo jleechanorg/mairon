@@ -218,8 +218,9 @@ public struct ThreadReviewRowContent: Sendable {
 
     public init(item: ThreadItem, boundCard: LiveCard?) {
         text = item.retracted ? nil : item.text.flatMap { $0.isEmpty ? nil : $0 }
-        card = !item.retracted && !item.fromMe && !item.isPlaceholder &&
-            !item.guid.hasPrefix("placeholder:") ? boundCard : nil
+        card = !item.retracted && !item.fromMe && !item.edited && !item.truncated &&
+            !item.isPlaceholder && !item.guid.hasPrefix("placeholder:") &&
+            boundCard?.decisions == false && boundCard?.needsDecision == false ? boundCard : nil
     }
 }
 
@@ -292,12 +293,14 @@ public struct ReviewLinkSession: Sendable {
                   links[link.rowGUID]?.count == 1,
                   let matches = rows[link.rowGUID], matches.count == 1, let row = matches.first,
                   pageRows[link.rowGUID].map({ $0.count == 1 && $0.first == row }) ?? true,
-                  !row.fromMe, !row.retracted, !row.isPlaceholder, !row.guid.hasPrefix("placeholder:"),
+                  !row.fromMe, !row.retracted, !row.edited, !row.truncated,
+                  !row.isPlaceholder, !row.guid.hasPrefix("placeholder:"),
                   link.number > 0, !link.workflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   link.head.range(of: #"^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$"#, options: .regularExpression) != nil
             else { continue }
             let cards = snapshot.cards.filter { link.matches($0) }
-            guard cards.count == 1, let card = cards.first, card.pullRequest != nil else { continue }
+            guard cards.count == 1, let card = cards.first, card.pullRequest != nil,
+                  !card.decisions, !card.needsDecision else { continue }
             bound[row.guid] = Bound(row: row, card: card)
         }
     }

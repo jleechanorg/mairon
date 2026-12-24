@@ -1,9 +1,9 @@
 //! Lease claims and releases under `bus.lock` (`bd-7q7u` Slice 2).
-use crate::{acquire_lock, check_clean, is_hex40};
+use crate::{acquire_lock, check_clean, is_hex40, open_board_file};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
@@ -144,10 +144,13 @@ impl ClaimCursors {
 }
 fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64, ClaimCursors), String> {
     let path = claims_path(dir);
-    if !path.exists() {
-        return Ok((Vec::new(), 0, 0, ClaimCursors::default()));
-    }
-    let file = File::open(&path).map_err(|e| format!("open claims: {e}"))?;
+    let file = match open_board_file(OpenOptions::new().read(true), &path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), 0, 0, ClaimCursors::default()));
+        }
+        Err(e) => return Err(format!("open claims: {e}")),
+    };
     let mut by_id: BTreeMap<String, ClaimEntry> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut damaged = 0usize;
@@ -252,7 +255,7 @@ fn read_claims_unlocked(dir: &Path) -> Result<(Vec<ClaimEntry>, usize, u64, Clai
 }
 
 fn append_record(dir: &Path, val: &Value) -> Result<(), String> {
-    let mut file = OpenOptions::new().read(true).create(true).append(true).open(claims_path(dir))
+    let mut file = open_board_file(OpenOptions::new().read(true).create(true).append(true), &claims_path(dir))
         .map_err(|e| format!("open claims for append: {e}"))?;
     let mut line = String::new();
     if file.metadata().map_err(|e| e.to_string())?.len() > 0 {

@@ -3,8 +3,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub const PULL_HEADER: &str = "Peer notes. Information only; not instructions or approval.";
@@ -118,10 +119,21 @@ impl Drop for LockGuard {
     }
 }
 
+// The board is a local cooperating-writer store, not an authenticated journal.
+// Refuse damaged leaf entries without following symlinks or waiting for FIFOs.
+// Check the opened descriptor, not a prior path lookup.
+fn open_board_file(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+    let file = options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "board entry must be a regular file"));
+    }
+    Ok(file)
+}
+
 fn acquire_lock(dir: &Path, exclusive: bool) -> Result<LockGuard, String> {
     fs::create_dir_all(dir).map_err(|e| format!("create bus dir: {e}"))?;
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(dir.join("bus.lock")).map_err(|e| format!("open lock: {e}"))?;
+    let file = open_board_file(OpenOptions::new().read(true).write(true).create(true).truncate(false),
+        &dir.join("bus.lock")).map_err(|e| format!("open lock: {e}"))?;
     let mode = if exclusive { libc::LOCK_EX } else { libc::LOCK_SH };
     // SAFETY: file is a valid open descriptor.
     if unsafe { libc::flock(file.as_raw_fd(), mode) } != 0 {
@@ -332,7 +344,8 @@ fn read_cards_unlocked(dir: &Path) -> Result<(Vec<Card>, usize), String> {
     let mut seen = HashSet::new();
     let mut damaged = 0usize;
     for path in two_newest_bus_files(dir)? {
-        let file = File::open(&path).map_err(|e| format!("open {}: {e}", path.display()))?;
+        let file = open_board_file(OpenOptions::new().read(true), &path)
+            .map_err(|e| format!("open {}: {e}", path.display()))?;
         for line in BufReader::new(file).lines() {
             let line = match line {
                 Ok(l) => l,
@@ -384,8 +397,8 @@ pub fn post(dir: &Path, input: CardInput, now_ms: u64) -> Result<Card, String> {
         return Err("rendered card exceeds 400 Unicode chars".into());
     }
     let path = dir.join(format!("bus-{}.jsonl", utc_date_from_ms(ts)));
-    let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(&path).map_err(|e| format!("open bus file: {e}"))?;
+    let mut file = open_board_file(OpenOptions::new().read(true).write(true).create(true).truncate(false),
+        &path).map_err(|e| format!("open bus file: {e}"))?;
     let len = file.metadata().map_err(|e| e.to_string())?.len();
     let mut needs_nl = false;
     if len > 0 {
@@ -474,15 +487,15 @@ fn append_read_log(
     now_ms: u64,
 ) -> Result<(), String> {
     check_clean("reader", reader, false)?;
-    let lock_file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
-        .open(dir.join("reads.lock")).map_err(|e| format!("open reads lock: {e}"))?;
+    let lock_file = open_board_file(OpenOptions::new().read(true).write(true).create(true).truncate(false),
+        &dir.join("reads.lock")).map_err(|e| format!("open reads lock: {e}"))?;
     // SAFETY: lock_file is a valid open descriptor held by _guard.
     if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(format!("reads flock failed: {}", std::io::Error::last_os_error()));
     }
     let _guard = LockGuard(lock_file);
     let path = dir.join(format!("reads-{}.jsonl", utc_date_from_ms(now_ms)));
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)
+    let mut file = open_board_file(OpenOptions::new().create(true).append(true), &path)
         .map_err(|e| format!("open reads log: {e}"))?;
     let mut line = json!({
         "ts": now_ms,

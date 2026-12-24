@@ -663,3 +663,94 @@ fn stored_content_identity_mismatch_does_not_advance_managed_cursor() {
     assert!(consume_text(&f, SCOPE, NOW + 1).unwrap().is_empty());
     assert_eq!(fs::read_to_string(&path).unwrap(), good);
 }
+
+fn board_leaf(f: &Fixture, name: &str) -> PathBuf {
+    if name.ends_with('-') {
+        fs::read_dir(f.board()).unwrap().find_map(|entry| {
+            let entry = entry.unwrap();
+            entry.file_name().to_string_lossy().starts_with(name).then(|| entry.path())
+        }).unwrap()
+    } else {
+        f.board().join(name)
+    }
+}
+
+#[test]
+fn board_leaf_symlinks_fail_closed_without_changing_targets() {
+    use std::os::unix::fs::symlink;
+    for name in ["bus.lock", "bus-", "claims.jsonl", "reads.lock", "reads-"] {
+        let f = Fixture::new();
+        post(&f.board(), "review", "first-fixture", NOW);
+        fs::write(f.board().join("claims.jsonl"), b"").unwrap();
+        assert!(consume_text(&f, SCOPE, NOW).unwrap().contains("first-fixture"));
+        let cursor = fs::read(f.cursor()).unwrap();
+        post(&f.board(), "review", "second-fixture", NOW + 1);
+        let path = board_leaf(&f, name);
+        let target = f.0.join("external-fixture");
+        fs::rename(&path, &target).unwrap();
+        symlink(&target, &path).unwrap();
+        let original = fs::read(&target).unwrap();
+        let mut out = Vec::new();
+        assert!(consume(&f.board(), &f.cursor(), SCOPE, NOW + 1, &mut out).is_err(), "{name}");
+        assert!(out.is_empty(), "{name}");
+        assert_eq!(fs::read(f.cursor()).unwrap(), cursor, "{name}");
+        assert_eq!(fs::read(&target).unwrap(), original, "{name}");
+        assert_eq!(fs::read_link(&path).unwrap(), target, "{name}");
+        if matches!(name, "bus.lock" | "bus-" | "claims.jsonl") {
+            let input = json!({"from":"fixture","seat_class":"local","lane":"review",
+                "kind":"fact","body":"unsafe-write-fixture"}).to_string();
+            assert!(post_json(&f.board(), &input, NOW + 2).is_err(), "{name}");
+            assert_eq!(fs::read(&target).unwrap(), original, "{name}");
+        }
+        fs::remove_file(&path).unwrap();
+        fs::rename(&target, &path).unwrap();
+        assert!(consume_text(&f, SCOPE, NOW + 2).unwrap().contains("second-fixture"), "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn board_leaf_fifos_fail_closed_without_blocking_cli() {
+    use std::ffi::CString;
+    use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt};
+    for name in ["bus.lock", "bus-", "claims.jsonl", "reads.lock", "reads-"] {
+        let f = Fixture::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        post(&f.board(), "review", "first-fixture", now);
+        fs::write(f.board().join("claims.jsonl"), b"").unwrap();
+        assert!(bounded_cli(&f, SCOPE).status.success());
+        let cursor = fs::read(f.cursor()).unwrap();
+        post(&f.board(), "review", "second-fixture", now + 1);
+        let path = board_leaf(&f, name);
+        let saved = f.0.join("saved-fixture");
+        fs::rename(&path, &saved).unwrap();
+        let original = fs::read(&saved).unwrap();
+        let raw = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: only this test's private fixture path is used.
+        assert_eq!(unsafe { libc::mkfifo(raw.as_ptr(), 0o600) }, 0);
+        // The bounded child watchdog prevents a regression from hanging CI.
+        let rejected = bounded_cli(&f, SCOPE);
+        assert_eq!(rejected.status.code(), Some(1), "{name}");
+        assert!(rejected.stdout.is_empty(), "{name}");
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_fifo());
+        assert_eq!(fs::read(f.cursor()).unwrap(), cursor, "{name}");
+        assert_eq!(fs::read(&saved).unwrap(), original, "{name}");
+    }
+}
+
+#[test]
+fn dangling_claim_journal_symlink_is_not_a_missing_journal() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    post(&f.board(), "review", "first-fixture", NOW);
+    let target = f.0.join("absent-fixture");
+    let path = f.board().join("claims.jsonl");
+    symlink(&target, &path).unwrap();
+    let mut out = Vec::new();
+    assert!(consume(&f.board(), &f.cursor(), SCOPE, NOW, &mut out).is_err());
+    assert!(out.is_empty());
+    assert!(!f.cursor().exists());
+    assert!(mairon_bus::claims::claim(&f.board(), "edit:fixture:branch", "fixture", NOW).is_err());
+    assert!(!target.exists());
+    assert_eq!(fs::read_link(path).unwrap(), target);
+}

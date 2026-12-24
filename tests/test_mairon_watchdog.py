@@ -506,6 +506,144 @@ class MaironWatchdogTests(unittest.TestCase):
             )
         self.assertIn("gemini_flatline:G1", snap_env["alerts"])
 
+    def test_cloud_healthy_unverified_fires_per_case_and_isolates_seats(self) -> None:
+        self._seed_healthy()
+        cloud_payload = {
+            "role": "cloud",
+            "updated_at": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "seats": {
+                "G1": {"s": "HEALTHY", "fb": "local"},
+                "G2": {"s": "HEALTHY", "fb": "local"},
+                "G3": {"s": "DEGRADED", "fb": "local"},
+                "jlc-wa": {"s": "HEALTHY", "fb": "local"},
+            },
+        }
+        (self.orch_dir / "cloud.json").write_text(json.dumps(cloud_payload), encoding="utf-8")
+
+        # G1: unverified latest receipt -> fires
+        # G2: healthy progressing latest receipt -> does NOT fire
+        # G3: unverified latest receipt, but cloud.json marks DEGRADED -> does NOT fire
+        lines = [
+            {
+                "time": (self.now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": 5,
+                "action": "observe",
+            },
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": None,
+                "action": "unverified",
+                "err": "spawnSync osascript ETIMEDOUT",
+            },
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G2",
+                "active": 7,
+                "action": "observe",
+                "needsApproval": 2,
+                "needsApprovalRemaining": 2,
+            },
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G3",
+                "active": None,
+                "action": "unverified",
+            },
+        ]
+        self._write_receipts(lines)
+        snap, payload, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertEqual(snap["alerts"], ["cloud_healthy_unverified:G1"])
+        self.assertEqual(snap["checks"]["cloud_unverified"], {"G1": "unverified"})
+        self.assertLess(len(payload), 1024)
+
+    def test_cloud_healthy_unverified_active_null_and_all_blocked(self) -> None:
+        self._seed_healthy()
+        custom_cloud = self.root / "custom-cloud.json"
+        custom_cloud.write_text(
+            json.dumps(
+                {
+                    "seats": {
+                        "G1": {"s": "HEALTHY"},
+                        "G2": {"s": "HEALTHY"},
+                        "G3": {"s": "HEALTHY"},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        lines = [
+            # G1: action != unverified, but active is explicitly null -> fires
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G1",
+                "active": None,
+                "action": "observe",
+            },
+            # G2: all active tasks blocked by needsApproval -> fires
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G2",
+                "active": 4,
+                "action": "observe",
+                "needsApproval": 4,
+                "needsApprovalRemaining": 4,
+            },
+            # G3: had blocked read earlier, now unblocked -> does NOT fire
+            {
+                "time": (self.now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G3",
+                "active": 4,
+                "action": "observe",
+                "needsApproval": 4,
+                "needsApprovalRemaining": 4,
+            },
+            {
+                "time": (self.now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "agent": "G3",
+                "active": 4,
+                "action": "observe",
+                "needsApproval": 4,
+                "needsApprovalRemaining": 0,
+            },
+        ]
+        self._write_receipts(lines)
+        snap, _, _ = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            cloud_path=custom_cloud,
+            now=self.now,
+            runner=FakeRunner(),
+        )
+        self.assertEqual(
+            set(snap["alerts"]),
+            {"cloud_healthy_unverified:G1", "cloud_healthy_unverified:G2"},
+        )
+        self.assertEqual(
+            snap["checks"]["cloud_unverified"],
+            {"G1": "active_null", "G2": "all_blocked"},
+        )
+
+    def test_cloud_healthy_unverified_tolerates_missing_files(self) -> None:
+        missing_cloud = self.root / "missing-cloud.json"
+        missing_receipts = self.root / "missing-receipts.jsonl"
+        alerts, detail = wd.check_cloud_healthy_unverified(missing_cloud, missing_receipts)
+        self.assertEqual((alerts, detail), ([], {}))
+
+        # Valid cloud.json with HEALTHY G1 but missing receipts.jsonl -> does not crash or fire
+        missing_cloud.write_text(
+            json.dumps({"seats": {"G1": {"s": "HEALTHY"}}}),
+            encoding="utf-8",
+        )
+        alerts2, detail2 = wd.check_cloud_healthy_unverified(missing_cloud, missing_receipts)
+        self.assertEqual((alerts2, detail2), ([], {}))
+
 
 if __name__ == "__main__":
     unittest.main()

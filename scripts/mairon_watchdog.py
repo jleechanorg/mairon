@@ -25,6 +25,7 @@ from typing import Any, Callable, Sequence
 DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
 DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
 DEFAULT_ORCH_NAMES = ("p0", "p1", "cloud")
+GEMINI_SEATS = ("G1", "G2", "G3")
 DEFAULT_LAUNCHD_LABELS = (
     "com.jleechanorg.dot-door",
     "org.jleechan.gemini-activity",
@@ -236,6 +237,71 @@ def check_gemini_receipt_trends(
     return alerts, stuck_detail, flatline_detail
 
 
+def check_cloud_healthy_unverified(
+    cloud_path: Path,
+    receipts_path: Path,
+    seats: Sequence[str] = GEMINI_SEATS,
+) -> tuple[list[str], dict[str, str]]:
+    """Flag Gemini seats marked HEALTHY in cloud.json despite unverified/null/all-blocked reads."""
+    if not cloud_path.is_file():
+        return [], {}
+    try:
+        cloud_data = json.loads(cloud_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], {}
+    if not isinstance(cloud_data, dict):
+        return [], {}
+    seats_map = cloud_data.get("seats")
+    if not isinstance(seats_map, dict):
+        return [], {}
+
+    by_agent = parse_valid_gemini_receipts(receipts_path)
+    alerts: list[str] = []
+    detail: dict[str, str] = {}
+
+    for seat in seats:
+        seat_info = seats_map.get(seat)
+        if not isinstance(seat_info, dict) or seat_info.get("s") != "HEALTHY":
+            continue
+        entries = by_agent.get(seat)
+        if not entries:
+            continue
+
+        latest = entries[-1][2]
+        if latest.get("action") == "unverified":
+            alerts.append(f"cloud_healthy_unverified:{seat}")
+            detail[seat] = "unverified"
+            continue
+        if "active" in latest and latest.get("active") is None:
+            alerts.append(f"cloud_healthy_unverified:{seat}")
+            detail[seat] = "active_null"
+            continue
+
+        readable_entries = [
+            entry
+            for _, _, entry in entries
+            if entry.get("action") != "unverified"
+            and _as_non_bool_int(entry.get("active")) is not None
+        ]
+        if not readable_entries:
+            continue
+        latest_valid = readable_entries[-1]
+        active_val = _as_non_bool_int(latest_valid.get("active"))
+        remaining = _as_non_bool_int(latest_valid.get("needsApprovalRemaining"))
+        needs_approval = _as_non_bool_int(latest_valid.get("needsApproval"))
+        if (
+            active_val is not None
+            and remaining is not None
+            and needs_approval is not None
+            and remaining > 0
+            and needs_approval == active_val
+        ):
+            alerts.append(f"cloud_healthy_unverified:{seat}")
+            detail[seat] = "all_blocked"
+
+    return alerts, detail
+
+
 def check_orch_file(
     name: str, path: Path, now: datetime, max_age_minutes: int = ORCH_MAX_AGE_MINUTES
 ) -> tuple[list[str], int | None]:
@@ -445,6 +511,7 @@ def run_watchdog(
     orch_dir: Path = DEFAULT_ORCH_DIR,
     gemini_dir: Path = DEFAULT_GEMINI_DIR,
     receipts_path: Path | None = None,
+    cloud_path: Path | None = None,
     snapshot_path: Path | None = None,
     launchd_labels: Sequence[str] = DEFAULT_LAUNCHD_LABELS,
     cmux_targets: Sequence[str] = DEFAULT_CMUX_TARGETS,
@@ -457,6 +524,7 @@ def run_watchdog(
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     snap_path = snapshot_path or (orch_dir / "watchdog.json")
     resolved_receipts_path = resolve_receipts_path(gemini_dir, receipts_path)
+    resolved_cloud_path = cloud_path or (orch_dir / "cloud.json")
     effective_notify = notify_on_change or notify_cmux_enabled
 
     alerts: list[str] = []
@@ -470,6 +538,11 @@ def run_watchdog(
         resolved_receipts_path
     )
     alerts.extend(trend_alerts)
+
+    cloud_unverified_alerts, cloud_unverified_detail = check_cloud_healthy_unverified(
+        resolved_cloud_path, resolved_receipts_path
+    )
+    alerts.extend(cloud_unverified_alerts)
 
     orch_age_min: dict[str, int | None] = {}
     for name in DEFAULT_ORCH_NAMES:
@@ -497,6 +570,7 @@ def run_watchdog(
             "receipt_age_min": receipt_age_min,
             "needs_approval_stuck": stuck_detail,
             "gemini_flatline": flatline_detail,
+            "cloud_unverified": cloud_unverified_detail,
             "orch_age_min": orch_age_min,
             "tailscale": ts_status,
             "launchd": ld_status,
@@ -550,6 +624,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override path to gemini-agent receipts.jsonl (or set MAIRON_GEMINI_RECEIPTS_PATH).",
     )
     parser.add_argument(
+        "--cloud-path",
+        type=Path,
+        default=None,
+        help="Override path to cloud.json (default: <orch-dir>/cloud.json).",
+    )
+    parser.add_argument(
         "--snapshot",
         type=Path,
         default=None,
@@ -587,6 +667,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         orch_dir=args.orch_dir,
         gemini_dir=args.gemini_dir,
         receipts_path=args.receipts_path,
+        cloud_path=args.cloud_path,
         snapshot_path=args.snapshot,
         cmux_targets=targets,
         dry_run=args.dry_run,

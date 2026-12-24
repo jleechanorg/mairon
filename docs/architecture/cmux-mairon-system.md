@@ -111,6 +111,8 @@ From [`scripts/mairon_watchdog.py`](../../scripts/mairon_watchdog.py):
 - **Receipt freshness:** flags if the latest agent receipt is older than 40 minutes, missing, or corrupt.
 - **Orchestrator freshness:** flags if `p0.json`, `p1.json`, or `cloud.json` is missing, invalid, or older than 60 minutes.
 - **Network & background daemons:** checks mesh network health (online state and warning count only — no hostnames or URLs logged) and verifies expected local background services are loaded.
+- **Cloud-seat verification (`cloud_healthy_unverified:<seat>`):** flags any Gemini seat (`G1`/`G2`/`G3`) marked `s: "HEALTHY"` in `cloud.json` whose latest receipt is `action: "unverified"` or `active: null`, or whose latest valid read is 100% blocked (`needsApprovalRemaining > 0` and `needsApproval == active`).
+- **Drain & seat-throughput helpers:** [`scripts/mairon_drain_report.py`](../../scripts/mairon_drain_report.py) computes branch-to-main commit drain ratios and flags idle open PRs (`> 4h`, `UNOWNED`/`STALE_OWNER`, `CONFLICTING`, `no review`); [`scripts/mairon_seat_metrics.py`](../../scripts/mairon_seat_metrics.py) classifies seat states and computes verified artifacts per slot-hour.
 - **Diff-suppressed output:** writes `watchdog.json` atomically under 1,024 bytes with a SHA-256 fingerprint of sorted alert codes. By default it emits output only when the alert set changes; sending hook messages to coordinator tabs is opt-in.
 
 ---

@@ -1,0 +1,174 @@
+"""Unit tests for scripts/mairon_seat_metrics.py."""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import mairon_seat_metrics as sm  # noqa: E402
+
+
+class MaironSeatMetricsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.now = datetime(2026, 12, 24, 19, 0, 0, tzinfo=timezone.utc)
+
+    def _ts(self, minutes_ago: int) -> str:
+        return (self.now - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def test_classify_seat_every_state_and_never_healthy_invariants(self) -> None:
+        # HEALTHY: fresh, verified, active > 0, progressing
+        healthy = {
+            "time": self._ts(5),
+            "agent": "G1",
+            "active": 7,
+            "action": "observe",
+            "needsApproval": 2,
+            "needsApprovalRemaining": 2,
+            "activeProgressing": 5,
+        }
+        self.assertEqual(sm.classify_seat(healthy, self.now), "HEALTHY")
+
+        # BUSY_BLOCKED: all active tasks blocked by approval
+        blocked_approval = {
+            "time": self._ts(5),
+            "agent": "G1",
+            "active": 4,
+            "action": "observe",
+            "needsApproval": 4,
+            "needsApprovalRemaining": 4,
+        }
+        self.assertEqual(sm.classify_seat(blocked_approval, self.now), "BUSY_BLOCKED")
+
+        # BUSY_BLOCKED: explicit blocker label or activeProgressing == 0
+        blocked_label = {
+            "time": self._ts(5),
+            "agent": "G1",
+            "active": 2,
+            "action": "observe",
+            "blocker": "waiting-on-ci",
+        }
+        self.assertEqual(sm.classify_seat(blocked_label, self.now), "BUSY_BLOCKED")
+
+        # IDLE: active == 0 or idle_minutes >= 20
+        idle_zero = {"time": self._ts(5), "agent": "G2", "active": 0, "action": "observe"}
+        self.assertEqual(sm.classify_seat(idle_zero, self.now), "IDLE")
+        idle_time = {
+            "time": self._ts(5),
+            "agent": "G2",
+            "active": 3,
+            "action": "observe",
+            "idle_minutes": 20,
+        }
+        self.assertEqual(sm.classify_seat(idle_time, self.now), "IDLE")
+
+        # UNVERIFIED: missing, action=unverified, active=null, invalid time
+        self.assertEqual(sm.classify_seat(None, self.now), "UNVERIFIED")
+        self.assertEqual(
+            sm.classify_seat(
+                {"time": self._ts(5), "agent": "G1", "active": 5, "action": "unverified"},
+                self.now,
+            ),
+            "UNVERIFIED",
+        )
+        self.assertEqual(
+            sm.classify_seat(
+                {"time": self._ts(5), "agent": "G1", "active": None, "action": "observe"},
+                self.now,
+            ),
+            "UNVERIFIED",
+        )
+
+        # DEGRADED: stale > 90 min (exactly 90 min is still fresh, 91 min is DEGRADED)
+        fresh_boundary = {"time": self._ts(90), "agent": "G1", "active": 2, "action": "observe"}
+        self.assertEqual(sm.classify_seat(fresh_boundary, self.now), "HEALTHY")
+        stale = {"time": self._ts(91), "agent": "G1", "active": 2, "action": "observe"}
+        self.assertEqual(sm.classify_seat(stale, self.now), "DEGRADED")
+
+    def test_output_per_slot_hour_artifacts_and_dedup(self) -> None:
+        receipts = [
+            {
+                "time": self._ts(50),
+                "agent": "G1",
+                "active": 3,
+                "action": "observe",
+                "artifacts": [
+                    {"kind": "pr", "ref": "wa#13001"},
+                    {"kind": "commit", "ref": "abc1234"},
+                ],
+            },
+            {
+                # Unverified receipt artifact must NOT be counted as verified
+                "time": self._ts(25),
+                "agent": "G1",
+                "active": None,
+                "action": "unverified",
+                "artifacts": [{"kind": "finding", "ref": "bad-unverified"}],
+            },
+            {
+                # Duplicate wa#13001 plus new finding -> 3 unique verified artifacts total
+                "time": self._ts(10),
+                "agent": "G1",
+                "active": 2,
+                "action": "observe",
+                "artifacts": [
+                    {"kind": "pr", "ref": "wa#13001"},
+                    {"kind": "finding", "ref": "F-1"},
+                ],
+            },
+        ]
+        res = sm.output_per_slot_hour(receipts, slot_hours=2.0, now=self.now)
+        self.assertEqual(res["artifacts_count"], 3)
+        self.assertEqual(res["artifacts_per_slot_hour"], 1.5)
+        self.assertEqual(res["status"], "HEALTHY")
+        self.assertFalse(res["idle"])
+        self.assertEqual(res["verified_receipts"], 2)
+        self.assertEqual(res["unverified_receipts"], 1)
+
+    def test_output_per_slot_hour_idle_unverified_and_blocked(self) -> None:
+        # No verified artifact and no blocker label for >= 20 min -> IDLE
+        idle_receipts = [
+            {"time": self._ts(25), "agent": "G2", "active": 3, "action": "observe"},
+            {"time": self._ts(5), "agent": "G2", "active": 3, "action": "observe"},
+        ]
+        idle_res = sm.output_per_slot_hour(idle_receipts, slot_hours=1.0, now=self.now)
+        self.assertEqual(idle_res["status"], "IDLE")
+        self.assertTrue(idle_res["idle"])
+        self.assertEqual(idle_res["artifacts_per_slot_hour"], 0.0)
+
+        # Latest receipt unverified -> UNVERIFIED (never HEALTHY)
+        unv_receipts = [
+            {
+                "time": self._ts(5),
+                "agent": "G1",
+                "active": None,
+                "action": "unverified",
+                "err": "spawnSync osascript ETIMEDOUT",
+            }
+        ]
+        unv_res = sm.output_per_slot_hour(unv_receipts, slot_hours=0.0, now=self.now)
+        self.assertEqual(unv_res["status"], "UNVERIFIED")
+        self.assertEqual(unv_res["artifacts_per_slot_hour"], 0.0)
+
+        # Latest receipt blocked -> BLOCKED (never HEALTHY)
+        blk_receipts = [
+            {
+                "time": self._ts(5),
+                "agent": "G3",
+                "active": 4,
+                "action": "observe",
+                "needsApproval": 4,
+                "needsApprovalRemaining": 4,
+            }
+        ]
+        blk_res = sm.output_per_slot_hour(blk_receipts, slot_hours=1.0, now=self.now)
+        self.assertEqual(blk_res["status"], "BLOCKED")
+
+
+if __name__ == "__main__":
+    unittest.main()

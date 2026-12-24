@@ -48,9 +48,9 @@ export const decisionPayload = (
   c: Card,
   action: "approve" | "request changes",
 ) => {
-  if (c.decision != null && !c.decision.trim())
+  if (!requiresHumanDecision(c))
     throw new Error("Decision unavailable for this review.");
-  if (!c.decisions || !/^[a-f0-9]{40}([a-f0-9]{24})?$/i.test(c.head))
+  if (!/^[a-f0-9]{40}([a-f0-9]{24})?$/i.test(c.head))
     throw new Error("A current full revision is required.");
   return {
     op: "decide",

@@ -8,6 +8,7 @@ test("approval retains the full displayed revision", () => {
     head: "a".repeat(40),
     number: 10,
     decisions: true,
+    needsDecision: true,
     url: "",
     workflow: "review",
     evidence: [],
@@ -39,6 +40,26 @@ const legacy = {
   repository: "example/project", title: "Review", head: "a".repeat(40),
   number: 10, decisions: true, url: "", workflow: "review", evidence: [],
 };
+
+test("decision payload independently requires an explicit pending human decision", () => {
+  const invalid = [
+    legacy,
+    {...legacy, needsDecision: null},
+    {...legacy, needsDecision: false, verdict: "APPROVED"},
+    {...legacy, needsDecision: true, decisions: false},
+    {...legacy, needsDecision: true, decision: "approve"},
+    {...legacy, needsDecision: true, decision: "request changes"},
+    {...legacy, needsDecision: true, decision: ""},
+    {...legacy, needsDecision: true, decision: "  "},
+  ];
+  for (const action of ["approve", "request changes"] as const) {
+    for (const raw of invalid) {
+      assert.throws(() => decisionPayload(decodeCard(raw), action));
+    }
+    const pending = decodeCard({...legacy, needsDecision: true, decision: null});
+    assert.equal(decisionPayload(pending, action).action, action);
+  }
+});
 
 test("legacy and null wire metadata are unknown, not zero", () => {
   for (const raw of [legacy, { ...legacy, keyDetail: null, prodLoc: null, blockers: null }]) {
@@ -126,8 +147,11 @@ test("reported verdict is backward compatible, bounded by Unicode code points, a
   const recorded = decodeCard({...legacy, decision: "approved", verdict: "WITHHELD"});
   assert.equal(reviewFacts(recorded).decision, "approved");
   assert.equal(reviewFacts(recorded).reportedVerdict, "WITHHELD");
-  assert.deepEqual(decisionPayload(recorded, "approve"), decisionPayload(decodeCard(legacy), "approve"));
-  assert.equal("verdict" in decisionPayload(recorded, "approve"), false);
+  assert.throws(() => decisionPayload(recorded, "approve"));
+  const pending = decodeCard({...legacy, needsDecision: true});
+  const reported = decodeCard({...legacy, needsDecision: true, verdict: "WITHHELD"});
+  assert.deepEqual(decisionPayload(reported, "approve"), decisionPayload(pending, "approve"));
+  assert.equal("verdict" in decisionPayload(reported, "approve"), false);
 });
 
 test("historic drawer fallback cannot expose stale proof or decision authority", () => {

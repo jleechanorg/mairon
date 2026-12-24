@@ -55,7 +55,7 @@
     "dev-stalls-monitoring-latency": {
       "surface": "dev-stalls-claude",
       "workspace": "------ P0",
-      "scope": "wa#13037, Cloud Run stalls, runtime_stall alert drafts"
+      "scope": "wa#13037 only (zero-IO /health, disabled alert drafts) - follow-up alerting PR is Grok Alerting"
     },
     "payments": {
       "surface": "agy",
@@ -101,6 +101,11 @@
       "surface": "coord",
       "workspace": "------ P0",
       "scope": "org.mairon.cycle-4h / cycle-12h audit, forecast, surface poll/steer, harness --next"
+    },
+    "runtime-stall-alerting": {
+      "surface": "Grok Alerting (cloud bot c2149087-0d73-4ecd-867d-3eed822c7ec2)",
+      "workspace": "cloud (not a cmux surface)",
+      "scope": "runtime stall heartbeat, tiered alerts, backend latency alerting, orch-sd25 gaps; branch feat/runtime-stall-heartbeat-and-tiered-alerts on wa#13037"
     }
   }
 }

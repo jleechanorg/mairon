@@ -63,9 +63,9 @@
       "scope": "payments/subscriptions readiness; Prod sales OFF hold"
     },
     "fleet-orchestration-p1": {
-      "surface": "p1-orch (helium)",
+      "surface": "mairon p1",
       "workspace": "------ P0",
-      "scope": "owns ALL cloud productivity: dispatch+refill of Dots, G1-G3, Instinct; seats.json collector; dispatch receipts; activity.js approve; watchdog alerts"
+      "scope": "owns ALL P1 and cloud productivity: dispatch+refill of Dots, G1-G3, Instinct, Duet, and Muse; seats.json collector; dispatch receipts; activity.js approve; watchdog alerts"
     },
     "cloud-seat-health": {
       "surface": "cloud-sat-orch (helium)",

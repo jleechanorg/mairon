@@ -94,7 +94,9 @@ extension InstinctChatClient {
     }
 
     func decisionRequest(_ action: DecisionAction, card: LiveCard) throws -> URLRequest {
-        guard card.decisions, card.pullRequest != nil, card.number > 0,
+        // The request builder must fail closed even if called outside the Work UI.
+        guard card.needsDecision, card.decisions, card.decision == nil,
+              card.pullRequest != nil, card.number > 0,
               card.head.range(of: #"^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$"#, options: .regularExpression) != nil
         else { throw InstinctClientError.invalidResponse }
         return try reviewRequest(["op": "decide", "repository": card.repository,

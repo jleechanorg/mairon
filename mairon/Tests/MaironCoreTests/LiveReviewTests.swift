@@ -8,7 +8,7 @@ final class LiveReviewTests: XCTestCase {
         func card(_ head: String, enabled: Bool = true) throws -> LiveCard {
             let input: [String: Any] = ["title":"Review", "repository":"owner/repo", "number":77,
                 "head":head, "url":"https://github.com/owner/repo/pull/77",
-                "workflow":"custom", "evidence":["checked"], "decisions":enabled]
+                "workflow":"custom", "evidence":["checked"], "decisions":enabled, "needsDecision":true]
             return try JSONDecoder().decode(LiveCard.self, from: JSONSerialization.data(withJSONObject: input))
         }
         let head = String(repeating: "f", count: 40)
@@ -49,6 +49,26 @@ final class LiveReviewTests: XCTestCase {
 
         let legacy = try JSONDecoder().decode(LiveCard.self, from: JSONSerialization.data(withJSONObject: base))
         XCTAssertFalse(legacy.needsDecision)
+    }
+
+    func testDecisionRequestRequiresExplicitPendingHumanDecision() throws {
+        let client = InstinctChatClient(endpoint: URL(string: "https://example.test")!)
+        let invalid: [[String: Any]] = [
+            [:], // Legacy cards omit needsDecision.
+            ["needsDecision": false, "verdict": "APPROVED"],
+            ["needsDecision": true, "decisions": false],
+            ["needsDecision": true, "decision": "approve"],
+            ["needsDecision": true, "decision": " "],
+            ["needsDecision": true, "decision": ""]
+        ]
+        for fields in invalid {
+            let card = try reviewCard(fields)
+            XCTAssertThrowsError(try client.decisionRequest(.approve, card: card))
+            XCTAssertThrowsError(try client.decisionRequest(.requestChanges, card: card))
+        }
+        let pending = try reviewCard(["needsDecision": true, "decision": NSNull(), "verdict": "WITHHELD"])
+        XCTAssertNotNil(try client.decisionRequest(.approve, card: pending).httpBody)
+        XCTAssertNotNil(try client.decisionRequest(.requestChanges, card: pending).httpBody)
     }
 
     private func reviewCard(_ fields: [String: Any] = [:]) throws -> LiveCard {

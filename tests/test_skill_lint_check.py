@@ -35,6 +35,15 @@ class SkillLintTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("invalid model_last_eval", result.stderr)
 
+    def test_present_metadata_requires_same_pins_as_evaluator(self):
+        for pin in ("latest", "models/default", "model@auto", "sk-synthetic-pin"):
+            for flags in ((), ("--strict-metadata",)):
+                with self.subTest(pin=pin, flags=flags):
+                    result = self.check(MODELS.replace("gemini-3", pin), flags=flags)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("invalid model_last_eval", result.stderr)
+                    self.assertNotIn(pin, result.stdout + result.stderr)
+
     def test_warn_mode_passes_missing_metadata(self):
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stderr)

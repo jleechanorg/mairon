@@ -16,6 +16,7 @@ import sys
 DEFAULT_MAX_LINES = 300
 PROVIDERS = {"google", "anthropic", "openai"}
 FIELDS = {"max_lines", "extract_to", "model_last_eval"}
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\Z")
 
 
 def scalar(value):
@@ -50,6 +51,12 @@ def metadata(lines):
     return result
 
 
+def model_pin(value):
+    return (isinstance(value, str) and bool(MODEL.fullmatch(value))
+            and not value.lower().startswith(("sk-", "aiza", "ya29", "ghp_", "github_pat_", "bearer"))
+            and re.split(r"[:/@]", value.lower())[-1] not in {"latest", "default", "auto", "null", "none", "true", "false"})
+
+
 def model_versions(field):
     value, nested = field
     if value.startswith("{") and value.endswith("}") and not nested:
@@ -62,9 +69,7 @@ def model_versions(field):
     for entry in entries:
         key, sep, version = entry.partition(":")
         key, version = scalar(key), scalar(version)
-        if (not sep or key not in PROVIDERS or key in versions or not version
-                or version.lower() in {"null", "none", "~", "true", "false"}
-                or version[0] in "[{" or version[-1] in "]}"):
+        if not sep or key not in PROVIDERS or key in versions or not model_pin(version):
             raise ValueError(f"invalid model_last_eval entry for {key!r}")
         versions[key] = version
     return versions

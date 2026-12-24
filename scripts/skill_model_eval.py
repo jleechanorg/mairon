@@ -25,7 +25,7 @@ import stat
 import sys
 import tempfile
 
-from skill_lint_check import DEFAULT_MAX_LINES, PROVIDERS, lint, metadata, model_versions, scalar
+from skill_lint_check import DEFAULT_MAX_LINES, PROVIDERS, lint, metadata, model_pin, model_versions, scalar
 
 SCHEMA = "mairon-skill-model-eval/v1"
 SKILLS = (
@@ -33,19 +33,12 @@ SKILLS = (
     "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-timeline",
     "stage5-review-slot",
 )
-MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\Z")
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 CELL_FIELDS = {"skill", "provider", "model", "skill_sha256", "evaluated_on", "status"}
 
 
 class Invalid(ValueError):
     pass
-
-
-def model_pin(value):
-    return (isinstance(value, str) and bool(MODEL.fullmatch(value))
-            and not value.lower().startswith(("sk-", "aiza", "ya29", "ghp_", "github_pat_", "bearer"))
-            and re.split(r"[:/@]", value.lower())[-1] not in {"latest", "default", "auto", "null", "none", "true", "false"})
 
 
 def parse_models(pins):

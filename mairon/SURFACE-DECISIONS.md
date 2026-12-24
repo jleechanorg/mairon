@@ -19,3 +19,8 @@ Measure Mac CPU idle (top -l 2, second sample; never load average) before heavy 
 suites, builds, real-model runs, large CI reproductions). Below 25% idle, run it on Linux
 (jeff-ubuntu) with /lm (mirror the branch and continue) or /lr; below 10% start no new heavy Mac
 lane. Check Linux idle first (disk is 95% full there: use scratch leases, clean up after).
+
+## Subagent model (Jeffrey 11:08 PT Dec 24, Google quota low)
+All subagents and agy-launched workers use Claude Sonnet 5.5 (opus only when deep reasoning is needed). No new
+Gemini Helium/Pro lanes until Jeffrey lifts this. This overrides older "use Gemini Helium" defaults.
+Claude Duet quota stays untouched.

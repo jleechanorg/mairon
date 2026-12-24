@@ -26,6 +26,15 @@ def call(*args, message=None):
     return p.stdout, p.returncode
 
 
+CLI_PROBES = (
+    "gh auth status; "
+    "gcloud auth list; "
+    "bq ls --max_results=1 --project_id=worldarchitecture-ai; "
+    "gcloud firestore databases list --project=worldarchitecture-ai; "
+    "gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai"
+)
+
+
 def request(tag):
     return (f"From Codex P0, Mairon hourly health only {tag}. Preserve your assignments. "
             "From your own session use your existing authorized Tailscale POST /exec Mac then "
@@ -35,8 +44,22 @@ def request(tag):
             "new access, spend, task assignments or additional scheduling.")
 
 
+def dot_request(tag):
+    return (f"From Codex P0, Mairon hourly health only {tag}. Preserve your assignments. "
+            "From your own session: (A) Tailscale POST /exec Mac then Ubuntu doors serially, once each, "
+            "command hostname && date -u; rc=$?; echo REMOTE_EXIT=$rc. Report remote exit, not curl status. "
+            f"(B) Read-only Google/GH CLI checks via your existing authorized Tailscale POST /exec Mac door (not inside your container, where gcloud/bq are absent; once each, exit code + 1-line summary only, NO secrets/tokens): {CLI_PROBES}. "
+            f"Reply with {tag}, seat, each check/host, exit code and 1-line sanitized summary or failure. "
+            "Never reveal URLs, tokens, keys or private settings. No changes, retries, "
+            "new access, spend, task assignments or additional scheduling.")
+
+
 def clean(text, limit=1500):
-    text = re.sub(r'https?://\S+|\S+@\S+|[A-Za-z0-9_+/=-]{40,}', '[redacted]', text)
+    text = re.sub(
+        r'https?://\S+|\S+@\S+|(?:gh[opsu]|ya29)\.[A-Za-z0-9_.-]+|gh[opsu]_[A-Za-z0-9_]+|[A-Za-z0-9_+/=-]{40,}',
+        '[redacted]',
+        text,
+    )
     text = '\n'.join(line for line in text.splitlines()
                      if not re.search(r'(?i)bearer|password|api.key|secret|cookie', line))
     return text[-limit:] if limit is not None else text
@@ -78,7 +101,7 @@ def dot(account, expected, tag, path):
     print("Prior activity:", clean(page)[-420:], flush=True)
     if not STATUS and tag not in page and not path.exists():
         with path.open("x") as f:
-            f.write(request(tag))
+            f.write(dot_request(tag))
         _, rc = call(DOT, "--account", account, "send-once", path.resolve())
         print("send-once exit", rc, flush=True)
         page = read()

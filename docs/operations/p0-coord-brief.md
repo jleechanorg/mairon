@@ -34,3 +34,7 @@ No Prod deploy without explicit operator approval. Payments Prod sales stay OFF.
 - **Reviewer fallback is mandatory.** Never let a PR wait on Codex GitHub review when Codex quota is exhausted, or on CodeRabbit/Bugbot (optional advisory only; never a gate or a wait). Rotate immediately under `/advice` to other authorized local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) and available cloud reviewers.
 - **Cloud seats.** Use all 3 Dot accounts (`jlc-wa`, `jlc-mini`, `TestDot`) and all 3 Gemini Agent accounts (`G1`, `G2`, `G3`) on cloud; keep each healthy Dot at `6/6` slots and each Gemini Agent at `6` concurrent Activity cards (Jeffrey: "using 6 dots and 6 gemini agents on cloud"). Leave Claude Duet and `agy` Claude/GPT quota untouched except as below.
 - **Design your scans (Jeffrey, 1:17 PM PT).** Use `/sq` and `/ponytail` to design your regular scans so that whenever PRs are waiting on review, `mairon p1` actively assigns reviewers: Dots and Gemini Agents primarily, other local CLIs (Claude CLI, Cursor CLI, `pi`) next, and Claude Duet only if its credits allow under the `$480` cap. Design the scan yourself; keep one writer per branch and existing merge holds.
+
+## Incoming steers (Jeffrey, 2026-12-24 1:24 PM PT)
+
+- Senders force-submit steers to this surface and tell you to parallelize them with existing work. When a steer arrives while you are busy, handle it alongside your in-flight work; do not drop or abort what you are already doing.

@@ -794,6 +794,17 @@ class AgentLoopTests(unittest.TestCase):
         self.assertFalse(verify_pinned(self.repo, self.base, self.verify)["passed"])
         self.assertEqual(service.tasks.status(ID1, since=10)["events"][0]["seq"], 11)
 
+    def test_rejected_task_commit_is_not_reported_as_success(self):
+        hook = self.repo / ".git/hooks/pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o700)
+        service = self.service()
+        service.tasks.submit(ID1, "linux", self.spec())
+        value = self.finish(service, "failed")
+        self.assertFalse(value["result"]["passed"])
+        self.assertEqual(value["result"]["error"], "task commit failed")
+
     def test_task_that_never_passes_verify_is_never_reported_as_success(self):
         self.fix_on_attempt = 99
         service = self.service()

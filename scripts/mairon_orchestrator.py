@@ -689,6 +689,7 @@ class Orchestrator:
             try:
                 self._execute(identifier)
             except Exception:  # noqa: BLE001 - keep the worker alive on an adapter failure
+                logging.getLogger(__name__).exception("Codex exec failed for %s", identifier)
                 try:
                     item = self.ledger.get(identifier)
                     if item and item["attempted"] and item["state"] == "pending":
@@ -994,6 +995,7 @@ class TaskRunner:
             try:
                 self._run(identifier)
             except Exception as exc:  # noqa: BLE001 - keep the worker alive
+                logging.getLogger(__name__).exception("task %s failed", identifier)
                 record = self._load(identifier)
                 if record and record["state"] == "running":
                     record["result"] = {"passed": False, "error": type(exc).__name__}
@@ -1089,9 +1091,14 @@ class TaskRunner:
 
     def _finish_success(self, record, tree, output):
         commit = None
-        self._git("add", "-A", cwd=tree)
-        if self._git("diff", "--cached", "--quiet", cwd=tree).returncode:
-            self._git("commit", "-q", "-m", "mairon task " + record["id"], cwd=tree)
+        failed = self._git("add", "-A", cwd=tree).returncode
+        if not failed and self._git("diff", "--cached", "--quiet", cwd=tree).returncode:
+            failed = self._git("commit", "-q", "-m", "mairon task " + record["id"], cwd=tree).returncode
+        if failed:
+            error = "task commit failed"
+            record["result"] = {"passed": False, "attempts": record["attempts"], "error": error, "output": output}
+            self._event(record, "failed", "failed", error=error)
+            return
         head = self._git("rev-parse", "HEAD", cwd=tree).stdout.strip()
         if head:
             commit = head

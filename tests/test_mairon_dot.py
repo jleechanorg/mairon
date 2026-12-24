@@ -221,6 +221,29 @@ class DotAdapterTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(output["state"], "uncertain")
 
+    def test_status_reads_back_an_interrupted_dispatch_without_resending(self):
+        adapter._ensure_state_dir(self.state)
+        record = {
+            "id": "work-42", "lane": "lane-a", "text": "Inspect this task", "state": "uncertain",
+            "phase": "dispatching", "sent_at": 100, "message_id": None, "reply": None,
+        }
+        adapter._write_record(adapter._state_path(self.state, "work-42"), record)
+        with patch.object(adapter, "_status", return_value=({"state": "replied"}, True)) as read:
+            adapter.handle(self.args, self.request("status"))
+        read.assert_called_once()
+
+    def test_resending_a_replied_turn_never_downgrades_it(self):
+        adapter._ensure_state_dir(self.state)
+        record = {
+            "id": "work-42", "lane": "lane-a", "text": "Inspect this task", "state": "replied",
+            "phase": "sent", "sent_at": 100, "message_id": None, "reply": "done",
+        }
+        adapter._write_record(adapter._state_path(self.state, "work-42"), record)
+        with patch.object(adapter, "_run_dot") as run_dot:
+            output, status = adapter._send(self.args, self.request())
+        self.assertEqual((output["state"], status), ("replied", 0))
+        run_dot.assert_not_called()
+
     def test_interrupted_dispatch_is_uncertain_and_never_retried(self):
         adapter._ensure_state_dir(self.state)
         record = {

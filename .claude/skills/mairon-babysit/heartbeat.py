@@ -17,8 +17,12 @@ CHAT = SKILLS / "mairon/scripts/chat.py"
 
 
 def call(*args, message=None):
-    p = subprocess.run(args, text=True, input=message, capture_output=True,
-                       env=dict(os.environ, DOT_ROTATE_ON_LIMIT="0"))
+    try:
+        # A hung transport would otherwise block every later hourly run (launchd serializes).
+        p = subprocess.run(args, text=True, input=message, capture_output=True,
+                           env=dict(os.environ, DOT_ROTATE_ON_LIMIT="0"), timeout=600)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("transport timeout") from None
     if p.returncode and not p.stdout.strip():
         # Omit transport banners, paths and raw page data.
         code = re.search(r'\bDOT_[A-Z_]+', p.stderr)

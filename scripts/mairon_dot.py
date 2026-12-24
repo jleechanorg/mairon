@@ -357,6 +357,8 @@ def _send(
                 or record.get("text") != text
             ):
                 raise AdapterError("Work id is already bound to different content")
+            if record.get("state") == "replied":
+                return _output(record), 0
             if record.get("phase") in ("dispatching", "preflight_failed"):
                 if record["phase"] == "preflight_failed":
                     if not _health(args.dot, args.account, args.expected_digest):
@@ -453,7 +455,8 @@ def handle(
             return _output(record), 2
         if record.get("state") == "replied":
             return _output(record), 0
-        if record.get("phase") not in ("sent", "sent_or_uncertain"):
+        # "dispatching" seen under the lock means the sender died; reading back is safe.
+        if record.get("phase") not in ("sent", "sent_or_uncertain", "dispatching"):
             record["state"] = "uncertain"
             _write_record(_state_path(args.state, work_id), record)
             return _output(record), 2

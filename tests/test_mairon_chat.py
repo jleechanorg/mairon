@@ -1007,6 +1007,27 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(len(remote.calls), 3)
         self.assertFalse(self.runner.sent)
 
+    def test_capabilities_without_attachment_kinds_offer_every_kind(self):
+        state = Path(self.tmp.name)
+        (state / "remote.key").write_text(TOKEN)
+        (state / "destinations.json").write_text(json.dumps({
+            "codex": {"kind": "https", "name": "Codex",
+                      "endpoint": "https://codex.example", "credential": "remote.key"}
+        }))
+
+        class OlderHTTPS(FakeHTTPS):
+            def request(self, body, timeout=8):
+                response = super().request(body, timeout)
+                response.pop("attachment_kinds", None)
+                return response
+
+        remote = OlderHTTPS()
+        remote.supports_attachments = True
+        url = self.start_additional(lambda *_: remote)
+        _, listing = self.post_at(url, {"op": "lanes"})
+        lane = next(item for item in listing["lanes"] if item["id"] == "codex")
+        self.assertEqual(lane["attachment_kinds"], ["image", "video", "file"])
+
     def test_mixed_upload_rejected_before_dispatch_without_explicit_capabilities(self):
         state = Path(self.tmp.name)
         (state / "remote.key").write_text(TOKEN)

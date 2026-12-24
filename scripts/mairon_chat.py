@@ -1269,14 +1269,12 @@ def create_handler(
                 attachments = supports_attachments(capabilities)
                 max_attachments = attachment_limit(capabilities, https=lane["kind"] == "https")
                 threaded_replies = capabilities.get("threaded_replies") is True
-                kinds = capabilities.get("attachment_kinds", [])
+                kinds = capabilities.get("attachment_kinds")
                 attachment_kinds = (
                     [kind for kind in kinds if kind in ("image", "video", "file")]
                     if isinstance(kinds, list)
                     else (["image", "video", "file"] if attachments else [])
                 )
-                if kinds is None and attachments:
-                    attachment_kinds = ["image", "video", "file"]
                 if capabilities.get("ok") is not True:
                     raise BridgeError("Destination is offline")
                 # Online but held by another session; sends still need an authenticated probe.
@@ -2013,8 +2011,8 @@ def create_handler(
                             item["state"] = "pending"
                             ledger[turn_key] = item
                             store.commit(turn_key, ledger)
-                        except BridgeError:
-                            pass
+                        except BridgeError as exc:
+                            print(f"iMessage send unconfirmed: {exc}", file=sys.stderr)
                         finally:
                             # The send was dispatched: poll on the fast ladder.
                             schedule.kick()

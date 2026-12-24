@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 
 def load_heartbeat():
@@ -13,6 +14,13 @@ def load_heartbeat():
 
 
 class TestHeartbeatCliProbes(unittest.TestCase):
+    def test_hung_transport_is_reported_instead_of_blocking(self):
+        hb = load_heartbeat()
+        expired = hb.subprocess.TimeoutExpired("dot", 600)
+        with patch.object(hb.subprocess, "run", side_effect=expired):
+            with self.assertRaisesRegex(RuntimeError, "transport timeout"):
+                hb.call("dot")
+
     EXPECTED_CMDS = (
         "gh auth status",
         "gcloud auth list",

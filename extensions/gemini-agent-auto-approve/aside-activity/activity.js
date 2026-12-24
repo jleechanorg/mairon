@@ -1,0 +1,142 @@
+var sel=async()=>JSON.stringify((await listBrowserTabs()).filter(t=>t.active).map(t=>[t.targetId,t.focusedWindow]));
+var before=await sel();
+var initial=(await listBrowserTabs()).map(t=>t.targetId);
+var tab=await openTab(cfg.url);
+await sleep(6900);
+var same=async()=>before===await sel()&&(await listBrowserTabs()).some(t=>!t.active&&!initial.includes(t.targetId)&&t.url.split('?')[0]===cfg.url.split('?')[0])&&await tab.evaluate(c=>location.origin+location.pathname===c.url.split('?')[0]&&[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>e.ariaLabel.includes(c.email)),cfg);
+var activity=async()=>{
+ if(!await same())return {count:null,reason:'same_check_failed'};
+ let open=tab.locator('button[aria-label="Agent, open activity"]');
+ let btnCount=await open.count();
+ for(let i=0;i<10&&btnCount===0;i++){
+  await sleep(1000);
+  if(!await same())return {count:null,reason:'same_check_failed'};
+  btnCount=await open.count();
+ }
+ if(btnCount===0){
+  await tab.reload({waitUntil:'domcontentloaded'});
+  await sleep(6900);
+  if(!await same())return {count:null,reason:'same_check_failed'};
+  open=tab.locator('button[aria-label="Agent, open activity"]');
+  btnCount=await open.count();
+  for(let i=0;i<10&&btnCount===0;i++){
+   await sleep(1000);
+   if(!await same())return {count:null,reason:'same_check_failed'};
+   btnCount=await open.count();
+  }
+ }
+ if(btnCount!==1)return {count:null,reason:'open_btn_count_'+btnCount};
+ await open.click({timeout:3500});
+ let lastReason='no_aside';
+ for(let i=0;i<8;i++){
+  await sleep(i===0?1200:800);
+  const res=await tab.evaluate(()=>{
+   let d=document.querySelector('aside[aria-label="Activity"]');
+   if(!d)return {done:false,reason:'no_aside'};
+   if(!d.innerText.includes('Gemini'))return {done:false,reason:'no_gemini_text'};
+   let h=[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
+   if(!h)return {done:false,reason:'no_earlier_hdr'};
+   let live=d.innerText.split('\nEarlier\n')[0];
+   let actions=[...d.querySelectorAll('button[aria-label^="Stop "]')].filter(e=>e.compareDocumentPosition(h)&4);
+   let cancels=live.split('\n').filter(x=>x.trim()==='cancel').length;
+   if(actions.length!==cancels)return {done:true,count:null,reason:'stop_cancel_mismatch_'+actions.length+'_'+cancels};
+   if(!actions.length&&live.includes('\nreply\n'))return {done:true,count:null,reason:'reply_without_action'};
+   return {done:true,count:actions.length,reason:null};
+  });
+  if(res.done)return {count:res.count,reason:res.reason};
+  lastReason=res.reason;
+ }
+ return {count:null,reason:lastReason};
+};
+var approveScan=()=>tab.evaluate(()=>{
+ const d=document.querySelector('aside[aria-label="Activity"]');
+ if(!d)return {err:'no_aside'};
+ const h=[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
+ if(!h)return {err:'no_earlier_hdr'};
+ const bs=[...d.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Needs approval'&&(b.compareDocumentPosition(h)&4));
+ const titles=bs.map(b=>{let n=b.parentElement,t='';for(let i=0;i<8&&n&&n!==d;i++,n=n.parentElement){const s=n.querySelector('button[aria-label^="Stop "]');if(s){t=s.getAttribute('aria-label').slice(5);break;}}return t.replace(/[^A-Za-z0-9 ._#:\/()-]/g,'').trim().slice(0,48);});
+ return {n:bs.length,titles};
+});
+var approveClick=()=>tab.evaluate(()=>{
+ const d=document.querySelector('aside[aria-label="Activity"]');
+ const h=d&&[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
+ const b=h&&[...d.querySelectorAll('button')].find(x=>x.innerText.trim()==='Needs approval'&&(x.compareDocumentPosition(h)&4));
+ if(!b)return {clicked:false};
+ b.click();
+ return {clicked:true};
+});
+var approveConfirm=()=>tab.evaluate(()=>{
+ const pri=[/^approve$/i,/^allow once$/i,/^allow$/i,/^yes$/i,/^confirm$/i,/^continue$/i,/^run$/i];
+ const dlg=[...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open]')].find(x=>x.offsetParent!==null||x.open);
+ const d=document.querySelector('aside[aria-label="Activity"]');
+ const h=d&&[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
+ const scope=dlg?[...dlg.querySelectorAll('button')]:(d?[...d.querySelectorAll('button')].filter(b=>!h||(b.compareDocumentPosition(h)&4)):[]);
+ const head=dlg?dlg.innerText.replace(/\s+/g,' ').replace(/[^A-Za-z0-9 ._#:\/()?,-]/g,'').slice(0,80):'';
+ for(const p of pri){const b=scope.find(x=>p.test(x.innerText.trim()));if(b){const label=b.innerText.trim();b.click();return {dialog:!!dlg,head,confirmed:label};}}
+ return {dialog:!!dlg,head,confirmed:null};
+});
+var approveCards=async(r)=>{
+ if(cfg.approve===false)return r;
+ const out=(o)=>{const na=o.needsApprovalRemaining!==undefined?o.needsApprovalRemaining:(o.needsApprovalFound||0);const res={...r,needsApprovalFound:0,approvedCount:0,approvedTitles:[],needsApprovalRemaining:0,...o};res.needsApproval=(o.approvalAction==='unverified')?null:na;res.activeProgressing=(res.needsApproval===null||typeof r.active!=='number')?null:Math.max(0,r.active-res.needsApproval);return res;};
+ let s=await approveScan();
+ if(s.err)return out({approvalAction:'unverified',approvalReason:s.err});
+ const found=s.n;
+ if(!found)return out({approvalAction:'none'});
+ if(cfg.approveDryRun)return out({needsApprovalFound:found,needsApprovalRemaining:found,approvedTitles:s.titles.slice(0,8),approvalAction:'dry_run'});
+ const titles=[];let approved=0,remaining=found,why=null,confirmLabel=null,dialogHead=null;
+ for(let i=0;i<Math.min(found,10);i++){
+  if(Date.now()>=cfg.until*1000){why='expired';break;}
+  if(!await same()){why='same_check_failed';break;}
+  const pre=await approveScan();
+  if(pre.err||!pre.n){remaining=pre.n||0;break;}
+  const c=await approveClick();
+  if(!c.clicked)break;
+  await sleep(1500);
+  const cf=await approveConfirm();
+  if(cf.confirmed&&!confirmLabel)confirmLabel=cf.confirmed;
+  if(cf.head&&!dialogHead)dialogHead=cf.head;
+  await sleep(1500);
+  const post=await approveScan();
+  if(post.err){why=post.err;break;}
+  remaining=post.n;
+  if(post.n<pre.n){approved++;titles.push(pre.titles[0]||'');}
+  else{why='button_not_cleared';break;}
+ }
+ const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';
+ return out({needsApprovalFound:found,approvedCount:approved,approvedTitles:titles.slice(0,8),needsApprovalRemaining:remaining,approvalAction:action,...(why?{approvalReason:why}:{}),...(confirmLabel?{approvalConfirm:confirmLabel}:{}),...(dialogHead?{approvalDialog:dialogHead}:{})});
+};
+var inspect=async()=>{
+ var res=await activity(),count=res.count,r={agent:cfg.alias,active:count,action:'observe',...(res.reason?{reason:res.reason}:{})};
+ if(count===null||!await same())return {...r,action:'unverified',reason:res.reason||'same_check_after'};
+ r=await approveCards(r);
+ if(!await same())return {...r,action:'unverified',reason:'same_check_after_approve'};
+ if(!cfg.fill||count>=5)return r;
+ if(await tab.evaluate(m=>document.body.innerText.includes(m),cfg.marker))return {...r,action:'already sent'};
+ await tab.locator('aside[aria-label="Activity"] button[aria-label="Close panel"]').click({timeout:3200});
+ let box=tab.locator('[contenteditable=true][aria-label="Ask Gemini"]');
+ if(!await same()||await box.count()!==1||(await box.innerText()).trim())return {...r,action:'draft or unverified'};
+ let msg=cfg.marker+' '+(5-count)+' additional parallel activities needed. '+cfg.instructions;
+ if(Date.now()>=cfg.until*1000)return {...r,action:'expired'};
+ await box.fill(msg);
+ if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==msg.replace(/\s+/g,' '))return {...r,action:'unsent'};
+ await tab.locator('button[aria-label="Send message"]').click({timeout:4500});
+ if(!await same()||(await box.innerText()).trim()||!await tab.evaluate(m=>document.body.innerText.includes(m),cfg.marker))return {...r,action:'uncertain'};
+ return {...r,action:'sent',marker:cfg.marker};
+};
+var sendCliProbe=async(r)=>{
+ if(!cfg.cliProbe||cfg.observe_only||['sent','uncertain'].includes(r.action)||!await same())return r;
+ if(Date.now()>=cfg.until*1000)return {...r,cliProbeAction:'expired'};
+ if(await tab.evaluate(m=>document.body.innerText.includes(m),cfg.cliProbe.tag))return {...r,cliProbeAction:'already sent',cliProbeTag:cfg.cliProbe.tag};
+ var close=tab.locator('aside[aria-label="Activity"] button[aria-label="Close panel"]');
+ if(await close.count()===1)await close.click({timeout:3200});
+ let box=tab.locator('[contenteditable=true][aria-label="Ask Gemini"]');
+ if(!await same()||await box.count()!==1||(await box.innerText()).trim())return {...r,cliProbeAction:'draft or unverified'};
+ await box.fill(cfg.cliProbe.prompt);
+ if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==cfg.cliProbe.prompt.replace(/\s+/g,' '))return {...r,cliProbeAction:'unsent'};
+ await tab.locator('button[aria-label="Send message"]').click({timeout:4500});
+ if(!await same()||(await box.innerText()).trim()||!await tab.evaluate(m=>document.body.innerText.includes(m),cfg.cliProbe.tag))return {...r,cliProbeAction:'uncertain',cliProbeTag:cfg.cliProbe.tag};
+ return {...r,cliProbeAction:'sent',cliProbeTag:cfg.cliProbe.tag};
+};
+var receipt=await inspect();
+if(receipt.action!=='unverified')receipt=await sendCliProbe(receipt);
+console.log('ACTIVITY_RECEIPT '+JSON.stringify({...receipt,focusPreserved:before===await sel()}));

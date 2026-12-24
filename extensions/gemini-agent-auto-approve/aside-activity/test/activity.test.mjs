@@ -1,0 +1,456 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PKG_DIR = path.resolve(HERE, "..");
+const ACTIVITY_SRC = fs.readFileSync(path.join(PKG_DIR, "activity.js"), "utf8");
+const INSTALL_SH = path.join(PKG_DIR, "install.sh");
+const PLIST_TEMPLATE = path.join(PKG_DIR, "org.jleechan.gemini-activity.plist");
+
+class FakeElement {
+  constructor(tag, { attrs = {}, text = "", children = [], parent = null } = {}) {
+    this.tagName = tag.toUpperCase();
+    this.attrs = { ...attrs };
+    this._ownText = text;
+    this.children = [];
+    this.parentElement = parent;
+    this.offsetParent = {};
+    this.open = true;
+    for (const child of children) {
+      this.appendChild(child);
+    }
+  }
+
+  appendChild(child) {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+
+  get ariaLabel() {
+    return this.attrs["aria-label"] ?? "";
+  }
+
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+  }
+
+  get innerText() {
+    if (this.children.length === 0) {
+      return this._ownText;
+    }
+    const parts = [];
+    if (this._ownText) parts.push(this._ownText);
+    for (const child of this.children) {
+      const t = child.innerText;
+      if (t) parts.push(t);
+    }
+    return parts.join("\n");
+  }
+
+  matches(selector) {
+    if (selector === "button") return this.tagName === "BUTTON";
+    if (selector === "h3") return this.tagName === "H3";
+    if (selector === 'aside[aria-label="Activity"]') {
+      return this.tagName === "ASIDE" && this.ariaLabel === "Activity";
+    }
+    if (selector === 'button[aria-label="Agent, open activity"]') {
+      return this.tagName === "BUTTON" && this.ariaLabel === "Agent, open activity";
+    }
+    if (selector === 'button[aria-label^="Stop "]') {
+      return this.tagName === "BUTTON" && this.ariaLabel.startsWith("Stop ");
+    }
+    if (selector === '[aria-label*="Google Account"]') {
+      return this.ariaLabel.includes("Google Account");
+    }
+    if (selector === 'aside[aria-label="Activity"] button[aria-label="Close panel"]') {
+      return (
+        this.tagName === "BUTTON" &&
+        this.ariaLabel === "Close panel" &&
+        this._hasAncestor((el) => el.tagName === "ASIDE" && el.ariaLabel === "Activity")
+      );
+    }
+    if (selector === '[contenteditable=true][aria-label="Ask Gemini"]') {
+      return this.attrs.contenteditable === "true" && this.ariaLabel === "Ask Gemini";
+    }
+    if (selector === 'button[aria-label="Send message"]') {
+      return this.tagName === "BUTTON" && this.ariaLabel === "Send message";
+    }
+    return false;
+  }
+
+  _hasAncestor(pred) {
+    let cur = this.parentElement;
+    while (cur) {
+      if (pred(cur)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  querySelectorAll(selector) {
+    const out = [];
+    const visit = (node) => {
+      for (const child of node.children) {
+        if (child.matches(selector)) out.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  compareDocumentPosition(other) {
+    const order = [];
+    let root = this;
+    while (root.parentElement) root = root.parentElement;
+    const walk = (n) => {
+      order.push(n);
+      for (const c of n.children) walk(c);
+    };
+    walk(root);
+    const iSelf = order.indexOf(this);
+    const iOther = order.indexOf(other);
+    if (iSelf === -1 || iOther === -1) return 0;
+    if (iSelf < iOther) return 4; // DOCUMENT_POSITION_FOLLOWING
+    if (iSelf > iOther) return 2; // DOCUMENT_POSITION_PRECEDING
+    return 0;
+  }
+
+  click() {
+    this.clicked = (this.clicked || 0) + 1;
+  }
+}
+
+function buildSyntheticDom({
+  email,
+  liveCards,
+  earlierCards = [],
+  includeCancelMismatch = false,
+}) {
+  const root = new FakeElement("body");
+  root.appendChild(
+    new FakeElement("button", {
+      attrs: { "aria-label": `Google Account: Test (${email})` },
+    })
+  );
+
+  const openBtn = new FakeElement("button", {
+    attrs: { "aria-label": "Agent, open activity" },
+  });
+  root.appendChild(openBtn);
+
+  const aside = new FakeElement("aside", {
+    attrs: { "aria-label": "Activity" },
+    text: "Gemini",
+  });
+
+  liveCards.forEach((card, idx) => {
+    const cardEl = new FakeElement("div", { text: card.title });
+    cardEl.appendChild(
+      new FakeElement("button", {
+        attrs: { "aria-label": `Stop ${card.title}` },
+      })
+    );
+    if (!includeCancelMismatch || idx !== 0) {
+      cardEl.appendChild(new FakeElement("span", { text: "cancel" }));
+    }
+    if (card.needsApproval) {
+      cardEl.appendChild(new FakeElement("button", { text: "Needs approval" }));
+    }
+    aside.appendChild(cardEl);
+  });
+
+  aside.appendChild(new FakeElement("h3", { text: "Earlier" }));
+
+  for (const oldCard of earlierCards) {
+    const oldEl = new FakeElement("div", { text: oldCard.title });
+    oldEl.appendChild(
+      new FakeElement("button", {
+        attrs: { "aria-label": `Stop ${oldCard.title}` },
+      })
+    );
+    if (oldCard.needsApproval) {
+      oldEl.appendChild(new FakeElement("button", { text: "Needs approval" }));
+    }
+    aside.appendChild(oldEl);
+  }
+
+  // Activity panel appears after clicking the open button.
+  let panelOpen = false;
+  const document = {
+    body: root,
+    querySelector(selector) {
+      if (selector === 'aside[aria-label="Activity"]' && !panelOpen) return null;
+      return root.querySelector(selector);
+    },
+    querySelectorAll(selector) {
+      return root.querySelectorAll(selector);
+    },
+  };
+
+  return {
+    document,
+    openPanel() {
+      if (!panelOpen) {
+        panelOpen = true;
+        root.appendChild(aside);
+      }
+    },
+  };
+}
+
+async function runActivityScript({ cfg, dom }) {
+  const tabs = [
+    {
+      targetId: "user-active-tab",
+      active: true,
+      focusedWindow: true,
+      url: "https://example.com/work",
+    },
+  ];
+
+  const pageUrl = new URL(cfg.url);
+  const fakeLocation = {
+    origin: pageUrl.origin,
+    pathname: pageUrl.pathname,
+  };
+
+  const tab = {
+    async evaluate(fn, ...args) {
+      const script = new vm.Script(`(${fn.toString()})(...__args)`);
+      const sandbox = {
+        document: dom.document,
+        location: fakeLocation,
+        __args: args,
+      };
+      return script.runInNewContext(sandbox);
+    },
+    locator(selector) {
+      return {
+        async count() {
+          return dom.document.querySelectorAll(selector).length;
+        },
+        async click() {
+          const matches = dom.document.querySelectorAll(selector);
+          assert.equal(matches.length, 1, `expected 1 match for ${selector}`);
+          matches[0].click();
+          if (selector === 'button[aria-label="Agent, open activity"]') {
+            dom.openPanel();
+          }
+        },
+        async innerText() {
+          const el = dom.document.querySelector(selector);
+          return el ? el.innerText : "";
+        },
+        async fill(text) {
+          const el = dom.document.querySelector(selector);
+          if (el) el._ownText = text;
+        },
+      };
+    },
+    async reload() {},
+  };
+
+  const listBrowserTabs = async () => tabs.map((t) => ({ ...t }));
+  const openTab = async (url) => {
+    tabs.push({
+      targetId: "bg-agent-tab",
+      active: false,
+      focusedWindow: false,
+      url,
+    });
+    return tab;
+  };
+  const sleep = async () => {};
+
+  const logs = [];
+  const fakeConsole = {
+    log(...parts) {
+      logs.push(parts.join(" "));
+    },
+  };
+
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const runner = new AsyncFunction(
+    "cfg",
+    "listBrowserTabs",
+    "openTab",
+    "sleep",
+    "console",
+    ACTIVITY_SRC
+  );
+  await runner(cfg, listBrowserTabs, openTab, sleep, fakeConsole);
+
+  const line = logs.find((entry) => entry.startsWith("ACTIVITY_RECEIPT "));
+  assert.ok(line, `expected ACTIVITY_RECEIPT log, got: ${JSON.stringify(logs)}`);
+  return JSON.parse(line.slice("ACTIVITY_RECEIPT ".length));
+}
+
+test("11 Stop buttons + 4 Needs approval pills before Earlier => active=11, needsApproval=4, activeProgressing=7", async () => {
+  const liveCards = Array.from({ length: 11 }, (_, i) => ({
+    title: `Task ${i + 1}`,
+    needsApproval: [1, 3, 6, 9].includes(i),
+  }));
+  const earlierCards = [
+    { title: "Old Finished Task", needsApproval: true },
+    { title: "Another Earlier Task", needsApproval: false },
+  ];
+  const dom = buildSyntheticDom({
+    email: "agent-one@example.com",
+    liveCards,
+    earlierCards,
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G1",
+      email: "agent-one@example.com",
+      url: "https://gemini.google.com/u/1/agent?hl=en",
+      marker: "G1-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: true,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(receipt.agent, "G1");
+  assert.equal(receipt.action, "observe");
+  assert.equal(receipt.active, 11);
+  assert.equal(receipt.needsApproval, 4);
+  assert.equal(receipt.activeProgressing, 7);
+  assert.equal(receipt.needsApprovalFound, 4);
+  assert.equal(receipt.needsApprovalRemaining, 4);
+  assert.equal(receipt.approvedCount, 0);
+  assert.equal(receipt.approvalAction, "dry_run");
+  assert.deepEqual(receipt.approvedTitles, ["Task 2", "Task 4", "Task 7", "Task 10"]);
+  assert.equal(receipt.focusPreserved, true);
+});
+
+test("5 Stop buttons + 0 Needs approval pills => active=5, needsApproval=0, activeProgressing=5", async () => {
+  const liveCards = Array.from({ length: 5 }, (_, i) => ({
+    title: `Running ${i + 1}`,
+    needsApproval: false,
+  }));
+  const dom = buildSyntheticDom({
+    email: "agent-two@example.com",
+    liveCards,
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: true,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(receipt.active, 5);
+  assert.equal(receipt.needsApproval, 0);
+  assert.equal(receipt.activeProgressing, 5);
+  assert.equal(receipt.approvalAction, "none");
+  assert.equal(receipt.focusPreserved, true);
+});
+
+test("stop/cancel count mismatch marks receipt unverified with null active", async () => {
+  const liveCards = Array.from({ length: 11 }, (_, i) => ({
+    title: `Mismatch ${i + 1}`,
+    needsApproval: false,
+  }));
+  const dom = buildSyntheticDom({
+    email: "agent-one@example.com",
+    liveCards,
+    includeCancelMismatch: true,
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G1",
+      email: "agent-one@example.com",
+      url: "https://gemini.google.com/u/1/agent",
+      marker: "G1-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: true,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(receipt.active, null);
+  assert.equal(receipt.action, "unverified");
+  assert.equal(receipt.reason, "stop_cancel_mismatch_11_10");
+});
+
+test("plist template uses @HOME@ placeholders and contains no personal paths or secrets", () => {
+  const plist = fs.readFileSync(PLIST_TEMPLATE, "utf8");
+  assert.ok(plist.includes("@HOME@/.claude/skills/gemini-agent/scripts/check.sh"));
+  assert.ok(!plist.includes("/Users/"));
+});
+
+test("install.sh idempotently symlinks scripts, backs up existing files, and renders plist without launchctl", () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-activity-install-"));
+  try {
+    const scriptsDir = path.join(tmpHome, ".claude", "skills", "gemini-agent", "scripts");
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    fs.writeFileSync(path.join(scriptsDir, "activity.js"), "// old local copy\n", "utf8");
+
+    const run1 = spawnSync("bash", [INSTALL_SH], {
+      env: { ...process.env, HOME: tmpHome },
+      encoding: "utf8",
+    });
+    assert.equal(run1.status, 0, run1.stderr);
+    assert.match(run1.stdout, /launchctl bootstrap/);
+
+    const linkedActivity = path.join(scriptsDir, "activity.js");
+    const linkedCheck = path.join(scriptsDir, "check.sh");
+    assert.equal(fs.lstatSync(linkedActivity).isSymbolicLink(), true);
+    assert.equal(fs.lstatSync(linkedCheck).isSymbolicLink(), true);
+    assert.equal(fs.readlinkSync(linkedActivity), path.join(PKG_DIR, "activity.js"));
+    assert.equal(fs.readlinkSync(linkedCheck), path.join(PKG_DIR, "check.sh"));
+
+    const stateDir = path.join(tmpHome, ".local", "state", "gemini-agent");
+    const backups = fs.readdirSync(stateDir).filter((f) => f.startsWith("activity.js.backup-"));
+    assert.equal(backups.length, 1);
+    assert.equal(fs.readFileSync(path.join(stateDir, backups[0]), "utf8"), "// old local copy\n");
+
+    const renderedPlist = path.join(
+      tmpHome,
+      "Library",
+      "LaunchAgents",
+      "org.jleechan.gemini-activity.plist"
+    );
+    const plistText = fs.readFileSync(renderedPlist, "utf8");
+    assert.ok(!plistText.includes("@HOME@"));
+    assert.ok(plistText.includes(`${tmpHome}/.claude/skills/gemini-agent/scripts/check.sh`));
+
+    // Re-running must be idempotent (no duplicate backups).
+    const run2 = spawnSync("bash", [INSTALL_SH], {
+      env: { ...process.env, HOME: tmpHome },
+      encoding: "utf8",
+    });
+    assert.equal(run2.status, 0, run2.stderr);
+    const backupsAfter = fs.readdirSync(stateDir).filter((f) => f.startsWith("activity.js.backup-"));
+    assert.equal(backupsAfter.length, 1);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

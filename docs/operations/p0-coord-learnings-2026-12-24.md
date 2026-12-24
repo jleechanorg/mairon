@@ -10,7 +10,7 @@ Durable notes from the Cursor CLI P0 takeover on 2026-12-24. These belong in the
 - Keep **`pet`** and **`2d + autobattle`** local, including `donut-web-github`.
 - Canonical rule: `mairon/SOUL.md` line 198. Owner map: `mairon/surface-owners.json`.
 
-Resolve live surfaces by **name**, not saved numeric ids. Old briefs that still say `surface:1000500207` or `p1-orch (helium)` are stale.
+Resolve live surfaces by **name**, not saved numeric ids. Old briefs that still say `surface:1000500207` or `p1-orch (helium)` are stale. After a restart, recover from `docs/operations/orch-restart-recovery.md`.
 
 ## Routing that was only in chat or local state
 

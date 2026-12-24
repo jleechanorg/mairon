@@ -50,7 +50,7 @@ Across PR review rounds, evaluate whether the rounds are efficient and convergin
 
 ## Reviewer fallback
 
-If the usual final reviewer or any assigned review seat is unreachable or hits a usage/quota limit, switch immediately and route the exact PR head and review scope to an eligible non-author seat without asking the operator to pick one. Confirm the replacement can do the same review and keep unrelated work moving. If the review requires a named reviewer or code owner, an alternate review does not meet that requirement. Never self-review, reuse a verdict for a different head, or waive a required check to get a merge through.
+Codex GitHub review quota exhaustion and CodeRabbit/Bugbot rate limits are never a reason to wait: CodeRabbit/Bugbot are optional advisory reviewers, never a gate. If the usual final reviewer or any assigned review seat is unreachable or hits a usage/quota limit, switch immediately and route the exact PR head and review scope to an eligible non-author seat without asking the operator to pick one. Eligible replacements include other authorized local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) and available cloud reviewers (Dots and Gemini Agents primarily; Claude Duet only if its credits allow). Confirm the replacement can do the same review and keep unrelated work moving. If the review requires a named reviewer or code owner, an alternate review does not meet that requirement. Never self-review, reuse a verdict for a different head, or waive a required check to get a merge through.
 
 ## Independent static review
 

@@ -28,3 +28,9 @@ Optional scratch, never source of truth: `~/.local/state/mairon-orch/p0.json`.
 ## Holds
 
 No Prod deploy without explicit operator approval. Payments Prod sales stay OFF. Do not merge a PR that is not truly Stage 5.
+
+## Reviewer assignment in regular scans (Jeffrey, 2026-12-24 1:16-1:17 PM PT)
+
+- **Reviewer fallback is mandatory.** Never let a PR wait on Codex GitHub review when Codex quota is exhausted, or on CodeRabbit/Bugbot (optional advisory only; never a gate or a wait). Rotate immediately under `/advice` to other authorized local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) and available cloud reviewers.
+- **Cloud seats.** Use all 3 Dot accounts (`jlc-wa`, `jlc-mini`, `TestDot`) and all 3 Gemini Agent accounts (`G1`, `G2`, `G3`) on cloud; keep each healthy Dot at `6/6` slots and each Gemini Agent at `6` concurrent Activity cards (Jeffrey: "using 6 dots and 6 gemini agents on cloud"). Leave Claude Duet and `agy` Claude/GPT quota untouched except as below.
+- **Design your scans (Jeffrey, 1:17 PM PT).** Use `/sq` and `/ponytail` to design your regular scans so that whenever PRs are waiting on review, `mairon p1` actively assigns reviewers: Dots and Gemini Agents primarily, other local CLIs (Claude CLI, Cursor CLI, `pi`) next, and Claude Duet only if its credits allow under the `$480` cap. Design the scan yourself; keep one writer per branch and existing merge holds.

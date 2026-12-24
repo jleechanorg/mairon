@@ -50,3 +50,5 @@ ${steer}
 Save the report to ${out} (never overwrite an existing file). Then run /harness --next once with this report as its findings (it publishes the roadmap closure to origin/main per its Step 7; use expected-head rules). Holds: no Prod deploy, Payments Prod sales OFF, no merges without required approval, Claude Duet and agy Claude/GPT quota untouched, no raw secrets. End with: CYCLE_DONE <report path> <roadmap commit URL>."
 claude -p --model sonnet --dangerously-skip-permissions "$prompt" > cycle.out 2> cycle.err
 grep -q CYCLE_DONE cycle.out && date -u > completed || { echo "no CYCLE_DONE" >&2; exit 1; }
+
+# Install: cp scripts/mairon_cycle.sh ~/.local/bin/ ; sed s#@HOME@#$HOME#g launchd/org.mairon.cycle-{4,12}h.plist > ~/Library/LaunchAgents/ ; launchctl bootstrap gui/$(id -u) <plist>

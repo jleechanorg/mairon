@@ -4,7 +4,7 @@
 <key>Label</key><string>org.mairon.cycle-12h</string>
 <key>ProcessType</key><string>Background</string>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin</string></dict>
-<key>ProgramArguments</key><array><string>/bin/bash</string><string>@HOME@/projects/mairon/scripts/mairon_cycle.sh</string><string>12</string></array>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>@HOME@/.local/bin/mairon_cycle.sh</string><string>12</string></array>
 <key>StartCalendarInterval</key><array><dict><key>Hour</key><integer>7</integer><key>Minute</key><integer>20</integer></dict><dict><key>Hour</key><integer>19</integer><key>Minute</key><integer>20</integer></dict></array>
 <key>StandardErrorPath</key><string>@HOME@/.local/state/mairon-cycle/12h.launchd.err</string>
 </dict></plist>

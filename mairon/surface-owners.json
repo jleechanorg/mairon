@@ -72,10 +72,15 @@
       "workspace": "------ P0",
       "scope": "reachability/auth only (tailscale, dot-door, logins); reads seats.json; does not judge HEALTHY or dispatch"
     },
-    "2d-autobattle": {
-      "surface": "2d-coord (opus)",
+    "2d-graphics": {
+      "surface": "2d-graphics (opus)",
       "workspace": "2d + autobattle",
-      "scope": "worldai_2d lanes"
+      "scope": "worldai_2d art after 2d-coord close: necks/heads, anime look, skeleton/foes, coats, arena drawing, recordings, review page"
+    },
+    "2d-gameplay": {
+      "surface": "2d-gameplay (opus)",
+      "workspace": "2d + autobattle",
+      "scope": "worldai_2d gameplay after 2d-coord close: difficulty slider, boss retune, terrain height rules, look critics, non-art 2d-autobattle beads"
     },
     "ai-pet": {
       "surface": "aipet-loop (opus)",

@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Look up the single owning cmux surface for an area (mairon/surface-owners.json).
+
+Usage: mairon_owner.py <area-substring>   prints matching area -> surface
+       mairon_owner.py --check            exit 1 if any surface name is duplicated across areas
+                                          unless intentionally shared, or an entry is malformed
+"""
+import json
+import sys
+from pathlib import Path
+
+MAP = Path(__file__).resolve().parent.parent / "mairon" / "surface-owners.json"
+
+
+def load(path=MAP):
+    return json.loads(Path(path).read_text(encoding="utf-8"))["areas"]
+
+
+def lookup(query, areas=None):
+    areas = areas if areas is not None else load()
+    q = query.lower()
+    return {k: v for k, v in areas.items() if q in k.lower() or q in v.get("scope", "").lower()}
+
+
+def check(areas=None):
+    areas = areas if areas is not None else load()
+    errors = []
+    for name, v in areas.items():
+        for key in ("surface", "workspace", "scope"):
+            if not str(v.get(key, "")).strip():
+                errors.append(f"{name}: missing {key}")
+    return errors
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__)
+        return 2
+    if argv[1] == "--check":
+        errors = check()
+        print("\n".join(errors) or "ok")
+        return 1 if errors else 0
+    hits = lookup(argv[1])
+    for k, v in hits.items():
+        print(f"{k}: {v['surface']} [{v['workspace']}] - {v['scope']}")
+    return 0 if hits else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

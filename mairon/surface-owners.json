@@ -1,0 +1,24 @@
+{
+  "_doc": "Single-owner routing map: one area -> one cmux surface NAME (ids change across restarts; resolve by name). Check with `python3 scripts/mairon_owner.py <area>` before routing work. Distinct from ~/.local/state/mairon-audit/owners.json (commit attribution ledger).",
+  "updated": "2026-12-24",
+  "areas": {
+    "living-world-pr-b-c": {"surface": "agy world", "workspace": "world", "scope": "wa#12995, PR C npc-agenda-per-npc, living world/obligations"},
+    "level-up-ac": {"surface": "wa-12906-zfc-slim", "workspace": "level up", "scope": "wa#12906 AC double-count/migration"},
+    "level-up-repair-checker": {"surface": "release-audit-wt", "workspace": "release", "scope": "background level-up repair, rev-mczxx5 checker, release audit gates"},
+    "json-parse-output-contract": {"surface": "json-quote-wt", "workspace": "char creation", "scope": "wa#12949, wa#12971, STREAMING_JSON_PARSE_FAILURE, b_no_json"},
+    "edit-char-exit": {"surface": "wa-12894-stage5", "workspace": "char creation", "scope": "wa#12894/#12946 edit-character exit and telemetry"},
+    "ios-native-stream-saved-turn": {"surface": "ios-fe-testing", "workspace": "release", "scope": "iOS lost-connection, admission-owner-changed, saved-turn adoption, client diag emitters, RATE_LIMIT window fields"},
+    "saved-turn-fe-1354": {"surface": "fe-1354-rebase", "workspace": "stage5-blitz", "scope": "fe#1354, sq saved-turn redesign"},
+    "portrait": {"surface": "portrait-critic-1351", "workspace": "portrait-critic", "scope": "fe#1351 portrait async handoff; fe#1356 stays separate (portrait-edit-unified-pr)"},
+    "portrait-edit-unified": {"surface": "portrait-edit-unified-pr", "workspace": "portrait-critic", "scope": "fe#1356 only"},
+    "signed-out-retry": {"surface": "fe-1242-1243", "workspace": "signed out + retry", "scope": "signed-out/guest FE fast-follows, fe#1387/#1385"},
+    "dev-stalls-monitoring-latency": {"surface": "dev-stalls-claude", "workspace": "------ P0", "scope": "wa#13037, Cloud Run stalls, runtime_stall alert drafts"},
+    "payments": {"surface": "agy", "workspace": "payments", "scope": "payments/subscriptions readiness; Prod sales OFF hold"},
+    "fleet-orchestration-p1": {"surface": "p1-orch (helium)", "workspace": "------ P0", "scope": "jlc-wa/jlc-mini seats, activity.js auto-approve, watchdog alerts"},
+    "cloud-seat-health": {"surface": "cloud-sat-orch (helium)", "workspace": "------ P0", "scope": "G1-G3, Muse, TestDot health matrix"},
+    "2d-autobattle": {"surface": "2d-coord (opus)", "workspace": "2d + autobattle", "scope": "worldai_2d lanes"},
+    "ai-pet": {"surface": "aipet-loop (opus)", "workspace": "pet", "scope": "ai_pet main CI, loop"},
+    "alerts-triage": {"surface": "alerts-triage-hourly (sonnet)", "workspace": "alerting / logging", "scope": "hourly alert triage"},
+    "ez-gh-actions": {"surface": "ez-gh-ci-proto (opus)", "workspace": "misc + schema reduc", "scope": "ezgha runner noise, notificationRateLimit"}
+  }
+}

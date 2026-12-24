@@ -210,6 +210,20 @@ public struct AppReplyLinkSession: Sendable {
     }
 }
 
+// Inline review cards are read-only and must match the relay's bounded identity
+// and nonnegative production-LOC contract. Work's decision eligibility is separate.
+private extension LiveCard {
+    var isEligibleInlineReview: Bool {
+        let parts = repository.split(separator: "/", omittingEmptySubsequences: false)
+        return !decisions && !needsDecision && pullRequest != nil && number > 0 &&
+            parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 100 } &&
+            !workflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            workflow.unicodeScalars.count <= 120 &&
+            head.range(of: #"^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$"#, options: .regularExpression) != nil &&
+            (prodLoc.map { $0.added >= 0 && $0.deleted >= 0 } ?? true)
+    }
+}
+
 /// Display-only row content. The card must already come from the exact
 /// ReviewLinkSession binding; the original authored message is never replaced.
 public struct ThreadReviewRowContent: Sendable {
@@ -220,7 +234,7 @@ public struct ThreadReviewRowContent: Sendable {
         text = item.retracted ? nil : item.text.flatMap { $0.isEmpty ? nil : $0 }
         card = !item.retracted && !item.fromMe && !item.edited && !item.truncated &&
             !item.isPlaceholder && !item.guid.hasPrefix("placeholder:") &&
-            boundCard?.decisions == false && boundCard?.needsDecision == false ? boundCard : nil
+            boundCard?.isEligibleInlineReview == true ? boundCard : nil
     }
 }
 
@@ -294,13 +308,10 @@ public struct ReviewLinkSession: Sendable {
                   let matches = rows[link.rowGUID], matches.count == 1, let row = matches.first,
                   pageRows[link.rowGUID].map({ $0.count == 1 && $0.first == row }) ?? true,
                   !row.fromMe, !row.retracted, !row.edited, !row.truncated,
-                  !row.isPlaceholder, !row.guid.hasPrefix("placeholder:"),
-                  link.number > 0, !link.workflow.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  link.head.range(of: #"^[a-fA-F0-9]{40}([a-fA-F0-9]{24})?$"#, options: .regularExpression) != nil
+                  !row.isPlaceholder, !row.guid.hasPrefix("placeholder:")
             else { continue }
             let cards = snapshot.cards.filter { link.matches($0) }
-            guard cards.count == 1, let card = cards.first, card.pullRequest != nil,
-                  !card.decisions, !card.needsDecision else { continue }
+            guard cards.count == 1, let card = cards.first, card.isEligibleInlineReview else { continue }
             bound[row.guid] = Bound(row: row, card: card)
         }
     }

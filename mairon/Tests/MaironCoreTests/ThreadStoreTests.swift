@@ -1002,6 +1002,55 @@ final class ReviewLinkSessionTests: XCTestCase {
         XCTAssertEqual(resolve(session, ordinary), bound)
     }
 
+    func testInlineReviewFactsRejectMalformedIdentityAndNegativeLOC() throws {
+        var candidates: [([String: Any], [String: Any])] = []
+        for repository in ["./review", "example/..",
+                           String(repeating: "a", count: 101) + "/review"] {
+            var record = card()
+            var association = link()
+            record["repository"] = repository
+            record["url"] = "https://github.com/\(repository)/pull/42"
+            association["repository"] = repository
+            candidates.append((association, record))
+        }
+        let overlong = String(repeating: "w", count: 121)
+        candidates.append((link(workflow: overlong), card(workflow: overlong)))
+        for invalidLOC in [["added": -1, "deleted": 0], ["added": 0, "deleted": -1]] {
+            var record = card()
+            record["prodLoc"] = invalidLOC
+            candidates.append((link(), record))
+        }
+
+        var session = session()
+        for (association, record) in candidates {
+            let exact = try page()
+            session.accept(exact, requestedAt: session.generation, visibleRows: exact.items)
+            XCTAssertNotNil(resolve(session, exact.items[0]))
+            let candidate = try page(links: [association], cards: [record])
+            let item = candidate.items[0]
+            session.accept(candidate, requestedAt: session.generation, visibleRows: candidate.items)
+            XCTAssertNil(resolve(session, item))
+            let supplied = try XCTUnwrap(candidate.reviewLinks?.cards.first)
+            let content = ThreadReviewRowContent(item: item, boundCard: supplied)
+            XCTAssertNil(content.card)
+            XCTAssertEqual(content.text, item.text)
+        }
+
+        // Explicit zero is valid; absent location is unknown, not zero.
+        let locations: [Any?] = [["added": 0, "deleted": 0], nil]
+        for loc in locations {
+            let boundary = String(repeating: "w", count: 120)
+            var record = card(workflow: boundary)
+            record["prodLoc"] = loc
+            let candidate = try page(links: [link(workflow: boundary)], cards: [record])
+            session.accept(candidate, requestedAt: session.generation, visibleRows: candidate.items)
+            let bound = try XCTUnwrap(resolve(session, candidate.items[0]))
+            XCTAssertEqual(bound.prodLoc?.added, loc == nil ? nil : 0)
+            XCTAssertEqual(bound.prodLoc?.deleted, loc == nil ? nil : 0)
+            XCTAssertNotNil(ThreadReviewRowContent(item: candidate.items[0], boundCard: bound).card)
+        }
+    }
+
     func testExactUniqueTypedLinkShowsCardWhileLegacyTextNeverInfersOne() throws {
         var session = session()
         let legacy = try page(metadata: false)

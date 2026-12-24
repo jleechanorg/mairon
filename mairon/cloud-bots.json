@@ -1,0 +1,7 @@
+{
+  "_doc": "Cloud (non-cmux) assistants tracked by cloud-sat-orch and the 4h cycle. Id/URL only, no tokens. Health goes in ~/.local/state/mairon-orch/cloud.json.",
+  "bots": {
+    "Grok Main": {"url": "https://grok.com/bot/972c61ea-dec7-4f56-ad8f-efd6ae9d1506", "role": "read-only audits, RCA, hourly supervisor; steers coord; scarce, use discerningly", "owns": ["12h audits", "alert RCA", "latency RCA"], "tracked_since": "2026-12-22"},
+    "Grok Alerting": {"id": "c2149087-0d73-4ecd-867d-3eed822c7ec2", "role": "owner of runtime-stall/backend-latency monitoring+alerting PR (feat/runtime-stall-heartbeat-and-tiered-alerts on wa#13037) and orch-sd25 alerting gaps", "owns": ["runtime-stall-alerting", "orch-sd25", "orch-cxw2"], "tracked_since": "2026-12-24", "expect": "PR URL; no live GCP changes"}
+  }
+}

@@ -259,6 +259,20 @@ test("a page that breaks the contract is rejected", () => {
   );
 });
 
+test("optional row flags keep legacy defaults but reject non-Boolean values", () => {
+  const raw = { ...golden.items[0], edited: undefined, retracted: undefined, truncated: undefined };
+  const parse = (row: unknown) => parseThreadPage({ ...golden, items: [row] }).items[0];
+  const flags = ["edited", "retracted", "truncated"] as const;
+  for (const flag of flags) {
+    for (const value of [undefined, null, false, true]) {
+      assert.equal(parse({ ...raw, [flag]: value })[flag] ?? false, value === true);
+    }
+    for (const value of ["true", "false", 0, 1, [], {}]) {
+      assert.throws(() => parse({ ...raw, [flag]: value }), /Invalid thread page/);
+    }
+  }
+});
+
 test("the desktop parser accepts the relay's own golden thread page", () => {
   // tests/fixtures/thread_page_golden.json is pinned by tests/test_mairon_thread.py against
   // scripts/mairon_thread.py; answer rows there carry turn.id null.

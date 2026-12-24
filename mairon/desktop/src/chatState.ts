@@ -372,6 +372,11 @@ function parseItem(raw: unknown): ThreadItem {
   const guid = token(value.guid);
   if (typeof value.ts !== "number" || !Number.isFinite(value.ts) || value.ts <= 0) fail();
   if (typeof value.from_me !== "boolean") fail();
+  // Match Swift's optional Bool decoding: absence/null keeps the legacy
+  // default, but a malformed flag must not make a row eligible for a binding.
+  for (const field of ["edited", "retracted", "truncated"] as const) {
+    if (value[field] != null && typeof value[field] !== "boolean") fail();
+  }
   if (value.origin !== "mairon" && value.origin !== "external") fail();
   const reactions = Array.isArray(value.reactions) ? value.reactions : [];
   const attachments = Array.isArray(value.attachments) ? value.attachments : [];

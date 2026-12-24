@@ -92,6 +92,24 @@ test("duplicate or conflicting bindings, card identities and invalid rows fail c
   assert.equal(session.accept(page(), parseThreadPage(page()), [...rows, rows[0]], session.request())?.rows.size, 0);
 });
 
+test("malformed row flags cannot establish a verified binding or merge a foreground page", () => {
+  const {session, state, rows, bindings} = start();
+  assert.ok(reviewCardFor(bindings, rows[0], scope, scope.epoch, []));
+  for (const flag of ["edited", "retracted", "truncated"] as const) {
+    const malformed = page({items: [{...row, [flag]: "true"}]});
+    assert.throws(() => start(malformed), /Invalid thread page/);
+    const previous = structuredClone(state);
+    const request = session.request();
+    assert.throws(() => prepareThreadPage(malformed, state, "after", request, session, false), /Invalid thread page/);
+    assert.deepEqual(state, previous);
+    assert.equal(session.owns(request), true); // Chat's current-request error path revokes the bindings.
+  }
+  for (const value of [undefined, null, false]) {
+    const valid = start(page({items: [{...row, edited: value, retracted: value, truncated: value}]}));
+    assert.ok(reviewCardFor(valid.bindings, valid.rows[0], scope, scope.epoch, []));
+  }
+});
+
 test("earlier pages can bind loaded rows but cannot supersede newer foreground or a changed scope", () => {
   const {session, rows} = start();
   const before = session.request(), foreground = session.request();

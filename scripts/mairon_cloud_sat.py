@@ -25,6 +25,8 @@ from typing import Any, Callable, Sequence
 DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
 DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
 DEFAULT_STATUS_PATH = "cloud-sat-status.json"
+LIVE_SEATS_PATH = "cloud-seats-live.json"
+LIVE_SEATS_MAX_AGE_MIN = 60
 REQUESTS_DIRNAME = "cloud-sat-requests"
 HANDLED_DIRNAME = "handled"
 MAX_CLOUD_BYTES = 1024
@@ -120,6 +122,33 @@ def read_seats(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}
     for name, rec in seats.items():
         state = rec.get("state") if isinstance(rec, dict) else None
+        if isinstance(state, str) and state:
+            out[name] = state
+    return out
+
+
+def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
+    """Live-read seat evidence (dots/grok/instinct/muse) written by a manual probe pass.
+
+    Honoured only while fresh (<= LIVE_SEATS_MAX_AGE_MIN); never overrides G1/G2/G3.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    ts = parse_iso_utc(data.get("updated_at"))
+    if ts is None or (now - ts) > timedelta(minutes=LIVE_SEATS_MAX_AGE_MIN):
+        return {}
+    seats = data.get("seats")
+    if not isinstance(seats, dict):
+        return {}
+    out: dict[str, str] = {}
+    for name, rec in seats.items():
+        if name in ("G1", "G2", "G3"):
+            continue
+        state = rec.get("s") if isinstance(rec, dict) else None
         if isinstance(state, str) and state:
             out[name] = state
     return out
@@ -402,6 +431,9 @@ def run_once(
     approved_until = read_approved_until(gemini_dir / "config.json")
     receipts = read_receipts(gemini_dir / "receipts.jsonl")
     seats = read_seats(orch_dir / "seats.json")
+    live = read_live_seats(orch_dir / LIVE_SEATS_PATH, ts)
+    for name, state in live.items():
+        seats[name] = state
     tailscale_ok = check_tailscale(runner)
     launchd = check_launchd(runner)
     alerts = receipt_alerts(receipts, ts)

@@ -176,3 +176,26 @@ class PlistTemplateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LiveSeatsTests(unittest.TestCase):
+    def test_live_seats_fresh_overrides_non_gemini_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            now = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
+            p = root / "cloud-seats-live.json"
+            p.write_text(json.dumps({
+                "updated_at": "2026-12-25T02:59:00Z",
+                "seats": {"jlc-wa": {"s": "HEALTHY"}, "G1": {"s": "WRONG"}, "GrokAlerting": {"s": "HEALTHY"}},
+            }))
+            live = cs.read_live_seats(p, now)
+            self.assertEqual(live, {"jlc-wa": "HEALTHY", "GrokAlerting": "HEALTHY"})
+            self.assertNotIn("G1", live)
+
+    def test_stale_live_seats_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            now = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
+            p = root / "cloud-seats-live.json"
+            p.write_text(json.dumps({"updated_at": "2026-12-25T01:00:00Z", "seats": {"jlc-wa": {"s": "HEALTHY"}}}))
+            self.assertEqual(cs.read_live_seats(p, now), {})

@@ -18,7 +18,7 @@ class OwnerMapTests(unittest.TestCase):
         self.assertNotIn("2d-coord (opus)", {v["surface"] for v in mo.load().values()})
         self.assertEqual(mo.lookup("fleet-orchestration-p1")["fleet-orchestration-p1"]["surface"], "mairon p1")
         self.assertEqual(mo.lookup("p0-coord")["p0-coord"]["surface"], "coord")
-        self.assertEqual(mo.lookup("cloud-seat-health")["cloud-seat-health"]["surface"], "headless")
+        self.assertEqual(mo.lookup("cloud-seat-health")["cloud-seat-health"]["surface"], "cloud sat")
 
     def test_check_flags_missing_fields(self):
         self.assertEqual(mo.check({"x": {"surface": "", "workspace": "w", "scope": "s"}}), ["x: missing surface"])

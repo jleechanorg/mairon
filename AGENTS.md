@@ -30,3 +30,21 @@
 
 ## Steering `coord`
 - **Force-submit steers to `coord` and parallelize (Jeffrey, 2026-12-24 1:24 PM PT).** Steering `coord` sometimes sits pending for a long time, especially on Cursor CLI, which holds queued follow-ups. When steering `coord`, always force-submit the steer (send the text and press Enter so it is submitted, not left queued as a pending follow-up), and always tell `coord` explicitly to parallelize the new steer with its existing in-flight work, never to drop or abort what it is already doing. Exception: never clobber a half-typed human line if Jeffrey is actively typing in the prompt box; otherwise force-submit with the explicit "parallelize with existing work" instruction.
+
+## Max-LOC guardrails per area (Jeffrey, 2026-12-25 1:43 PM PT)
+
+Keep each area within its budget. `scripts/check_loc_guardrails.py` counts tracked text lines (skipping symlinks, binaries, and lockfiles) and fails CI in `.github/workflows/standalone-checks.yml` when an area total, a single file, `AGENTS.md` (200 lines / 24,000 bytes), or `mairon/SOUL.md` (200 lines) is over budget, or when a tracked text file is outside every area. Budgets sit about 10% above the 2026-12-25 `origin/main` size so ordinary work fits and sustained growth forces a trim. Raise a budget only together with a stated reason, and update this table and `BUDGETS` in the script in the same commit (`tests/test_loc_guardrails.py` checks they match). Run: `python3 scripts/check_loc_guardrails.py`.
+
+| Area | Paths | Max lines | Max lines per file |
+|---|---|---|---|
+| `scripts` | `scripts/` | 13,200 | 2,300 |
+| `tests` | `tests/` | 13,000 | 2,600 |
+| `skills` | `.claude/` | 1,400 | 350 |
+| `docs` | `docs/` | 2,900 | 1,900 |
+| `extensions` | `extensions/` except generated copies | 12,600 | 1,750 |
+| `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
+| `rust-runtime` | `mairon/runtime/`, `mairon/bus/` | 27,500 | 2,100 |
+| `desktop` | `mairon/desktop/` | 16,600 | 2,250 |
+| `apple-app` | `mairon/Sources/`, `mairon/Tests/`, `mairon/UITests/`, `mairon/Mairon.xcodeproj/`, `mairon/Assets.xcassets/` | 16,500 | 3,500 |
+| `mairon-docs-config` | other `mairon/` files (`SOUL.md`, `CLOUD_ASSISTANT_SOUL.md`, `priorities.json`, docs, fixtures, release, deploy) | 3,800 | 770 |
+| `launchd-ci-root` | `launchd/`, `.github/`, root files | 400 | 120 |

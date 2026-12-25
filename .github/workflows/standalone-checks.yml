@@ -43,6 +43,10 @@ jobs:
           python -m unittest discover -s tests -p 'test_mairon_*.py'
           python -m unittest mairon.desktop.test_server
           python3 -m unittest discover -s tests -p test_heartbeat_cli_probes.py -v
+      - name: Check per-area max-LOC guardrails
+        run: |
+          python3 scripts/check_loc_guardrails.py
+          python3 -m unittest discover -s tests -p test_loc_guardrails.py -v
       - name: Check skill budgets and model metadata
         run: |
           python3 scripts/skill_lint_check.py .claude/skills --max-lines 300

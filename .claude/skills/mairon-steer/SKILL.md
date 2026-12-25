@@ -69,7 +69,7 @@ All six Mairon browser extensions share `extensions/shared/nudge-mode.js`:
 - `dot-auto-approve/` · `gemini-agent-auto-approve/` · `muse-auto-approve/` · `duet-auto-approve/` · `whatsapp-nudger/` · `telegram-nudger/`
 
 **Storage keys:**
-- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 20), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (map keyed by assistant URL, path prefix, ID, or page title — supports `{hours}`, `{span}`, `{workers}` placeholders).
+- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 30), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (map keyed by assistant URL, path prefix, ID, or page title — supports `{hours}`, `{span}`, `{workers}` placeholders).
 - `chrome.storage.local`: `nudgeSentCount`, `nudgeLastAt`, `nudgeLastAtByKey`, `nudgePendingSend`.
 
 **Safe append workflow (NEVER replace active instructions):**

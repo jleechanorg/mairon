@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import {execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
 const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
-const focus=()=>{for(let i=0;i<2;i++){try{return run('osascript',['-e','tell application "System Events" to get name of first application process whose frontmost is true'],{encoding:'utf8',timeout:20000,stdio:['ignore','pipe','pipe']}).trim();}catch(e){if(i===1)throw e;}}};
+const focus=()=>{try{const asn=run('lsappinfo',['front'],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();if(asn){const m=run('lsappinfo',['info','-only','name',asn],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).match(/"([^"]+)"/);if(m&&m[1])return m[1].trim();}}catch{}try{const v=run('osascript',['-e','tell application "System Events" to get name of first application process whose frontmost is true'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();if(v)return v;}catch{}return null;};
 const CLI_PROBES='gh auth status; gcloud auth list; bq ls --max_results=1 --project_id=worldarchitecture-ai; gcloud firestore databases list --project=worldarchitecture-ai; gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai';
 const cliTag=(alias,ms)=>'CLI-HB-'+new Date(ms).toISOString().slice(0,13).replace(/[-:]/g,'')+'-'+alias;
 const cliPrompt=(tag)=>`From cloud-sat-orch, hourly read-only CLI health check ${tag}. Do NOT use Tailscale. Run read-only checks once each in your environment and reply with ${tag}, exit code, and 1-line summary only (NO secrets/tokens/URLs/edits): ${CLI_PROBES}.`;
@@ -29,7 +29,7 @@ for(const agent of base.agents){
  if(only&&agent.alias!==only)continue;
  let r={agent:agent.alias,active:null,action:'unverified'};
  try{
-  const before=focus(); if(!before)break;
+  const before=focus();
   const marker=agent.alias+'-REFILL-'+slot;
   const last=fs.existsSync(agent.alias+'.sent')?Number(fs.readFileSync(agent.alias+'.sent','utf8')):0;
   const fill=process.argv.includes('--fill')&&!agent.observe_only&&now-last>=1190000;
@@ -44,7 +44,8 @@ for(const agent of base.agents){
   if(r.agent!==agent.alias)throw Error();
   if(['sent','uncertain','unsent'].includes(r.action))fs.writeFileSync(agent.alias+'.sent',String(Date.now()));
   if(['sent','already sent','uncertain'].includes(r.cliProbeAction)){fs.writeFileSync(agent.alias+'.cli-hb',String(hourSlot));r.cliProbeVerified=false;}
-  if(before!==focus()||!r.focusPreserved)r.focusPreserved=false;
+  const after=before?focus():null;
+  if(before&&after){if(before!==after||!r.focusPreserved)r.focusPreserved=false;}else{r.osFocus='unavailable';}
  }catch(e){r.action='unverified';r.err=String(e?.message||e).replace(/\s+/g,' ').slice(0,160);}
  const line=JSON.stringify({time:new Date().toISOString(),...r});
  console.log(line);fs.appendFileSync('receipts.jsonl',line+'\n');

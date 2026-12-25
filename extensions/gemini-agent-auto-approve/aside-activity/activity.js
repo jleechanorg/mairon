@@ -65,7 +65,7 @@ var approveClick=()=>tab.evaluate(()=>{
  b.click();
  return {clicked:true};
 });
-var approveConfirm=()=>tab.evaluate(()=>{
+var approveConfirm=()=>tab.evaluate((payRe)=>{
  const pri=[/^approve$/i,/^allow once$/i,/^allow$/i,/^yes$/i,/^confirm$/i,/^continue$/i,/^run$/i];
  const dlg=[...document.querySelectorAll('[role=dialog],[role=alertdialog],dialog[open]')].find(x=>x.offsetParent!==null||x.open);
  const d=document.querySelector('aside[aria-label="Activity"]');
@@ -73,8 +73,12 @@ var approveConfirm=()=>tab.evaluate(()=>{
  const scope=dlg?[...dlg.querySelectorAll('button')]:(d?[...d.querySelectorAll('button')].filter(b=>!h||(b.compareDocumentPosition(h)&4)):[]);
  const head=dlg?dlg.innerText.replace(/\s+/g,' ').replace(/[^A-Za-z0-9 ._#:\/()?,-]/g,'').slice(0,80):'';
  for(const p of pri){const b=scope.find(x=>p.test(x.innerText.trim()));if(b){const label=b.innerText.trim();b.click();return {dialog:!!dlg,head,confirmed:label};}}
+ // Gemini inline consent cards render Allow/Don't allow on the main canvas outside dialog/Activity.
+ const hold=payRe?new RegExp(payRe.source,payRe.flags):/billing|credit card|stripe|prod deploy|force.push|delete branch|rotate secret|2fa|payment/i;
+ const inline=[...document.querySelectorAll('button')].filter(x=>x.offsetParent!==null&&/^(approve|allow once|allow)$/i.test(x.innerText.trim()));
+ for(const b of inline){let n=b.parentElement;for(let k=0;k<5&&n&&n.innerText.length<140;k++)n=n.parentElement;const ctx=(n?n.innerText:'').replace(/\s+/g,' ');if(!hold.test(ctx)){const label=b.innerText.trim();b.click();return {dialog:false,inline:true,head:ctx.slice(0,80),confirmed:label};}}
  return {dialog:!!dlg,head,confirmed:null};
-});
+},cfg.payRe);
 var approveCards=async(r)=>{
  if(cfg.approve===false)return r;
  const out=(o)=>{const na=o.needsApprovalRemaining!==undefined?o.needsApprovalRemaining:(o.needsApprovalFound||0);const res={...r,needsApprovalFound:0,approvedCount:0,approvedTitles:[],needsApprovalRemaining:0,...o};res.needsApproval=(o.approvalAction==='unverified')?null:na;res.activeProgressing=(res.needsApproval===null||typeof r.active!=='number')?null:Math.max(0,r.active-res.needsApproval);return res;};
@@ -95,7 +99,7 @@ var approveCards=async(r)=>{
   const cf=await approveConfirm();
   if(cf.confirmed&&!confirmLabel)confirmLabel=cf.confirmed;
   if(cf.head&&!dialogHead)dialogHead=cf.head;
-  await sleep(1500);
+  await sleep(3500);
   const post=await approveScan();
   if(post.err){why=post.err;break;}
   remaining=post.n;

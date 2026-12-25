@@ -8,6 +8,15 @@ Drive P1 items from `mairon/priorities.json` using cloud agents first. Refill id
 
 `pet` and `2d + autobattle` belong to `coord`, and stay local only for interactive visual/audio judgment, signed-in personal GUI accounts, or live release/deploy locks. Cloud agents are the default for coding, tests, and reviews; Dots can Tailscale `POST /exec` into the Mac/Ubuntu to run tests there, so machine-side tests are not a reason to use local CLI (Jeffrey, 2026-12-24 4:24 PM PT).
 
+## Cloud-sat worker (headless, Jeffrey 2026-12-25)
+
+Cloud-seat health is a **headless launchd worker** (`org.mairon.cloud-sat` → `scripts/mairon_cloud_sat.py`, every 600s), not a cmux surface. `mairon p1` manages it:
+
+1. Read `~/.local/state/mairon-orch/cloud-sat-status.json`: `updated_at`, `ok`, `alerts`, `requests_pending`. If `updated_at` is older than 25 minutes, `launchctl kickstart -p gui/$(id -u)/org.mairon.cloud-sat` and report.
+2. Queue a bounded ask by writing `~/.local/state/mairon-orch/cloud-sat-requests/<id>.json` — `{"id": "...", "ask": "scan"|"recheck", "seat": "G1|G2|G3"}`. Results land in `cloud-sat-requests/handled/<id>.result.json`. `extend_approved_until`, `approve_held`, `merge`, `deploy`, `credential` are rejected by the worker.
+3. Never extend `approved_until`; escalate held payment cards / human-gated items to `coord` or Jeffrey.
+4. Do not open a `cloud sat` cmux tab; it is optional and no longer required.
+
 ## Read first
 
 1. `mairon/SOUL.md`

@@ -73,9 +73,10 @@
       "scope": "owns ALL P1 and cloud productivity: dispatch+refill of Dots, G1-G3, Instinct, Duet, and Muse; seats.json collector; dispatch receipts; activity.js approve; watchdog alerts"
     },
     "cloud-seat-health": {
-      "surface": "cloud sat",
+      "surface": "headless",
       "workspace": "------ P0",
-      "scope": "reachability/auth only (tailscale, dot-door, logins); reads seats.json; does not judge HEALTHY or dispatch"
+      "owner": "mairon p1",
+      "scope": "cloud-seat health via scripts/mairon_cloud_sat.py (launchd org.mairon.cloud-sat); headless worker managed by mairon p1; no cmux surface required"
     },
     "2d-graphics": {
       "surface": "2d-graphics (opus)",

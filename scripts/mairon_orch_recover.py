@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Print repo-backed restart recovery for coord, mairon p1, and cloud sat.
+"""Print repo-backed restart recovery for coord, mairon p1, and headless cloud-sat.
 
 Read-only. Does not create surfaces, start CLIs, or write local state.
 """
@@ -16,7 +16,9 @@ OWNERS = ROOT / "mairon" / "surface-owners.json"
 ROLES = (
     ("p0-coord", "docs/operations/p0-coord-brief.md"),
     ("fleet-orchestration-p1", "docs/operations/p1-orch-brief.md"),
-    ("cloud-seat-health", "docs/operations/cloud-sat-orch-brief.md"),
+)
+HEADLESS = (
+    ("cloud-seat-health", "org.mairon.cloud-sat", "docs/operations/cloud-sat-orch-brief.md"),
 )
 RECOVERY_DOC = "docs/operations/orch-restart-recovery.md"
 
@@ -40,7 +42,21 @@ def live_surface_names() -> set[str] | None:
     return names
 
 
-def report(areas: dict | None = None, live: set[str] | None = None) -> list[str]:
+def live_launchd_labels() -> set[str] | None:
+    """Return loaded org.mairon.cloud-sat labels, or None when launchctl is unavailable."""
+    try:
+        proc = subprocess.run(
+            ["launchctl", "list"], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return {line.split("\t")[-1].strip() for line in proc.stdout.splitlines() if "\t" in line}
+
+
+def report(areas: dict | None = None, live: set[str] | None = None,
+           launchd: set[str] | None = None) -> list[str]:
     areas = areas if areas is not None else load_areas()
     lines = [
         f"recovery_doc: {RECOVERY_DOC}",
@@ -66,6 +82,22 @@ def report(areas: dict | None = None, live: set[str] | None = None) -> list[str]
             f"{area}: surface={surface!r} workspace={workspace!r} brief={brief} "
             f"brief_present={brief_ok} status={status}"
         )
+    for area, label, brief in HEADLESS:
+        entry = areas.get(area) or {}
+        brief_path = ROOT / brief
+        brief_ok = brief_path.is_file()
+        if not brief_ok:
+            missing_briefs.append(brief)
+        if launchd is None:
+            status = "loaded_check_unavailable"
+        elif label in launchd:
+            status = "loaded"
+        else:
+            status = "not_loaded"
+        lines.append(
+            f"{area}: headless_launchd={label!r} owner={entry.get('owner', '')!r} "
+            f"brief={brief} brief_present={brief_ok} status={status}"
+        )
     if missing_briefs:
         lines.append("missing_briefs: " + ", ".join(missing_briefs))
     lines.append("next: give each alive surface only its repo brief; ask before creating a missing tab")
@@ -74,7 +106,8 @@ def report(areas: dict | None = None, live: set[str] | None = None) -> list[str]
 
 def main(argv: list[str]) -> int:
     live = None if "--no-cmux" in argv else live_surface_names()
-    lines = report(live=live)
+    launchd = None if "--no-launchd" in argv else live_launchd_labels()
+    lines = report(live=live, launchd=launchd)
     print("\n".join(lines))
     if any(line.startswith("missing_briefs:") for line in lines):
         return 1

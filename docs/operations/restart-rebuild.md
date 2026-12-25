@@ -30,6 +30,7 @@ Render `@HOME@` and install each template (all templates live in this repo; neve
 ```bash
 render() { sed "s#@HOME@#$HOME#g" "$1" > "$HOME/Library/LaunchAgents/$2"; plutil -lint "$HOME/Library/LaunchAgents/$2"; }
 render launchd/org.mairon.watchdog.plist org.mairon.watchdog.plist
+render launchd/org.mairon.cloud-sat.plist org.mairon.cloud-sat.plist
 render launchd/org.mairon.cycle-4h.plist org.mairon.cycle-4h.plist
 render launchd/org.mairon.cycle-12h.plist org.mairon.cycle-12h.plist
 render .claude/skills/mairon-babysit/org.mairon.babysit.plist org.mairon.babysit.plist
@@ -51,7 +52,7 @@ Tracked-but-installed-elsewhere: `extensions/gemini-agent-auto-approve/aside-act
 ## 4. Verify
 
 ```bash
-python3 scripts/mairon_orch_recover.py      # coord / mairon p1 / cloud sat alive by name
+python3 scripts/mairon_orch_recover.py      # coord + mairon p1 alive; headless org.mairon.cloud-sat loaded
 ~/.local/orch-venv/bin/python3 ~/.local/share/mairon-main/scripts/mairon_watchdog.py --dry-run
 tailscale status
 launchctl list | grep -E 'org\.mairon|gemini-activity|dot-door|pr-stage5'

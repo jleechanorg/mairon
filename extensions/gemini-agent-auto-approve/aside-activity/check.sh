@@ -38,7 +38,7 @@ for(const agent of base.agents){
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
   const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
-  const output=run('aside',['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile,'var cfg='+JSON.stringify(cfg)+';'+code],{encoding:'utf8',timeout:90000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});
+  const output=run('aside',['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile,'var cfg='+JSON.stringify(cfg)+';'+code],{encoding:'utf8',timeout:330000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});
   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
   r=JSON.parse(row);
   if(r.agent!==agent.alias)throw Error();

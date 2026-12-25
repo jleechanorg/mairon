@@ -87,12 +87,12 @@ test('customMessage overrides default, supports placeholders, trims and clamps',
 });
 
 test('message names the configured window and the centralized CLOUD_ASSISTANT_SOUL keep-working instruction', () => {
-  assert.equal(N.message({ windowHours: 4 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.');
-  assert.equal(N.message({ windowHours: 1 }), 'Look at your last 1 hour of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.');
+  assert.equal(N.message({ windowHours: 4 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
+  assert.equal(N.message({ windowHours: 1 }), 'Look at your last 1 hour of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
 });
 
 test('message with a workers count tells the main worker to delegate', () => {
-  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.');
+  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
   assert.equal(N.message({ windowHours: 4 }, { workers: 'abc' }), N.message({ windowHours: 4 }));
   assert.equal(N.message({ windowHours: 4 }, { workers: 0 }), N.message({ windowHours: 4 }));
 });

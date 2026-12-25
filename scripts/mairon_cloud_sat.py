@@ -155,17 +155,22 @@ def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
 
 
 def check_tailscale(runner: Runner = subprocess.run) -> bool:
-    try:
-        proc = runner(
-            ["tailscale", "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if proc.returncode != 0:
+    proc = None
+    for timeout_s in (10, 15):
+        try:
+            proc = runner(
+                ["tailscale", "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            proc = None
+            continue
+        if proc.returncode == 0:
+            break
+    if proc is None or proc.returncode != 0:
         return False
     try:
         data = json.loads(proc.stdout)

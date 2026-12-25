@@ -368,7 +368,7 @@ test("browser: nudge sends the message into the chat composer with no toast", { 
     assert.equal(toast, null, "no toast element rendered");
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
-    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to 6 internal workers\. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL\.md; hold prod deploys, payments, force-pushes, and external sends\. Cloud VM disk is unstable\/ephemeral: commit and push WIP to your own remote branch every 5 minutes \(never force-push\)\. Do not stop\./);
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to up to 6 internal workers \(ceiling, not a quota\)\. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL\.md; hold prod deploys, payments, force-pushes, and external sends\. Cloud VM disk is unstable\/ephemeral: commit and push WIP to your own remote branch every 5 minutes \(never force-push\)\. Do not stop\./);
     assert.equal(await evaluate("window.__store.local.nudgeSentCount"), 1, "sent counter incremented");
 
   });
@@ -409,7 +409,7 @@ test("browser: nudge inserts into ProseMirror composer and clicks Send once enab
     await sleep(3000);
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message sent into ProseMirror composer");
-    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to 6 internal workers\. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL\.md; hold prod deploys, payments, force-pushes, and external sends\. Cloud VM disk is unstable\/ephemeral: commit and push WIP to your own remote branch every 5 minutes \(never force-push\)\. Do not stop\./);
+    assert.match(sent[0], /last 4 hours of asks and keep working until goals are truly complete\. The main worker should not do work; delegate to up to 6 internal workers \(ceiling, not a quota\)\. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL\.md; hold prod deploys, payments, force-pushes, and external sends\. Cloud VM disk is unstable\/ephemeral: commit and push WIP to your own remote branch every 5 minutes \(never force-push\)\. Do not stop\./);
     assert.equal(await evaluate("window.__store.local.nudgeSentCount"), 1, "sent counter incremented");
     assert.equal(await evaluate("(document.getElementById('composer').innerText || '').trim()"), "", "composer cleared after send");
   });

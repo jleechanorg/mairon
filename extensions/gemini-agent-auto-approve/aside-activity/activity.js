@@ -6,7 +6,7 @@ await sleep(6900);
 var same=async()=>before===await sel()&&(await listBrowserTabs()).some(t=>!t.active&&!initial.includes(t.targetId)&&t.url.split('?')[0]===cfg.url.split('?')[0])&&await tab.evaluate(c=>location.origin+location.pathname===c.url.split('?')[0]&&[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>e.ariaLabel.includes(c.email)),cfg);
 var activity=async()=>{
  if(!await same())return {count:null,reason:'same_check_failed'};
- let open=tab.locator('button[aria-label="Agent, open activity"]');
+ let open=tab.locator('button[aria-label$=", open activity"]');
  let btnCount=await open.count();
  for(let i=0;i<10&&btnCount===0;i++){
   await sleep(1000);
@@ -17,7 +17,7 @@ var activity=async()=>{
   await tab.reload({waitUntil:'domcontentloaded'});
   await sleep(6900);
   if(!await same())return {count:null,reason:'same_check_failed'};
-  open=tab.locator('button[aria-label="Agent, open activity"]');
+  open=tab.locator('button[aria-label$=", open activity"]');
   btnCount=await open.count();
   for(let i=0;i<10&&btnCount===0;i++){
    await sleep(1000);

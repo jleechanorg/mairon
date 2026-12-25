@@ -22,6 +22,7 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 3. **Never steal focus.** Use headless `cmux` CLI for local surfaces and **background Aside** (`/browser`) for cloud assistants — record frontmost app (`lsappinfo front`) before and after the first interaction. Never activate a window or attach to personal Chrome.
 4. **Holds stay intact.** Never auto-approve payment/billing writes, prod deploys, force pushes, destructive deletes, secret/credential changes, or physical 2FA/passkeys.
 5. **Proof over ACKs.** Count a steer as working only when a real artifact appears (branch SHA, PR comment, test output, or `nudgeSentCount` increment + cleared composer). ACKs alone never prove execution.
+6. **Remind cloud agents to push every 5 minutes.** Cloud VM local disk is not stable/persistent — every cloud dispatch and `nudgeAssignments` steer MUST instruct the agent to commit and push in-progress work to its own remote branch every 5 minutes (WIP commits are fine; never force-push).
 
 ---
 

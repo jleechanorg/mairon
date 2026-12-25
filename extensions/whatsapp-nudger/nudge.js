@@ -7,8 +7,8 @@
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
   const DEFAULTS = { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} };
-  const DEFAULT_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.';
-  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. The main worker should not do work; delegate to {workers} internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Do not stop.';
+  const DEFAULT_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.';
+  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. The main worker should not do work; delegate to {workers} internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.';
   const LIMITS = {
     everyMinMin: 1,
     everyMinMax: 1440,

@@ -1,6 +1,6 @@
 ---
 name: mairon-timeline
-description: Mairon adaptation of /timeline for hourly fleet forecasts. Groups every tracked PR and active workstream into plain-English user milestones (Stage 5 / mergeable vs moving to an earlier stage), pins live SHAs/CI/owners across Mac, Linux, cmux Cloud, and cloud assistants, adds quota expiry markers, and uses 100% target + 50% flex estimates with a compact chat Gantt.
+description: Mairon adaptation of /timeline for hourly fleet forecasts. Always runs a mandatory Pre-Mortem (and handles actionable risks in advance) before drawing the Gantt. Groups every tracked PR and active workstream into plain-English user milestones, pins live SHAs/CI/owners across Mac, Linux, cmux Cloud, and cloud assistants, adds quota expiry markers, and uses 100% target + 50% flex estimates.
 ---
 
 # /mairon-timeline
@@ -20,7 +20,9 @@ Before any chart, explain each active PR/workstream in plain language:
 ## 2. Re-Pin Live State & Mandatory Pre-Mortem (Before Drawing)
 - Query live git SHAs, `gh pr view` (`state`, `isDraft`, `mergeable`, `statusCheckRollup`), and active `cmux` / cloud owner states right before generating the forecast. Never copy stale counts from prior prose.
 - Stamp the snapshot with absolute time and timezone (e.g. `2026-12-22 10:42 PT`).
-- **Always run a Pre-Mortem** based on real observed failures from the last 8h (`mairon-audit` / recent incidents). List the top likely failure modes (disk floor, silent `2>/dev/null`/missed-`Enter` failures, CI stalls, stale checkouts/overlapping writes, unverified visual/manual gates, billing/quota surprises), **name the preventive owner/action to fix each ahead of time**, and include a brief mitigation row or check in the timeline. Do not just repeat passive warnings — if a repeatable failure hit `>=2` times, trigger an immediate fix/RCA.
+- **Always run a Pre-Mortem BEFORE drawing the Gantt (mandatory on every invocation — hourly loop, chat-first, and HTML alike).** Never omit it. Ground it in real observed failures from the last 8h (`mairon-audit`, `cloud.json`, `launchctl`, recent incidents) and output a compact table:
+  `Failure Mode | Live Evidence | Preventive Fix | Owner | Status (done/dispatched/human)`
+  Cover: disk/RAM/CPU floor, silent `2>/dev/null`/missed-`Enter` or stuck `Allow` dialogs, `launchd` scripts pointing at prunable `~/.worktrees/`, CI stalls/draft-gating hiding failures, stale checkouts/overlapping writes, deploy-order breaks, unverified visual/manual gates, and auth/quota expiry. **Act on actionable risks in advance** (fix, route, or alert the owner before emitting the timeline) — never output passive warnings alone. If a repeatable failure hit `>=2` times, trigger an immediate fix/RCA.
 
 ## 3. Schedule for Maximum Parallelism & Lane Placement
 - Start longest poles first; run independent review/evidence alongside non-blocking fixes.

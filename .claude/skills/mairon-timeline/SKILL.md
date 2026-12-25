@@ -1,6 +1,6 @@
 ---
 name: mairon-timeline
-description: Mairon adaptation of /timeline for hourly fleet forecasts. Always runs a mandatory Pre-Mortem (and handles actionable risks in advance) before drawing the Gantt. Groups every tracked PR and active workstream into plain-English user milestones, pins live SHAs/CI/owners across Mac, Linux, cmux Cloud, and cloud assistants, adds quota expiry markers, and uses 100% target + 50% flex estimates.
+description: Mairon adaptation of /timeline for hourly fleet forecasts. Always runs a mandatory Pre-Mortem (and handles actionable risks in advance), always targets double time (0.5× the requested horizon, e.g., 6h max for a 12h timeline) via maximum /parallel fan-out before drawing the Gantt. Groups every tracked PR and active workstream into plain-English user milestones, pins live SHAs/CI/owners across Mac, Linux, cmux Cloud, and cloud assistants, adds quota expiry markers, and uses 100% target + 50% flex estimates.
 ---
 
 # /mairon-timeline
@@ -34,10 +34,12 @@ Before any chart, explain each active PR/workstream in plain language:
   - **Cloud assistants** (3 Dots `X/6`, 3 Gemini Agents @ `https://gemini.google.com/agent`, Instinct — default for PR reviews and standalone repos)
 - Include **quota & schedule markers** on the axis (e.g., `:47` babysit, `:00` audit, autonomous time-box deadline, `agy`/`codex`/`claude`/Muse reset windows). Leave `agy`'s `CLAUDE AND GPT MODELS` quota untouched unless requested.
 
-## 4. Estimates: 100% Target + 50% Flex
+## 4. Estimates: Double-Time Target (Mandatory) + 50% Flex
+- **Always target double time (`0.5×` of the requested horizon)** — e.g., a `12h` timeline MUST plan and schedule for completion in **`6h` max**, an `8h` timeline in **`4h` max**. Treat the full horizon as the outer buffer, never the target.
+- Compress the critical path to meet the double-time target using **`/parallel` fan-out**: run independent reviews, body/contract checks, CI reruns, and cloud/self-hosted lanes concurrently instead of serially; flag any item that cannot fit inside `0.5×` horizon explicitly with the bottleneck and concrete split/offload plan.
 - Each row gets `lo` (fastest realistic unpadded target in minutes) and `hi` (`1.5 × lo`, rounded halves up).
 - Color rule (when rendering HTML): green `<10m` max, yellow `10–30m`, red `30m+`, grey unknown.
-- Report the **critical-path 100% target** (`max(start + lo)`) and **flex-capped ETA** (`1.5 ×` critical-path target), never summing overlapping parallel lanes.
+- Report the **double-time critical-path target** (`max(start + lo)`, capped at `0.5×` requested horizon) and **flex-capped ETA** (`1.5 ×` critical-path target), never summing overlapping parallel lanes. Put both the `0.5×` target marker and full-horizon marker on the Gantt axis.
 
 ## 5. Output Modes
 - **Chat-first (default in hourly loop):** plain-English milestone buckets + compact fenced text Gantt with axis ticks, owner/host labels, and quota/checkpoint markers.

@@ -65,7 +65,7 @@ class SkillModelEvalTests(unittest.TestCase):
         original = self.bytes()
         plan = self.make_plan()
         self.assertEqual(plan, json.loads(self.cli("--plan").stdout))
-        self.assertEqual(len(plan["cells"]), 24)
+        self.assertEqual(len(plan["cells"]), 27)
         self.assertEqual({(c["skill"], c["provider"]) for c in plan["cells"]},
                          {(s, p) for s in evaluator.SKILLS for p in MODELS})
         for cell in plan["cells"]:
@@ -93,11 +93,11 @@ class SkillModelEvalTests(unittest.TestCase):
         self.save(self.receipts(plan))
         verified = self.verify()
         self.assertEqual(verified.returncode, 0, verified.stderr)
-        self.assertEqual(json.loads(verified.stdout), {"verified_cells": 24, "files_changed": 0})
+        self.assertEqual(json.loads(verified.stdout), {"verified_cells": 27, "files_changed": 0})
         self.assertEqual(self.bytes(), original)
         applied = self.apply()
         self.assertEqual(applied.returncode, 0, applied.stderr)
-        self.assertEqual(json.loads(applied.stdout), {"verified_cells": 24, "files_changed": 8})
+        self.assertEqual(json.loads(applied.stdout), {"verified_cells": 27, "files_changed": 9})
         stamped = self.bytes()
         after = evaluator.load_skills(self.root)
         for name in evaluator.SKILLS:
@@ -234,8 +234,8 @@ class RealCheckoutSkillPlanTests(unittest.TestCase):
         skills_root = repo / ".claude" / "skills"
         names = (
             "cli-quota-audit", "fleet-slot-saturation", "host-class-workload-isolation",
-            "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-timeline",
-            "stage5-review-slot",
+            "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-steer",
+            "mairon-timeline", "stage5-review-slot",
         )
         paths = {p.parent.name: p for p in skills_root.glob("*/SKILL.md")}
         self.assertEqual(set(paths), set(names))

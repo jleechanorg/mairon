@@ -30,8 +30,8 @@ from skill_lint_check import DEFAULT_MAX_LINES, PROVIDERS, lint, metadata, model
 SCHEMA = "mairon-skill-model-eval/v1"
 SKILLS = (
     "cli-quota-audit", "fleet-slot-saturation", "host-class-workload-isolation",
-    "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-timeline",
-    "stage5-review-slot",
+    "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-steer",
+    "mairon-timeline", "stage5-review-slot",
 )
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 CELL_FIELDS = {"skill", "provider", "model", "skill_sha256", "evaluated_on", "status"}

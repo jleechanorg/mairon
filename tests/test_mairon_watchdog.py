@@ -644,6 +644,24 @@ class MaironWatchdogTests(unittest.TestCase):
         alerts2, detail2 = wd.check_cloud_healthy_unverified(missing_cloud, missing_receipts)
         self.assertEqual((alerts2, detail2), ([], {}))
 
+    def test_auth_prompts_alerts_on_first_tick(self) -> None:
+        receipts = self.root / "auth-receipts.jsonl"
+        receipts.write_text(
+            json.dumps(
+                {
+                    "time": "2026-12-25T20:00:00Z",
+                    "agent": "G1",
+                    "active": 6,
+                    "authPrompts": 4,
+                    "action": "observe",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        alerts, _, _ = wd.check_gemini_receipt_trends(receipts)
+        self.assertIn("gemini_auth_prompt:G1", alerts)
+
 
 if __name__ == "__main__":
     unittest.main()

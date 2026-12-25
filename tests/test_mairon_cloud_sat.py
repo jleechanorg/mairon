@@ -199,3 +199,22 @@ class LiveSeatsTests(unittest.TestCase):
             p = root / "cloud-seats-live.json"
             p.write_text(json.dumps({"updated_at": "2026-12-25T01:00:00Z", "seats": {"jlc-wa": {"s": "HEALTHY"}}}))
             self.assertEqual(cs.read_live_seats(p, now), {})
+
+    def test_dot_door_stale_alerts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "audit.log"
+            now = datetime(2026, 12, 25, 20, 0, 0, tzinfo=timezone.utc)
+            log.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"ts": "2026-12-25T19:00:00Z", "key": "worldaidot", "auth": "ok"}),
+                        json.dumps({"ts": "2026-12-25T05:00:00Z", "key": "testdot", "auth": "ok"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                cs.dot_door_stale_alerts(log, now, keys=("worldaidot", "testdot", "missing"), max_age_hours=6),
+                ["dot_door_stale:testdot(15h)", "dot_door_stale:missing(none)"],
+            )

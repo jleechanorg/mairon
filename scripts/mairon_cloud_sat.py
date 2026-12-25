@@ -219,6 +219,51 @@ def check_launchd(runner: Runner = subprocess.run) -> dict[str, str]:
     return statuses
 
 
+def dot_door_stale_alerts(
+    audit_log: Path,
+    now: datetime,
+    *,
+    keys: Sequence[str] = ("worldaidot", "testdot"),
+    max_age_hours: int = 6,
+) -> list[str]:
+    """Alert when a Dot key has no auth=ok hit in audit.log tail within max_age_hours."""
+    if not audit_log.is_file():
+        return []
+    try:
+        size = audit_log.stat().st_size
+        with audit_log.open("rb") as fh:
+            if size > 524_288:
+                fh.seek(size - 524_288)
+                fh.readline()
+            tail = fh.read().decode("utf-8", errors="ignore")
+    except OSError:
+        return []
+    last_ok: dict[str, datetime] = {}
+    for line in tail.splitlines():
+        if '"auth"' not in line or '"ok"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        key = rec.get("key")
+        if rec.get("auth") != "ok" or key not in keys:
+            continue
+        ts = parse_iso_utc(rec.get("ts"))
+        if ts is not None and (key not in last_ok or ts > last_ok[key]):
+            last_ok[key] = ts
+    alerts: list[str] = []
+    for key in keys:
+        ts = last_ok.get(key)
+        if ts is None:
+            alerts.append(f"dot_door_stale:{key}(none)")
+            continue
+        age_h = (now - ts).total_seconds() / 3600.0
+        if age_h > max_age_hours:
+            alerts.append(f"dot_door_stale:{key}({int(age_h)}h)")
+    return alerts
+
+
 def receipt_alerts(receipts: dict[str, dict[str, Any]], now: datetime) -> list[str]:
     alerts: list[str] = []
     for agent in ("G1", "G2", "G3"):
@@ -442,6 +487,7 @@ def run_once(
     tailscale_ok = check_tailscale(runner)
     launchd = check_launchd(runner)
     alerts = receipt_alerts(receipts, ts)
+    alerts.extend(dot_door_stale_alerts(Path.home() / ".local" / "state" / "dot-door" / "audit.log", ts))
     if not tailscale_ok:
         alerts.append("tailscale_unavailable")
     for short, status in launchd.items():

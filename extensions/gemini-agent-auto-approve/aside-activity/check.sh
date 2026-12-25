@@ -32,7 +32,7 @@ for(const agent of base.agents){
   const before=focus();
   const marker=agent.alias+'-REFILL-'+slot;
   const last=fs.existsSync(agent.alias+'.sent')?Number(fs.readFileSync(agent.alias+'.sent','utf8')):0;
-  const fill=process.argv.includes('--fill')&&!agent.observe_only&&now-last>=1190000;
+  const fill=process.argv.includes('--fill')&&!agent.observe_only&&now-last>=600000;
   const lastCliHour=fs.existsSync(agent.alias+'.cli-hb')?Number(fs.readFileSync(agent.alias+'.cli-hb','utf8')):0;
   const wantCli=!agent.observe_only&&hourSlot>lastCliHour;
   const tag=cliTag(agent.alias,now);

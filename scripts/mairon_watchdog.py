@@ -193,6 +193,10 @@ def check_gemini_receipt_trends(
         readable_entries = [
             item for item in entries if item[2].get("action") != "unverified"
         ]
+        if readable_entries:
+            auth_prompts = _as_non_bool_int(readable_entries[-1][2].get("authPrompts"))
+            if auth_prompts is not None and auth_prompts > 0:
+                alerts.append(f"gemini_auth_prompt:{agent}")
         if len(readable_entries) >= stuck_count:
             latest_stuck = readable_entries[-stuck_count:]
             counts = [

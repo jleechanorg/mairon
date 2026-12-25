@@ -41,9 +41,10 @@ var activity=async()=>{
    let cancels=live.split('\n').filter(x=>x.trim()==='cancel').length;
    if(actions.length!==cancels)return {done:true,count:null,reason:'stop_cancel_mismatch_'+actions.length+'_'+cancels};
    if(!actions.length&&live.includes('\nreply\n'))return {done:true,count:null,reason:'reply_without_action'};
-   return {done:true,count:actions.length,reason:null};
+   const authPrompts=(live.match(/Sign in with Google/g)||[]).length;
+   return {done:true,count:actions.length,authPrompts,reason:null};
   });
-  if(res.done)return {count:res.count,reason:res.reason};
+  if(res.done)return {count:res.count,authPrompts:res.authPrompts||0,reason:res.reason};
   lastReason=res.reason;
  }
  return {count:null,reason:lastReason};
@@ -76,8 +77,9 @@ var approveConfirm=()=>tab.evaluate((payRe)=>{
  // Gemini inline consent cards render Allow/Don't allow on the main canvas outside dialog/Activity.
  const hold=payRe?new RegExp(payRe.source,payRe.flags):/billing|credit card|stripe|prod deploy|force.push|delete branch|rotate secret|2fa|payment/i;
  const inline=[...document.querySelectorAll('button')].filter(x=>x.offsetParent!==null&&/^(approve|allow once|allow)$/i.test(x.innerText.trim()));
- for(const b of inline){let n=b.parentElement;for(let k=0;k<5&&n&&n.innerText.length<140;k++)n=n.parentElement;const ctx=(n?n.innerText:'').replace(/\s+/g,' ');if(!hold.test(ctx)){const label=b.innerText.trim();b.click();return {dialog:false,inline:true,head:ctx.slice(0,80),confirmed:label};}}
- return {dialog:!!dlg,head,confirmed:null};
+ let paymentHold=false;
+ for(const b of inline){let n=b.parentElement;for(let k=0;k<5&&n&&n.innerText.length<140;k++)n=n.parentElement;const ctx=(n?n.innerText:'').replace(/\s+/g,' ');if(!hold.test(ctx)){const label=b.innerText.trim();b.click();return {dialog:false,inline:true,head:ctx.slice(0,80),confirmed:label};}paymentHold=true;}
+ return {dialog:!!dlg,head,confirmed:null,...(paymentHold?{paymentHold:true}:{})};
 },cfg.payRe);
 var approveCards=async(r)=>{
  if(cfg.approve===false)return r;
@@ -105,13 +107,14 @@ var approveCards=async(r)=>{
   remaining=post.n;
   if(post.n<pre.n){approved++;stalled=0;titles.push(pre.titles[0]||'');}
   else if(cf.confirmed&&(pre.n>=5||stalled<1)){approved++;stalled++;titles.push(pre.titles[0]||'');}
+  else if(cf.paymentHold){why='payment_hold';break;}
   else{why='button_not_cleared';break;}
  }
  const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';
  return out({needsApprovalFound:found,approvedCount:approved,approvedTitles:titles.slice(0,8),needsApprovalRemaining:remaining,approvalAction:action,...(why?{approvalReason:why}:{}),...(confirmLabel?{approvalConfirm:confirmLabel}:{}),...(dialogHead?{approvalDialog:dialogHead}:{})});
 };
 var inspect=async()=>{
- var res=await activity(),count=res.count,r={agent:cfg.alias,active:count,action:'observe',...(res.reason?{reason:res.reason}:{})};
+ var res=await activity(),count=res.count,r={agent:cfg.alias,active:count,action:'observe',...(res.authPrompts?{authPrompts:res.authPrompts}:{}),...(res.reason?{reason:res.reason}:{})};
  if(count===null||!await same())return {...r,action:'unverified',reason:res.reason||'same_check_after'};
  r=await approveCards(r);
  if(!await same())return {...r,action:'unverified',reason:'same_check_after_approve'};

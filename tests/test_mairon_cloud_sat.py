@@ -1,0 +1,178 @@
+"""Tests for scripts/mairon_cloud_sat.py (headless cloud-sat worker)."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import mairon_cloud_sat as cs  # noqa: E402
+
+
+def _proc(stdout: str = "", returncode: int = 0) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
+
+
+class FakeRunner:
+    def __init__(self, *, tailscale_json=None, launchctl_out=None):
+        self.tailscale_json = tailscale_json if tailscale_json is not None else {
+            "BackendState": "Running", "Self": {"Online": True}, "Health": []
+        }
+        self.launchctl_out = launchctl_out if launchctl_out is not None else (
+            "14543\t0\tcom.jleechanorg.dot-door\n"
+            "-\t0\torg.jleechan.gemini-activity\n"
+            "-\t0\torg.prw.pr-stage5-scanner\n"
+        )
+        self.calls: list[list[str]] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append(list(cmd))
+        if cmd[:2] == ["tailscale", "status"]:
+            return _proc(json.dumps(self.tailscale_json))
+        if cmd[:2] == ["launchctl", "list"]:
+            return _proc(self.launchctl_out)
+        if cmd[:2] == ["cmux", "agent"]:
+            return _proc("ok")
+        if cmd and str(cmd[0]).endswith("python3") and len(cmd) > 1:
+            return _proc("")  # helper scripts
+        return _proc("")
+
+
+class SnapshotTests(unittest.TestCase):
+    def test_encode_under_1kb(self):
+        snap = cs.build_snapshot(
+            now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
+            tailscale_ok=True,
+            launchd={"dot_door": "ok"},
+            approved_until="2026-12-25T07:15:58Z",
+            receipts={"G1": {"action": "observe", "active": 8}},
+            seats={"G1": "IDLE"},
+            alerts=[],
+        )
+        payload = cs.encode_snapshot(snap)
+        self.assertLess(len(payload), 1024)
+        self.assertEqual(json.loads(payload)["updated_at"], "2026-12-25T02:00:00Z")
+        self.assertTrue(json.loads(payload)["tailscale_ok"])
+
+    def test_encode_drops_optional_keys_over_cap(self):
+        snap = {
+            "role": "cloud-sat-orch",
+            "updated_at": "2026-12-25T02:00:00Z",
+            "util": "x" * 400,
+            "duet": "y" * 400,
+            "bots": {"GrokMain": {"s": "DEGRADED"}},
+            "seats": {},
+            "alerts": ["z" * 120],
+        }
+        payload = cs.encode_snapshot(snap)
+        data = json.loads(payload)
+        self.assertLessEqual(len(payload), 1024)
+        self.assertNotIn("util", data)
+
+
+class ReceiptTests(unittest.TestCase):
+    def test_approved_until_read_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "config.json"
+            cfg.write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
+            before = cfg.read_bytes()
+            self.assertEqual(cs.read_approved_until(cfg), "2026-12-25T07:15:58Z")
+            self.assertEqual(cfg.read_bytes(), before)
+
+    def test_read_receipts_latest_per_agent(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "receipts.jsonl"
+            path.write_text(
+                json.dumps({"time": "2026-12-25T02:00:00Z", "agent": "G1", "action": "observe", "active": 7}) + "\n"
+                + json.dumps({"time": "2026-12-25T02:01:00Z", "agent": "G1", "action": "unverified"}) + "\n"
+            )
+            latest = cs.read_receipts(path)
+            self.assertEqual(latest["G1"]["action"], "unverified")
+
+    def test_receipt_alerts_flags_unverified_and_remaining(self):
+        now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+        receipts = {
+            "G1": {"time": "2026-12-25T01:59:00Z", "action": "observe", "active": 7},
+            "G2": {"time": "2026-12-25T01:59:00Z", "action": "observe", "needsApprovalRemaining": 5,
+                   "heldTitles": ["Easy-Merge PR Scan Report"]},
+            "G3": {"time": "2026-12-25T01:59:00Z", "action": "unverified", "reason": "open_btn_count_0"},
+        }
+        alerts = cs.receipt_alerts(receipts, now)
+        self.assertTrue(any(a.startswith("G2:approval_remaining(5") for a in alerts))
+        self.assertTrue(any(a.startswith("G3:unverified") for a in alerts))
+        self.assertFalse(any(a.startswith("G1:") for a in alerts))
+
+
+class RequestTests(unittest.TestCase):
+    def test_unknown_ask_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            req = root / "cloud-sat-requests"
+            req.mkdir()
+            (req / "r1.json").write_text(json.dumps({"id": "r1", "ask": "frobnicate"}))
+            results = cs.handle_requests(root, now=datetime.now(timezone.utc), receipts={}, runner=FakeRunner())
+            self.assertEqual(results[0]["status"], "rejected")
+            self.assertEqual(results[0]["reason"], "unknown_ask")
+
+    def test_forbidden_ask_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            req = root / "cloud-sat-requests"
+            req.mkdir()
+            (req / "r2.json").write_text(json.dumps({"id": "r2", "ask": "extend_approved_until"}))
+            results = cs.handle_requests(root, now=datetime.now(timezone.utc), receipts={}, runner=FakeRunner())
+            self.assertEqual(results[0]["status"], "rejected")
+            self.assertEqual(results[0]["reason"], "forbidden_ask")
+
+    def test_recheck_fresh_receipt_skips(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            req = root / "cloud-sat-requests"
+            req.mkdir()
+            (req / "r3.json").write_text(json.dumps({"id": "r3", "ask": "recheck", "seat": "G1"}))
+            now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+            receipts = {"G1": {"time": "2026-12-25T01:58:00Z", "action": "observe", "active": 7}}
+            results = cs.handle_requests(root, now=now, receipts=receipts, runner=FakeRunner())
+            self.assertEqual(results[0]["status"], "skipped")
+
+
+class RunOnceTests(unittest.TestCase):
+    def test_run_once_writes_cloud_and_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orch = root / "orch"
+            gem = root / "gemini"
+            orch.mkdir()
+            gem.mkdir()
+            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
+            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
+            snap, payload, code = cs.run_once(
+                orch_dir=orch, gemini_dir=gem, now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
+                run_helpers=False, runner=FakeRunner(),
+            )
+            self.assertTrue((orch / "cloud.json").is_file())
+            self.assertTrue((orch / "cloud-sat-status.json").is_file())
+            self.assertLess(len(payload), 1024)
+            self.assertEqual(json.loads(payload)["gemini_approved_until"], "2026-12-25T07:15:58Z")
+
+
+class PlistTemplateTests(unittest.TestCase):
+    def test_plist_template(self):
+        p = Path(__file__).resolve().parent.parent / "launchd" / "org.mairon.cloud-sat.plist"
+        text = p.read_text(encoding="utf-8")
+        self.assertIn("@HOME@", text)
+        self.assertIn("mairon_cloud_sat.py", text)
+        self.assertIn("StartInterval", text)
+        self.assertNotIn("/Users/", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

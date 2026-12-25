@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:@HOME@/.local/bin</string>
+	</dict>
+	<key>Label</key>
+	<string>org.mairon.cloud-sat</string>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+		<string>-c</string>
+		<string>M=@HOME@/.local/share/mairon-main; git -C "$M" fetch -q origin main &amp;&amp; git -C "$M" reset -q --hard origin/main; exec @HOME@/.local/orch-venv/bin/python3 "$M/scripts/mairon_cloud_sat.py" --once --notify</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>StartInterval</key>
+	<integer>600</integer>
+	<key>StandardErrorPath</key>
+	<string>@HOME@/.local/state/mairon-orch/cloud-sat.err.log</string>
+</dict>
+</plist>

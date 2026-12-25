@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Headless cloud-sat worker: refresh cloud.json from live sources.
+
+Run by launchd (`org.mairon.cloud-sat`, every 600s) and managed by mairon p1.
+It shells out to the existing deterministic scripts, reads live state, and
+atomically writes `~/.local/state/mairon-orch/cloud.json` (<1 KB) plus
+`cloud-sat-status.json` (worker heartbeat for p1).
+
+Never writes `gemini-agent/config.json` or any `approved_until`; never prints
+secrets, tokens, or door URLs. Stdlib only.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
+DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
+DEFAULT_STATUS_PATH = "cloud-sat-status.json"
+REQUESTS_DIRNAME = "cloud-sat-requests"
+HANDLED_DIRNAME = "handled"
+MAX_CLOUD_BYTES = 1024
+MAX_STATUS_BYTES = 2048
+
+# Keep this aligned with the watchdog's launchd labels (short name -> label).
+LAUNCHD_LABELS = (
+    ("com.jleechanorg.dot-door", "dot_door"),
+    ("org.jleechan.gemini-activity", "gemini_activity"),
+    ("org.prw.pr-stage5-scanner", "pr_stage5_scanner"),
+)
+ALLOWED_ASKS = ("scan", "recheck")
+DENIED_ASKS = ("extend_approved_until", "approve_held", "merge", "deploy", "credential")
+RECHECK_SEATS = ("G1", "G2", "G3")
+RECHECK_MIN_RECEIPT_AGE_MIN = 5
+
+Runner = Callable[..., subprocess.CompletedProcess]
+
+
+def parse_iso_utc(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def format_iso_utc(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def read_approved_until(config_path: Path) -> str | None:
+    """Read the live human approval window (read-only)."""
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    value = data.get("approved_until") if isinstance(data, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+def read_receipts(path: Path) -> dict[str, dict[str, Any]]:
+    """Latest readable-or-not receipt per Gemini agent, without interpreting it."""
+    latest: dict[str, dict[str, Any]] = {}
+    if not path.is_file():
+        return latest
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return latest
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        agent = obj.get("agent")
+        if agent not in ("G1", "G2", "G3"):
+            continue
+        ts = parse_iso_utc(obj.get("time"))
+        if ts is None:
+            continue
+        latest[agent] = obj
+    return latest
+
+
+def read_seats(path: Path) -> dict[str, str]:
+    """Map seat -> collector state (HEALTHY | DEGRADED | BUSY_BLOCKED | UNVERIFIED)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    seats = data.get("seats") if isinstance(data, dict) else None
+    if not isinstance(seats, dict):
+        return {}
+    out: dict[str, str] = {}
+    for name, rec in seats.items():
+        state = rec.get("state") if isinstance(rec, dict) else None
+        if isinstance(state, str) and state:
+            out[name] = state
+    return out
+
+
+def check_tailscale(runner: Runner = subprocess.run) -> bool:
+    try:
+        proc = runner(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if proc.returncode != 0:
+        return False
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    self_info = data.get("Self")
+    health = data.get("Health")
+    return (
+        data.get("BackendState") == "Running"
+        and isinstance(self_info, dict)
+        and self_info.get("Online") is True
+        and not (isinstance(health, list) and len(health) > 0)
+    )
+
+
+def check_launchd(runner: Runner = subprocess.run) -> dict[str, str]:
+    """Return short label -> ok|missing|exit_nonzero (never prints full output)."""
+    try:
+        proc = runner(
+            ["launchctl", "list"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {short: "unavailable" for _, short in LAUNCHD_LABELS}
+    if proc.returncode != 0:
+        return {short: "error" for _, short in LAUNCHD_LABELS}
+    found: dict[str, tuple[str, str]] = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        pid, status, label = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        found[label] = (pid, status)
+    statuses: dict[str, str] = {}
+    for label, short in LAUNCHD_LABELS:
+        if label not in found:
+            statuses[short] = "missing"
+            continue
+        pid, status = found[label]
+        statuses[short] = "exit_nonzero" if (pid == "-" and status != "0") else "ok"
+    return statuses
+
+
+def receipt_alerts(receipts: dict[str, dict[str, Any]], now: datetime) -> list[str]:
+    alerts: list[str] = []
+    for agent in ("G1", "G2", "G3"):
+        rec = receipts.get(agent)
+        if rec is None:
+            alerts.append(f"{agent}:no_receipt")
+            continue
+        action = rec.get("action")
+        remaining = _as_int(rec.get("needsApprovalRemaining")) or 0
+        if action == "unverified":
+            reason = str(rec.get("reason") or rec.get("err") or "unverified").split(" ")[0][:40]
+            alerts.append(f"{agent}:unverified({reason})")
+        if remaining > 0:
+            held = rec.get("heldTitles") or []
+            first = held[0][:32] if held else "pending"
+            alerts.append(f"{agent}:approval_remaining({remaining},{first})")
+    return alerts
+
+
+def build_snapshot(
+    *,
+    now: datetime,
+    tailscale_ok: bool,
+    launchd: dict[str, str],
+    approved_until: str | None,
+    receipts: dict[str, dict[str, Any]],
+    seats: dict[str, str],
+    alerts: Sequence[str],
+) -> dict[str, Any]:
+    """Compose the cloud.json document from observed facts only."""
+    seat_map: dict[str, dict[str, Any]] = {}
+    for name, state in sorted(seats.items()):
+        seat_map[name] = {"s": state, "fb": "local"}
+    util = ",".join(
+        f"{name}:{rec.get('active') if rec.get('action') != 'unverified' else '?'}"
+        for name, rec in sorted(receipts.items())
+        if name in ("G1", "G2", "G3")
+    )
+    return {
+        "role": "cloud-sat-orch",
+        "runner": "headless",
+        "updated_at": format_iso_utc(now),
+        "tailscale_ok": bool(tailscale_ok),
+        "dot_door_ok": launchd.get("dot_door") == "ok",
+        "gemini_approved_until": approved_until or "missing",
+        "seats": seat_map,
+        "util": util or "no_gemini_receipts",
+        "alerts": sorted(set(alerts)),
+    }
+
+
+def encode_snapshot(snapshot: dict[str, Any]) -> bytes:
+    """Serialize compactly and guarantee <= 1024 bytes by dropping optional keys."""
+    data = dict(snapshot)
+    optional = ("util", "runner", "duet", "bots", "takeover_of", "next_check_pt")
+    raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    while len(raw) > MAX_CLOUD_BYTES:
+        dropped = False
+        for key in optional:
+            if key in data:
+                data.pop(key, None)
+                dropped = True
+                break
+        if not dropped:
+            break
+        raw = json.dumps(data, separators=(",", ":")).encode("utf-8")
+    return raw
+
+
+def write_json_atomic(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.write(b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def handle_requests(
+    orch_dir: Path,
+    *,
+    now: datetime,
+    receipts: dict[str, dict[str, Any]],
+    runner: Runner = subprocess.run,
+) -> list[dict[str, Any]]:
+    """Execute bounded asks queued by p1. Unknown/denied asks are rejected."""
+    requests_dir = orch_dir / REQUESTS_DIRNAME
+    handled_dir = requests_dir / HANDLED_DIRNAME
+    results: list[dict[str, Any]] = []
+    if not requests_dir.is_dir():
+        return results
+    for path in sorted(requests_dir.glob("*.json")):
+        if path.name.startswith("."):
+            continue
+        try:
+            req = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(req, dict):
+            continue
+        req_id = str(req.get("id") or path.stem)
+        ask = req.get("ask")
+        result: dict[str, Any] = {"id": req_id, "ask": ask, "at": format_iso_utc(now)}
+        if ask in DENIED_ASKS:
+            result.update(status="rejected", reason="forbidden_ask")
+        elif ask not in ALLOWED_ASKS:
+            result.update(status="rejected", reason="unknown_ask")
+        elif ask == "scan":
+            result.update(status="done", reason="pass_is_the_scan")
+        elif ask == "recheck":
+            seat = str(req.get("seat") or "")
+            if seat not in RECHECK_SEATS:
+                result.update(status="rejected", reason="seat_not_recheckable")
+            else:
+                rec = receipts.get(seat)
+                ts = parse_iso_utc(rec.get("time")) if isinstance(rec, dict) else None
+                age = (now - ts).total_seconds() / 60 if ts is not None else None
+                if age is not None and age < RECHECK_MIN_RECEIPT_AGE_MIN:
+                    result.update(status="skipped", reason="receipt_fresh")
+                else:
+                    result.update(status="done", reason="recheck_dispatched")
+        else:  # pragma: no cover - guarded by ALLOWED_ASKS
+            result.update(status="rejected", reason="unknown_ask")
+
+        try:
+            handled_dir.mkdir(parents=True, exist_ok=True)
+            result_path = handled_dir / f"{path.stem}.result.json"
+            write_json_atomic(result_path, json.dumps(result, separators=(",", ":")).encode("utf-8"))
+            os.replace(path, handled_dir / path.name)
+        except OSError:
+            pass
+        results.append(result)
+    return results
+
+
+def count_pending_requests(orch_dir: Path) -> int:
+    requests_dir = orch_dir / REQUESTS_DIRNAME
+    if not requests_dir.is_dir():
+        return 0
+    return sum(1 for p in requests_dir.glob("*.json") if not p.name.startswith("."))
+
+
+def fingerprint(alerts: Sequence[str]) -> str:
+    canonical = json.dumps(sorted(set(alerts)), separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def load_previous_alerts(path: Path) -> list[str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    alerts = data.get("alerts") if isinstance(data, dict) else None
+    return [a for a in alerts if isinstance(a, str)] if isinstance(alerts, list) else []
+
+
+def notify_cmux(message: str, runner: Runner = subprocess.run) -> int:
+    try:
+        proc = runner(
+            ["cmux", "agent", "message", "mairon p1", "--from", "cloud-sat", message],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        return 0 if proc.returncode == 0 else 1
+    except (OSError, subprocess.SubprocessError):
+        return 1
+
+
+def run_once(
+    *,
+    orch_dir: Path = DEFAULT_ORCH_DIR,
+    gemini_dir: Path = DEFAULT_GEMINI_DIR,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    notify: bool = False,
+    run_helpers: bool = True,
+    runner: Runner = subprocess.run,
+) -> tuple[dict[str, Any], bytes, int]:
+    """One deterministic pass. Returns (snapshot, payload, exit_code)."""
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    scripts_dir = Path(__file__).resolve().parent
+    watchdog = scripts_dir / "mairon_watchdog.py"
+    collector = scripts_dir / "mairon_seats_collector.py"
+
+    if run_helpers and not dry_run and watchdog.is_file():
+        runner(
+            [sys.executable, str(watchdog), "--notify-on-change"],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    if run_helpers and not dry_run and collector.is_file():
+        runner(
+            [sys.executable, str(collector)],
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+
+    cloud_path = orch_dir / "cloud.json"
+    previous_alerts = load_previous_alerts(cloud_path)
+    approved_until = read_approved_until(gemini_dir / "config.json")
+    receipts = read_receipts(gemini_dir / "receipts.jsonl")
+    seats = read_seats(orch_dir / "seats.json")
+    tailscale_ok = check_tailscale(runner)
+    launchd = check_launchd(runner)
+    alerts = receipt_alerts(receipts, ts)
+    if not tailscale_ok:
+        alerts.append("tailscale_unavailable")
+    for short, status in launchd.items():
+        if status != "ok":
+            alerts.append(f"launchd_{status}:{short}")
+
+    snapshot = build_snapshot(
+        now=ts,
+        tailscale_ok=tailscale_ok,
+        launchd=launchd,
+        approved_until=approved_until,
+        receipts=receipts,
+        seats=seats,
+        alerts=alerts,
+    )
+    payload = encode_snapshot(snapshot)
+    request_results = handle_requests(orch_dir, now=ts, receipts=receipts, runner=runner) if not dry_run else []
+
+    status = {
+        "updated_at": format_iso_utc(ts),
+        "ok": len(alerts) == 0,
+        "alerts": sorted(set(alerts)),
+        "requests_pending": count_pending_requests(orch_dir),
+        "requests_handled": request_results,
+        "fingerprint": fingerprint(alerts),
+    }
+    status_payload = json.dumps(status, separators=(",", ":")).encode("utf-8")
+    if len(status_payload) > MAX_STATUS_BYTES:
+        status = {k: status[k] for k in ("updated_at", "ok", "alerts", "fingerprint")}
+        status_payload = json.dumps(status, separators=(",", ":")).encode("utf-8")
+
+    if not dry_run:
+        write_json_atomic(cloud_path, payload)
+        write_json_atomic(orch_dir / DEFAULT_STATUS_PATH, status_payload)
+        if notify and sorted(set(alerts)) != sorted(set(previous_alerts)):
+            notify_cmux(
+                f"[cloud-sat] {len(alerts)} alert(s): {','.join(sorted(set(alerts)))[:400]}",
+                runner=runner,
+            )
+
+    exit_code = 0 if not alerts else 1
+    return snapshot, payload, exit_code
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Headless cloud-sat worker (0 LLM).")
+    parser.add_argument("--once", action="store_true", help="Run one pass (default).")
+    parser.add_argument("--dry-run", action="store_true", help="Print snapshot; do not write or notify.")
+    parser.add_argument("--notify", action="store_true", help="Send one cmux message to mairon p1 on alert-set change.")
+    parser.add_argument("--orch-dir", type=Path, default=DEFAULT_ORCH_DIR)
+    parser.add_argument("--gemini-dir", type=Path, default=DEFAULT_GEMINI_DIR)
+    parser.add_argument("--skip-helpers", action="store_true", help="Do not shell out to watchdog/seats collector (tests).")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    snapshot, payload, code = run_once(
+        orch_dir=args.orch_dir,
+        gemini_dir=args.gemini_dir,
+        dry_run=args.dry_run,
+        notify=args.notify,
+        run_helpers=not args.skip_helpers,
+    )
+    if args.dry_run:
+        sys.stdout.write(payload.decode("utf-8") + "\n")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

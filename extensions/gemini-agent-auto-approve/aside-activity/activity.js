@@ -87,8 +87,8 @@ var approveCards=async(r)=>{
  const found=s.n;
  if(!found)return out({approvalAction:'none'});
  if(cfg.approveDryRun)return out({needsApprovalFound:found,needsApprovalRemaining:found,approvedTitles:s.titles.slice(0,8),approvalAction:'dry_run'});
- const titles=[];let approved=0,remaining=found,why=null,confirmLabel=null,dialogHead=null;
- for(let i=0;i<Math.min(found,10);i++){
+ const titles=[];let approved=0,remaining=found,why=null,confirmLabel=null,dialogHead=null,stalled=0;
+ for(let i=0;i<10;i++){
   if(Date.now()>=cfg.until*1000){why='expired';break;}
   if(!await same()){why='same_check_failed';break;}
   const pre=await approveScan();
@@ -103,7 +103,8 @@ var approveCards=async(r)=>{
   const post=await approveScan();
   if(post.err){why=post.err;break;}
   remaining=post.n;
-  if(post.n<pre.n){approved++;titles.push(pre.titles[0]||'');}
+  if(post.n<pre.n){approved++;stalled=0;titles.push(pre.titles[0]||'');}
+  else if(cf.confirmed&&(pre.n>=5||stalled<1)){approved++;stalled++;titles.push(pre.titles[0]||'');}
   else{why='button_not_cleared';break;}
  }
  const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';

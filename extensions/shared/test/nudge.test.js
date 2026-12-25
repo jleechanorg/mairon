@@ -1,6 +1,6 @@
 'use strict';
 
-// Tests for the shared optional nudge mode (default: off, every 20 minutes, 4-hour window).
+// Tests for the shared optional nudge mode (default: off, every 30 minutes, 4-hour window).
 // Run: node --test extensions/shared/test/*.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -13,10 +13,10 @@ const SRC = fs.readFileSync(path.join(SHARED_DIR, 'nudge-mode.js'), 'utf8');
 
 const N = require(path.join(SHARED_DIR, 'nudge-mode.js'));
 
-test('defaults: optional (off), every 20 minutes, last 4 hours, blank custom message and empty assignments', () => {
-  assert.deepEqual(N.DEFAULTS, { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
-  assert.deepEqual(N.sanitize({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
-  assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
+test('defaults: optional (off), every 30 minutes, last 4 hours, blank custom message and empty assignments', () => {
+  assert.deepEqual(N.DEFAULTS, { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} });
+  assert.deepEqual(N.sanitize({}), { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} });
+  assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} });
 });
 
 test('per-assistant assignments normalize keys, enforce precedence and quota, and support placeholders', () => {
@@ -92,7 +92,7 @@ test('message names the configured window and the centralized CLOUD_ASSISTANT_SO
 });
 
 test('message with a workers count tells the main worker to delegate', () => {
-  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to 6 internal workers. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
+  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to up to 6 internal workers (ceiling, not a quota). Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
   assert.equal(N.message({ windowHours: 4 }, { workers: 'abc' }), N.message({ windowHours: 4 }));
   assert.equal(N.message({ windowHours: 4 }, { workers: 0 }), N.message({ windowHours: 4 }));
 });
@@ -100,8 +100,8 @@ test('message with a workers count tells the main worker to delegate', () => {
 test('sanitize clamps everyMin and windowHours and rejects bad values', () => {
   assert.equal(N.sanitize({ everyMin: 0 }).everyMin, 1);
   assert.equal(N.sanitize({ everyMin: 9999 }).everyMin, 1440);
-  assert.equal(N.sanitize({ everyMin: 'abc' }).everyMin, 20);
-  assert.equal(N.sanitize({ everyMin: null }).everyMin, 20);
+  assert.equal(N.sanitize({ everyMin: 'abc' }).everyMin, 30);
+  assert.equal(N.sanitize({ everyMin: null }).everyMin, 30);
   assert.equal(N.sanitize({ windowHours: 0 }).windowHours, 1);
   assert.equal(N.sanitize({ windowHours: 99 }).windowHours, 24);
   assert.equal(N.sanitize({ enabled: 'yes' }).enabled, false);
@@ -127,7 +127,7 @@ test('fromStorage/toStorage round-trip the sync keys', () => {
     nudgeAssignments: assignments,
   });
   assert.deepEqual(N.fromStorage(stored), { enabled: true, everyMin: 30, windowHours: 6, customMessage: 'Custom nudge', assignments });
-  assert.deepEqual(N.fromStorage({}), { enabled: false, everyMin: 20, windowHours: 4, customMessage: '', assignments: {} });
+  assert.deepEqual(N.fromStorage({}), { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} });
 });
 
 test('keys used by content and popup are shared constants', () => {
@@ -219,7 +219,7 @@ test('headless-style mock: content mount sends only after the interval, never re
   assert.equal(typeof localStore.nudgeLastAt, 'number');
   const first = localStore.nudgeLastAt;
   // Advance time and enable -> toast appears once when due.
-  fakeNow = first + 20 * 60 * 1000;
+  fakeNow = first + 30 * 60 * 1000;
   localStore.nudgeLastAt = first;
   syncStore.nudgeEnabled = true;
   listeners.forEach((l) => l({ nudgeEnabled: { newValue: true } }, 'sync'));
@@ -227,7 +227,7 @@ test('headless-style mock: content mount sends only after the interval, never re
   listeners.forEach((l) => l({ nudgeLastAt: { newValue: first } }, 'local'));
   // Now nothing should fire immediately after reset... set lastAt old and tick.
   listeners.forEach((l) => l({ nudgeLastAt: { newValue: first } }, 'local'));
-  fakeNow = first + 21 * 60 * 1000;
+  fakeNow = first + 31 * 60 * 1000;
   localStore.nudgeLastAt = first;
   tick();
   await new Promise((r) => setTimeout(r, 0));

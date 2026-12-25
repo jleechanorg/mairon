@@ -6,18 +6,18 @@
     "cloud_agents": "Dot (jlc-wa, TestDot, jlc-mini), Gemini Agent (G1/G2/G3), Muse, Grokbot (Grok Main), Claude Duet, Instinct, etc.",
     "cloud_agent_tiers": {
       "unlimited_use_first": ["Dot (jlc-wa, TestDot, jlc-mini)", "Gemini Agent (G1/G2/G3)", "Instinct"],
-      "p0_credit_grant": ["Claude Duet ($500/wk free credits, $480 hard cap)"],
+      "p0_credit_grant": ["Claude Duet ($500/wk free credits, $495 hard cap)"],
       "scarce_use_discerningly": ["Grokbot (Grok Main)"],
       "p1_idle_refill": ["Claude Duet", "Muse"]
     },
     "duet_credit_policy": {
       "url": "https://claude.ai/duet",
       "weekly_free_credits_usd": 500,
-      "hard_cap_usd": 480,
+      "hard_cap_usd": 495,
       "role": "p0-coding-review-browser",
       "credit_check": "Check remaining weekly credits via /browser Aside background mode before dispatching.",
-      "guidance": "When Claude Duet has credits under the $480 hard cap (check via /browser Aside), use it for self-contained coding tasks, review (specs, PRs, code, evidence), or browser tasks. P1 (`mairon p1`) should refill Duet when usage is idle. Stop dispatching to Duet once weekly credit spend reaches $480 (leaving a $20 buffer below the $500 weekly grant).",
-      "source": "Jeffrey 2026-12-24 12:29 PT (supersedes idle-Duet default); earlier grant Jeffrey 2026-12-23 11:46 PT"
+      "guidance": "When Claude Duet has credits under the $495 hard cap (check via /browser Aside), use it for self-contained coding tasks, review (specs, PRs, code, evidence), or browser tasks. P1 (`mairon p1`) should refill Duet when usage is idle. Stop dispatching to Duet once weekly credit spend reaches $495 (leaving a $5 buffer below the $500 weekly grant).",
+      "source": "Jeffrey 2026-12-25 12:54 PT (\"cap duet $495\", raised $480 -> $495); prior Jeffrey 2026-12-24 12:29 PT; grant 2026-12-23 11:46 PT"
     },
     "local_agents": "Local cmux CLI agents on macOS, or any terminal agent on Ubuntu (no cmux on Ubuntu)."
   },

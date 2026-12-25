@@ -1,0 +1,95 @@
+---
+name: mairon-steer
+description: Steer local (cmux) and cloud agents (Dots, Gemini Agents G1-G3, Muse, Duet, Grok, Instinct) using Mairon, background Aside /browser, and the custom nudger extensions — appending new instructions to existing nudgeAssignments instead of replacing active work.
+---
+
+# /mairon-steer
+
+Steer **local (`cmux`)** and **cloud** agents safely through Mairon without interrupting, duplicating, or replacing another agent's active work.
+
+## Core Rules
+
+1. **Append, never overwrite another agent's work.**
+   - Before steering a seat or editing a nudger message, inspect its **live current task** (cmux screen/history, Dot `Activity` tab, Gemini Activity cards, or existing `nudgeAssignments[key]`).
+   - When adding a task to an existing `nudgeAssignments` entry or `nudgeCustomMessage`, **read the current text first and append** a dated block (`\n\n[YYYY-MM-DD HH:MM PT — <TAG>] <new instruction>`) rather than replacing existing instructions.
+   - Keep `one writer per branch/PR` — never assign a second agent to edit the same branch or PR.
+   - Keep the combined nudger string **<= 2000 chars** (trim completed/merged items before dropping active ones).
+2. **Role split (`mairon/surface-owners.json`):**
+   - `coord` drives **P0** tasks (local + cloud agents).
+   - `mairon p1` drives **P1** tasks (local + cloud agents).
+   - `cloud sat` owns **cloud-agent health & heartbeats only** (no feature dispatch).
+   - Check `python3 scripts/mairon_owner.py <area>` before routing.
+3. **Never steal focus.** Use headless `cmux` CLI for local surfaces and **background Aside** (`/browser`) for cloud assistants — record frontmost app (`lsappinfo front`) before and after the first interaction. Never activate a window or attach to personal Chrome.
+4. **Holds stay intact.** Never auto-approve payment/billing writes, prod deploys, force pushes, destructive deletes, secret/credential changes, or physical 2FA/passkeys.
+5. **Proof over ACKs.** Count a steer as working only when a real artifact appears (branch SHA, PR comment, test output, or `nudgeSentCount` increment + cleared composer). ACKs alone never prove execution.
+
+---
+
+## 1. Steering Local Agents (`cmux`)
+
+1. **Resolve live target by name** (surface IDs change across restarts):
+   `CMUX_QUIET=1 cmux list-workspaces` and `CMUX_QUIET=1 cmux list-pane-surfaces --workspace <ws>`.
+2. **Inspect before sending** (2 samples 20–30s apart before calling a seat idle):
+   `CMUX_QUIET=1 cmux capture-pane --workspace <ws> --surface <sf> --scrollback --lines 1500`.
+   Preserve drafts and unanswered dialogs.
+3. **Send one literal line + Enter** (for briefs >200 chars, write a file under `~/.local/state/mairon-orch/dispatches/` and send a pointer):
+   - Agent-to-agent queue: `CMUX_QUIET=1 cmux agent message <sf> --from "<role>" "<one-line message>"`
+   - Direct terminal steer: `CMUX_QUIET=1 cmux send --workspace <ws> --surface <sf> -- "<one-line>" && CMUX_QUIET=1 cmux send-key --workspace <ws> --surface <sf> enter`
+4. **Verify echo-back** 5–15s later via `cmux read-screen` (distinguish queued vs new turn vs first tool action).
+5. **Placement hygiene:** Keep `payments`, `2d + autobattle`, and `pet` local when needed; offload portable WorldAI tests/reviews/Chrome to cloud seats when local CPU idle is `<25%`.
+
+---
+
+## 2. Steering Cloud Agents via `/browser` Aside
+
+Use `aside repl --account <uN> [--profile <uuid>]` (run `aside account list` first). Use **`openTab(url)`** — never `openOrAttachTab` after a CDP `Page.enable` hang.
+
+| Seat | Account / Route | Notes |
+|---|---|---|
+| **G1 / G2 / G3** | `u2` / `u4` via `~/.local/state/gemini-agent/config.json` (`https://gemini.google.com/agent`) | Check `receipts.jsonl` and inline `Allow` cards (never `Always allow`). |
+| **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `dot.sh --account <worldarchitect|jleechan|test>` or Aside background profile | One-shot coding / review only. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
+| **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Respect Duet `$480` hard cap (`$500` weekly). For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
+| **Instinct** | `node ~/.claude/skills/instinct/scripts/instinct.mjs` (iMessage primary / WhatsApp fallback) | Always `--dry-run` first; never retarget handles. |
+
+**Direct send sequence (Aside background):**
+1. Record `FRONT_BEFORE=$(lsappinfo front | head -n 1)`.
+2. Check existing tab with `listBrowserTabs()`; attach if present, else `openTab(url)`.
+3. Verify URL, visible identity/title, and **empty composer** (never overwrite an unsent draft).
+4. Insert text (`page.keyboard.insertText(msg)`), press `Enter`, wait 2.5s.
+5. Verify **composer cleared**, **exact marker rendered** in page text, and **active status** (`Working on it` / `is working`).
+6. Confirm `FRONT_AFTER == FRONT_BEFORE`.
+7. Write a durable JSON receipt in `~/.local/state/mairon-orch/dispatches/` with `{seat, task, backlog_id, source_file, dispatched_at, deadline, class, owner}` (default 20–30m first-artifact SLA).
+
+---
+
+## 3. Custom Nudger Extensions (`nudgeAssignments`)
+
+All six Mairon browser extensions share `extensions/shared/nudge-mode.js`:
+- `dot-auto-approve/` · `gemini-agent-auto-approve/` · `muse-auto-approve/` · `duet-auto-approve/` · `whatsapp-nudger/` · `telegram-nudger/`
+
+**Storage keys:**
+- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 20), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (map keyed by assistant URL, path prefix, ID, or page title — supports `{hours}`, `{span}`, `{workers}` placeholders).
+- `chrome.storage.local`: `nudgeSentCount`, `nudgeLastAt`, `nudgeLastAtByKey`, `nudgePendingSend`.
+
+**Safe append workflow (NEVER replace active instructions):**
+1. Open the extension popup (or read `chrome.storage.sync.get(['nudgeAssignments', 'nudgeCustomMessage'])` via Aside background tab).
+2. Read the existing value for the exact tab key (e.g. `https://chatgpt.com/dots/...` or `https://gemini.google.com/u/1/agent`).
+3. **Preserve every still-active line**; remove only items verified merged/closed on GitHub.
+4. **Append** the new instruction block with timestamp & tag:
+   ```text
+   <existing active instructions>
+
+   [2026-12-25 07:10Z — TAG] <repo/branch/SHA, concrete action, acceptance, 20-30m push rule, holds>
+   ```
+5. Save back via the popup (`#nudgeAssignmentSave`, or bulk `#nudgeAssignmentsJson` → `#nudgeAssignmentsImport`) — keep total length `<= 2000` chars.
+6. **Verify live after editing code or popup settings:**
+   - If extension source files changed: run `node extensions/shared/sync.js`, open background Aside `chrome://extensions`, click **`#dev-reload-button`**, check for `Errors`, refresh target tab (only if composer is empty).
+   - Verify **submit, cleared composer, and `#nudgeSentCount` / floating `· nudges: N` badge** increment on the next **Send now** or interval tick.
+   - An existing unsent draft is never overwritten (nudger skips safely instead).
+
+---
+
+## 4. Closing Receipt
+
+End every steering pass with a compact table:
+`Seat | Target (PR/branch/area) | Action (appended/sent/skipped) | Verified (SHA/badge/composer) | Deadline (UTC) | Blocker`

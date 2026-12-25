@@ -42,7 +42,8 @@ public struct Attention: Codable {
     public mutating func apply(scope: String, stale: Bool = false,
                                replies incoming: [Reply]? = nil, decisions snapshot: [Decision]? = nil)
     -> (unread: Int, decisions: Int, alerts: Int) {
-        if self.scope != scope {
+        // A stale snapshot cannot establish a new active scope.
+        if !stale && self.scope != scope {
             self = Attention()
             self.scope = scope
         }

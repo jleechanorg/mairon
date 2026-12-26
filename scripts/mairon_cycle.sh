@@ -10,7 +10,6 @@ export PATH="$HOME/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/v22.22.0/bin:/o
 state="$HOME/.local/state/mairon-cycle/${N}h"
 mkdir -p "$state"
 M="$HOME/.local/share/mairon-main"
-[ -d "$M/.git" ] && { git -C "$M" fetch -q origin main && git -C "$M" reset -q --hard origin/main || true; }   # keep the main-tracking checkout current
 slot=$(date -u +%Y%m%dT%H%M)
 run="$state/$slot"
 mkdir "$run" 2>/dev/null || exit 0
@@ -18,20 +17,71 @@ cd "$run"
 date -u > started
 trap 'if [ ! -s completed ]; then date -u > failed; fi' EXIT
 
-# Autonomy time-box: do nothing past the live human renewal deadline (p1.json approved_until).
-until_iso=$(python3 - <<'PY'
+# Autonomy time-box (bd-th8y): fail-closed against human-sourced p0.json autonomy_timebox.approved_until
+# before checkout changes / analyst start AND again right before steering.
+check_autonomy_timebox() {
+  local phase="$1" reason=""
+  reason=$(python3 - <<'PY'
 import datetime as d, json, os
+
+def parse_tz_iso(val):
+    if not isinstance(val, str) or not val.strip():
+        return None
+    try:
+        dt = d.datetime.fromisoformat(val.strip().replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
+
+now_raw = os.environ.get('MAIRON_CYCLE_NOW', '').strip()
+now = parse_tz_iso(now_raw) if now_raw else d.datetime.now(d.timezone.utc)
+if now is None:
+    print(f'malformed MAIRON_CYCLE_NOW ({now_raw})'); raise SystemExit(0)
+
+orch = os.path.expanduser('~/.local/state/mairon-orch')
+p0_path = os.path.join(orch, 'p0.json')
 try:
-    until = json.load(open(os.path.expanduser('~/.local/state/mairon-orch/p1.json'))).get('approved_until')
-    if until and d.datetime.now(d.timezone.utc) > d.datetime.fromisoformat(until.replace('Z', '+00:00')):
-        print(until)
+    p0 = json.load(open(p0_path))
 except FileNotFoundError:
-    pass
+    print('missing p0.json'); raise SystemExit(0)
+except Exception:
+    print('malformed p0.json'); raise SystemExit(0)
+
+if not isinstance(p0, dict) or not isinstance(p0.get('autonomy_timebox'), dict):
+    print('missing p0.autonomy_timebox'); raise SystemExit(0)
+tb = p0['autonomy_timebox']
+state_val = str(tb.get('state') or '').strip().upper()
+if any(state_val.startswith(p) for p in ('PAUSED', 'EXPIRED', 'STOPPED', 'HALTED', 'REVOKED')):
+    print(f'conflicting state ({tb.get("state")})'); raise SystemExit(0)
+until = parse_tz_iso(tb.get('approved_until'))
+if until is None:
+    print('malformed p0.autonomy_timebox.approved_until'); raise SystemExit(0)
+if now >= until:
+    print(f'expired ({tb.get("approved_until")})'); raise SystemExit(0)
+
+p1_path = os.path.join(orch, 'p1.json')
+if os.path.exists(p1_path):
+    try:
+        p1 = json.load(open(p1_path))
+    except Exception:
+        print('malformed p1.json'); raise SystemExit(0)
+    if isinstance(p1, dict) and 'approved_until' in p1 and p1['approved_until'] is not None:
+        p1_until = parse_tz_iso(p1['approved_until'])
+        if p1_until is None:
+            print('malformed p1.approved_until'); raise SystemExit(0)
+        if now >= p1_until:
+            print(f'conflicting expired p1.approved_until ({p1["approved_until"]})'); raise SystemExit(0)
 PY
-) || echo "autonomy window UNVERIFIED: p1.json unreadable" >&2
-if [ -n "$until_iso" ]; then
-  echo "autonomy window expired ($until_iso); skipped" > skipped; date -u > completed; exit 0
-fi
+  ) || reason="autonomy check errored"
+  if [ -n "$reason" ]; then
+    echo "autonomy window blocked at ${phase} (${reason}); skipped" > skipped
+    date -u > completed
+    exit 0
+  fi
+}
+
+check_autonomy_timebox "pre-checkout"
+[ -d "$M/.git" ] && { git -C "$M" fetch -q origin main && git -C "$M" reset -q --hard origin/main || true; }   # keep the main-tracking checkout current
 
 audit=~/.claude/skills/mairon-audit/scripts/mairon_audit.py
 now=$(date +%s)
@@ -60,6 +110,7 @@ Do, in order:
 3. FORECAST the next ${N}h with the /mairon-timeline skill (plain-English milestones, Stage 5 vs earlier-stage vs operator-held buckets, pre-mortem, lo/hi minutes, critical path). Finish with a machine-readable FORECAST_JSON block: expected merges, opens, main commits, per-PR target stage with probability, and the dated deadlines.
 ${steer}
 Save the report to ${out} (never overwrite an existing file). Then run /harness --next once with this report as its findings (it publishes the roadmap closure to origin/main per its Step 7; use expected-head rules). Holds: no Prod deploy, Payments Prod sales OFF, no merges without required approval, Claude Duet and agy Claude/GPT quota untouched, no raw secrets. End with: CYCLE_DONE <report path> <roadmap commit URL>."
+check_autonomy_timebox "pre-steering"
 claude -p --model sonnet --dangerously-skip-permissions "$prompt" > cycle.out 2> cycle.err
 grep -q CYCLE_DONE cycle.out && date -u > completed || { echo "no CYCLE_DONE" >&2; exit 1; }
 

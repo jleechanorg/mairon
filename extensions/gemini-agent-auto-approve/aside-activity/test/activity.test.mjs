@@ -1047,10 +1047,9 @@ test("replenished queue at 5-card cap approves 10 confirmed cards across shiftin
   void cardWrapper;
 });
 
-test("unchanged card at 5-card cap characterizes current activity.js title-blind count", async () => {
-  // Note (bd-gms9): activity.js line 122 treats (cf.confirmed && pre.n >= 5) as approved++
-  // even when post.titles is identical to pre.titles. Flagged for follow-up in a cycle
-  // that holds writer ownership on activity.js.
+test("unchanged card at 5-card cap stops with button_not_cleared after title-change guard", async () => {
+  // Updated from bd-gms9 characterization now that activity.js requires titles to change
+  // before counting a replenished 5-card approval (caf935da).
   const fixedFive = Array.from({ length: 5 }, (_, i) => ({
     title: `Stuck Task ${i + 1}`,
     needsApproval: true,
@@ -1108,9 +1107,162 @@ test("unchanged card at 5-card cap characterizes current activity.js title-blind
     dom,
   });
 
-  assert.equal(allowBtn.clicked, 10);
-  assert.equal(receipt.approvedCount, 10);
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(receipt.approvedCount, 0);
   assert.equal(receipt.needsApprovalRemaining, 5);
   assert.equal(receipt.approvalAction, "partial");
-  assert.deepEqual(new Set(receipt.approvedTitles), new Set(["Stuck Task 1"]));
+  assert.equal(receipt.approvalReason, "button_not_cleared");
+  assert.deepEqual(receipt.approvedTitles, []);
+});
+
+test("unchanged 5-card queue after confirm reports button_not_cleared without incrementing approved", async () => {
+  const liveCards = Array.from({ length: 5 }, (_, i) => ({
+    title: `Queue Task ${i + 1}`,
+    needsApproval: true,
+  }));
+  const dom = buildSyntheticDom({
+    email: "agent-five@example.com",
+    liveCards,
+  });
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  const card = new FakeElement("div", {
+    text: "Allow reading GitHub PR status?",
+    children: [new FakeElement("div", { children: [allowBtn, denyBtn] })],
+  });
+  dom.document.body.appendChild(card);
+
+  let confirmed = false;
+  let pollSleeps = 0;
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    confirmed = true;
+  };
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => !confirmed || (el !== allowBtn && el !== denyBtn));
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G5",
+      email: "agent-five@example.com",
+      url: "https://gemini.google.com/u/5/agent",
+      marker: "G5-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep() {
+      if (confirmed) pollSleeps += 1;
+    },
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(pollSleeps, 10);
+  assert.equal(receipt.approvedCount, 0);
+  assert.deepEqual(receipt.approvedTitles, []);
+  assert.equal(receipt.needsApprovalRemaining, 5);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvalReason, "button_not_cleared");
+});
+
+test("replenished 5-card queue with changed titles after confirm increments approved", async () => {
+  const liveCards = Array.from({ length: 5 }, (_, i) => ({
+    title: `Queue Task ${i + 1}`,
+    needsApproval: true,
+  }));
+  const dom = buildSyntheticDom({
+    email: "agent-five@example.com",
+    liveCards,
+  });
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  const card = new FakeElement("div", {
+    text: "Allow reading GitHub PR status?",
+    children: [new FakeElement("div", { children: [allowBtn, denyBtn] })],
+  });
+  dom.document.body.appendChild(card);
+
+  let confirmCount = 0;
+  let cardVisible = false;
+  let pollSleepsAfterFirst = 0;
+  const origOpenPanel = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    origOpenPanel();
+    const bindPills = () => {
+      for (const pill of dom.document
+        .querySelectorAll("button")
+        .filter((b) => b.innerText.trim() === "Needs approval")) {
+        if (pill._bound) continue;
+        pill._bound = true;
+        const origClick = pill.click.bind(pill);
+        pill.click = () => {
+          origClick();
+          cardVisible = true;
+        };
+      }
+    };
+    bindPills();
+  };
+
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    confirmCount += 1;
+    cardVisible = false;
+    if (confirmCount === 1) {
+      // Shift Queue Task 1 out and append Queue Task 6 so n remains 5 with changed titles.
+      const aside = dom.document.querySelector('aside[aria-label="Activity"]');
+      const earlierHdr = aside.querySelector("h3");
+      const firstCard = aside.children.find((el) => el.tagName === "DIV");
+      aside.children = aside.children.filter((el) => el !== firstCard);
+      const newCard = new FakeElement("div", { text: "Queue Task 6" });
+      newCard.appendChild(
+        new FakeElement("button", { attrs: { "aria-label": "Stop Queue Task 6" } })
+      );
+      newCard.appendChild(new FakeElement("span", { text: "cancel" }));
+      const newPill = new FakeElement("button", { text: "Needs approval" });
+      newPill.click = () => {
+        newPill.clicked = (newPill.clicked || 0) + 1;
+        cardVisible = true;
+      };
+      newCard.appendChild(newPill);
+      const hdrIdx = aside.children.indexOf(earlierHdr);
+      newCard.parentElement = aside;
+      aside.children.splice(hdrIdx, 0, newCard);
+    }
+    // On second confirm, leave queue unchanged so loop exits cleanly with button_not_cleared.
+  };
+
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => cardVisible || (el !== allowBtn && el !== denyBtn));
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G5",
+      email: "agent-five@example.com",
+      url: "https://gemini.google.com/u/5/agent",
+      marker: "G5-REFILL-2",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep(ms) {
+      if (confirmCount === 1 && !cardVisible && ms === 1500) {
+        pollSleepsAfterFirst += 1;
+      }
+    },
+  });
+
+  assert.equal(allowBtn.clicked, 2);
+  assert.equal(pollSleepsAfterFirst, 1);
+  assert.equal(receipt.approvedCount, 1);
+  assert.deepEqual(receipt.approvedTitles, ["Queue Task 1"]);
+  assert.equal(receipt.needsApprovalRemaining, 5);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvalReason, "button_not_cleared");
 });

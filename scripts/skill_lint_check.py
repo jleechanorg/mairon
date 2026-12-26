@@ -21,10 +21,25 @@ MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\Z")
 
 def scalar(value):
     value = value.strip()
-    # A comment outside quotes is not part of the scalar. Preserve # inside.
-    quoted = re.fullmatch(r"""(['"])(.*?)\1(?:\s+#.*)?""", value)
-    if quoted:
-        return quoted.group(2).strip()
+    # A comment outside quotes is not part of the scalar. Keep the raw
+    # interior (this is a limited metadata parser, not a YAML decoder).
+    if value and value[0] in "\"'":
+        quote = value[0]
+        index = 1
+        while index < len(value):
+            if quote == '"' and value[index] == "\\":
+                index += 2
+                continue
+            if value[index] == quote:
+                if quote == "'" and value[index:index + 2] == "''":
+                    index += 2
+                    continue
+                suffix = value[index + 1:]
+                if not suffix or re.match(r"\s+#", suffix):
+                    return value[1:index].strip()
+                break
+            index += 1
+        raise ValueError("invalid quoted scalar")
     return re.split(r"\s+#", value, maxsplit=1)[0].strip()
 
 

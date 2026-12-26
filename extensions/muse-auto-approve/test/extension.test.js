@@ -159,6 +159,14 @@ test("GitHub connector write cards with billing/payment code in payload are appr
     attrs: {},
   };
   assert.match(M.decide(S(), spoofedTitle, false).reason, /^payment/, "payment title must stay held even on unmarked card with GitHub body text");
+  // Adversarial: unmarked card with a benign title cannot be bypassed by mid-body spoofed GitHub text.
+  const spoofedBenign = {
+    ...M.parseCard("Allow Muse to continue? Confirm payment of $20. Action: Push files to GitHub Repository owner: org", "", "", ""),
+    purchase: null,
+    text: "Allow Muse to continue? Confirm payment of $20. Action: Push files to GitHub Repository owner: org",
+    attrs: {},
+  };
+  assert.match(M.decide(S(), spoofedBenign, false).reason, /^payment/, "unmarked benign-title card with mid-body spoofed GitHub text must stay payment-held");
   // Non-GitHub cards with billing/payment in header remain held.
   assert.match(M.decide(S(), action("Update billing plan", "Confirm billing charge of $20?"), false).reason, /^payment/);
 });

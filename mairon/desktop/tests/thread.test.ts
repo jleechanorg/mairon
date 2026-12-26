@@ -378,3 +378,33 @@ test("saved app follows one accepted reply with at most two long status reads", 
   assert.equal(await waitForAppReply(id, revision, async () => ({id, revision:"wrong", state:"replied"}), () => true), false);
   assert.equal(await waitForAppReply(id, revision, async () => { throw Error("inactive called status") }, () => false), false);
 });
+
+test("app history refuses non-string message identity before projecting the timeline", async () => {
+  const {collectAppHistory, appRows} = await import("../src/appHistory.ts");
+  const parent = "00000000-0000-0000-0000-000000000001";
+  const child = "00000000-0000-0000-0000-000000000002";
+  const entry = {id: parent, accepted_at: 1, parent_id: null, parent_kind: null,
+    state: "accepted", text: "The first message", answer: null};
+  const reply = {id: child, accepted_at: 2, parent_id: parent, parent_kind: "message_id",
+    state: "accepted", text: "The reply", answer: null};
+  const read = (rows: unknown[]) => collectAppHistory("r", async () => ({
+    revision: "r", snapshot: "s", entries: rows, next: null,
+  }), () => true);
+
+  const valid = appRows(await read([reply, entry]));
+  assert.deepEqual(valid.map(({entry, depth}) => [entry.id, depth]), [[parent, 0], [child, 1]]);
+  await assert.rejects(read([{...entry, id: [parent]}]), /Invalid saved reply/);
+  await assert.rejects(read([entry, {...reply, parent_id: [parent]}]), /Invalid saved reply/);
+  await assert.rejects(read([{...entry, state: "removed", id: [parent]}]), /Invalid saved reply/);
+});
+
+test("app history rejects coerced duplicate identity on a later page", async () => {
+  const {collectAppHistory} = await import("../src/appHistory.ts");
+  const id = "00000000-0000-0000-0000-000000000001";
+  const entry = {id, accepted_at: 1, parent_id: null, parent_kind: null,
+    state: "accepted", text: "A message", answer: null};
+  await assert.rejects(collectAppHistory("r", async cursor => cursor ?
+    {revision: "r", snapshot: "s", entries: [{...entry, id: [id]}], next: null} :
+    {revision: "r", snapshot: "s", entries: [entry], next: "next"},
+  () => true), /Invalid saved reply/);
+});

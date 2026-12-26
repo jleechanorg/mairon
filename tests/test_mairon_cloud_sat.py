@@ -111,6 +111,35 @@ class ReceiptTests(unittest.TestCase):
         self.assertFalse(any(a.startswith("G1:") for a in alerts))
 
 
+    def test_receipt_alerts_does_not_echo_private_diagnostics(self):
+        now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+        receipts = {
+            "G1": {"action": "unverified", "reason": "synthetic-private-reason detail"},
+            "G2": {"action": "unverified", "err": "synthetic-private-error detail"},
+            "G3": {"action": "observe", "needsApprovalRemaining": 5,
+                   "heldTitles": ["synthetic-private-title"]},
+        }
+        self.assertEqual(cs.receipt_alerts(receipts, now), [
+            "G1:unverified(unverified)", "G2:unverified(unverified)",
+            "G3:approval_remaining(5,pending)",
+        ])
+
+    def test_receipt_alerts_malformed_or_empty_titles_keep_count(self):
+        now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+        for titles in (None, [], {}, 123, {"title": "synthetic"}, [None], [123],
+                       "synthetic", ["synthetic"]):
+            with self.subTest(titles=titles):
+                receipts = {
+                    "G1": {"action": "observe", "needsApprovalRemaining": 2,
+                           "heldTitles": titles},
+                    "G2": {"action": "observe", "needsApprovalRemaining": 0,
+                           "heldTitles": titles},
+                }
+                self.assertEqual(cs.receipt_alerts(receipts, now), [
+                    "G1:approval_remaining(2,pending)", "G3:no_receipt",
+                ])
+
+
 class RequestTests(unittest.TestCase):
     def test_unknown_ask_is_rejected(self):
         with tempfile.TemporaryDirectory() as d:

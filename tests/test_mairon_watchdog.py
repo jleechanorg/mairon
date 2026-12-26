@@ -251,6 +251,29 @@ class MaironWatchdogTests(unittest.TestCase):
         )
         self.assertIn("gemini_receipts_invalid", snap2["alerts"])
 
+
+    def test_invalid_utf8_receipts_report_invalid_without_raising(self) -> None:
+        self._seed_healthy()
+        path = self.gemini_dir / "receipts.jsonl"
+        for content in (b'\xff\n', path.read_bytes() + b'\xff\n'):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                self.assertEqual(wd.check_gemini_receipts(path, self.now),
+                                 (["gemini_receipts_invalid"], None))
+                self.assertEqual(wd.parse_valid_gemini_receipts(path), {})
+                runner = FakeRunner()
+                snap, _, _ = wd.run_watchdog(
+                    orch_dir=self.orch_dir, gemini_dir=self.gemini_dir,
+                    now=self.now, dry_run=True, runner=runner,
+                )
+                self.assertEqual(snap["alerts"], ["gemini_receipts_invalid"])
+                self.assertFalse(snap["ok"])
+                self.assertIsNone(snap["checks"]["receipt_age_min"])
+                self.assertEqual(snap["checks"]["gemini_flatline"], {})
+                self.assertEqual(snap["checks"]["needs_approval_stuck"], {})
+                self.assertEqual(runner.cmux_calls, [])
+                self.assertFalse((self.orch_dir / "watchdog.json").exists())
+
     def test_launchd_and_tailscale_unavailable(self) -> None:
         self._seed_healthy()
         runner = FakeRunner(tailscale_rc=1, launchctl_rc=1)

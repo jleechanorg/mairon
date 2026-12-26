@@ -1,5 +1,6 @@
 import io
 import json
+import runpy
 import sys
 import tempfile
 import unittest
@@ -131,6 +132,28 @@ class MaironPairChatTests(unittest.TestCase):
         for status in ("failed", "timeout", None):
             with self.subTest(status=status), self.assertRaises(pairing.ConnectionUnconfirmed):
                 mairon_pair_chat.receipt(json.dumps({"nonce": "n-1", "status": status}), "n-1")
+
+    def test_cli_malformed_receipt_redacts_parser_diagnostic(self):
+        for raw in ("", '{"nonce":"synthetic-private-marker"'):
+            with self.subTest(raw=raw):
+                # Inject a real parser failure before touching local state.
+                with (
+                    patch(
+                        "argparse.ArgumentParser.parse_args",
+                        side_effect=lambda: mairon_pair_chat.receipt(raw, "n-1"),
+                    ),
+                    patch.object(pairing, "_run") as run_mock,
+                    patch.object(pairing, "pair") as pair_mock,
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    runpy.run_module("mairon_pair_chat", run_name="__main__")
+                self.assertEqual(
+                    error.exception.code,
+                    "Check the Mac chat service, private route and paired device.",
+                )
+                self.assertTrue(error.exception.__suppress_context__)
+                run_mock.assert_not_called()
+                pair_mock.assert_not_called()
 
     def test_main_rejects_peer_mismatch_without_calling_pair(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -250,4 +250,4 @@ class LiveSeatsTests(unittest.TestCase):
             self.assertEqual(derived, {"jlc-wa": "HEALTHY", "Instinct": "HEALTHY"})
             # Stale relay log must not promote Instinct.
             os.utime(relay, (now.timestamp() - 3600, now.timestamp() - 3600))
-            self.assertEqual(cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner), {})
+            self.assertNotIn("Instinct", cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner))

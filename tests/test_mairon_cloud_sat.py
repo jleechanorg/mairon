@@ -271,3 +271,38 @@ class LiveSeatsTests(unittest.TestCase):
         self.assertEqual(snap["seats"]["G2"]["s"], "BUSY_BLOCKED")
         self.assertEqual(snap["seats"]["G3"]["s"], "HEALTHY")
         self.assertEqual(snap["util"], "G1:0,G2:1,G3:7")
+
+    def test_sync_orch_telemetry_preserves_updated_at_and_mtime(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p0 = root / "p0.json"
+            p1 = root / "p1.json"
+            wd = root / "watchdog.json"
+            old_ts = "2026-12-26T16:00:00Z"
+            p0.write_text(json.dumps({"updated_at": old_ts, "holds": ["keep"]}), encoding="utf-8")
+            p1.write_text(json.dumps({"updated_at": old_ts, "cloud": {"ts": old_ts, "G1": "DEGRADED"}}), encoding="utf-8")
+            wd.write_text(json.dumps({"ok": True, "alerts": []}), encoding="utf-8")
+            old_mtime = 1798300000.0
+            os.utime(p0, (old_mtime, old_mtime))
+            os.utime(p1, (old_mtime, old_mtime))
+            snap = {
+                "updated_at": "2026-12-26T18:05:00Z",
+                "util": "G1:4,G2:6,G3:7",
+                "alerts": [],
+                "seats": {"G1": {"s": "HEALTHY"}, "G3": {"s": "HEALTHY"}},
+            }
+            cs.sync_orch_telemetry(root, snap)
+            got_p0 = json.loads(p0.read_text(encoding="utf-8"))
+            got_p1 = json.loads(p1.read_text(encoding="utf-8"))
+            self.assertEqual(got_p0["updated_at"], old_ts)
+            self.assertEqual(got_p0["holds"], ["keep"])
+            self.assertEqual(got_p0["cloud_sat_synced_at"], "2026-12-26T18:05:00Z")
+            self.assertTrue(got_p0["watchdog_ok"])
+            self.assertEqual(got_p0["watchdog_alerts"], [])
+            self.assertEqual(got_p1["updated_at"], old_ts)
+            self.assertEqual(got_p1["cloud"]["ts"], "2026-12-26T18:05:00Z")
+            self.assertEqual(got_p1["cloud"]["G1"], "HEALTHY")
+            self.assertAlmostEqual(p0.stat().st_mtime, old_mtime, places=1)
+            self.assertAlmostEqual(p1.stat().st_mtime, old_mtime, places=1)

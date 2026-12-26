@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import os
 import subprocess
 import sys
 import tempfile
@@ -387,6 +388,70 @@ def build_snapshot(
     }
 
 
+def sync_orch_telemetry(orch_dir: Path, snapshot: dict[str, Any]) -> None:
+    """Refresh machine-owned telemetry inside p0.json/p1.json without masking coordinator liveness.
+
+    Preserves ``updated_at`` and file ``mtime`` so watchdog ``orch_age_min`` still
+    detects a genuinely stalled coordinator while keeping embedded cloud/watchdog
+    fields fresh on every headless cloud-sat tick.
+    """
+    ts = snapshot.get("updated_at")
+    util = snapshot.get("util")
+    alerts = snapshot.get("alerts") or []
+    seats = snapshot.get("seats") if isinstance(snapshot.get("seats"), dict) else {}
+    wd_ok: bool | None = None
+    wd_alerts: list[str] | None = None
+    wd_path = orch_dir / "watchdog.json"
+    if wd_path.is_file():
+        try:
+            wd = json.loads(wd_path.read_text(encoding="utf-8"))
+            if isinstance(wd, dict):
+                if isinstance(wd.get("ok"), bool):
+                    wd_ok = wd["ok"]
+                if isinstance(wd.get("alerts"), list):
+                    wd_alerts = wd["alerts"]
+        except (OSError, ValueError):
+            pass
+
+    def _patch(path: Path, updater: Any) -> None:
+        if not path.is_file():
+            return
+        try:
+            st = path.stat()
+            doc = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                return
+            updater(doc)
+            write_json_atomic(path, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+            os.utime(path, (st.st_atime, st.st_mtime))
+        except (OSError, ValueError):
+            pass
+
+    def _update_p0(doc: dict[str, Any]) -> None:
+        doc["cloud_sat_synced_at"] = ts
+        doc["cloud_sat"] = f"{ts} util={util} alerts={alerts}" + (
+            f" watchdog_ok={str(wd_ok).lower()}" if wd_ok is not None else ""
+        )
+        if wd_ok is not None:
+            doc["watchdog_ok"] = wd_ok
+        if wd_alerts is not None:
+            doc["watchdog_alerts"] = wd_alerts
+
+    def _update_p1(doc: dict[str, Any]) -> None:
+        doc["cloud_synced_at"] = ts
+        cloud_block = doc.get("cloud")
+        if not isinstance(cloud_block, dict):
+            cloud_block = {}
+        cloud_block["ts"] = ts
+        for seat_name, rec in seats.items():
+            if isinstance(rec, dict) and isinstance(rec.get("s"), str):
+                cloud_block[seat_name] = rec["s"]
+        doc["cloud"] = cloud_block
+
+    _patch(orch_dir / "p0.json", _update_p0)
+    _patch(orch_dir / "p1.json", _update_p1)
+
+
 def encode_snapshot(snapshot: dict[str, Any]) -> bytes:
     """Serialize compactly and guarantee <= 1024 bytes by dropping optional keys."""
     data = dict(snapshot)
@@ -597,6 +662,7 @@ def run_once(
     if not dry_run:
         write_json_atomic(cloud_path, payload)
         write_json_atomic(orch_dir / DEFAULT_STATUS_PATH, status_payload)
+        sync_orch_telemetry(orch_dir, snapshot)
         if notify and sorted(set(alerts)) != sorted(set(previous_alerts)):
             notify_cmux(
                 f"[cloud-sat] {len(alerts)} alert(s): {','.join(sorted(set(alerts)))[:400]}",

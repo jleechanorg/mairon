@@ -770,3 +770,195 @@ test("genuine stuck button without confirm card reports button_not_cleared with 
   assert.equal(receipt.approvalAction, "partial");
   assert.equal(receipt.approvalReason, "button_not_cleared");
 });
+
+test("replenished queue at 5-card cap approves 10 confirmed cards across shifting titles", async () => {
+  const queue = Array.from({ length: 15 }, (_, i) => ({
+    title: `Queue Task ${i + 1}`,
+    needsApproval: true,
+  }));
+  const dom = buildSyntheticDom({
+    email: "agent-two@example.com",
+    liveCards: queue.slice(0, 5),
+  });
+  const aside = dom.document.body.querySelectorAll("aside[aria-label=\"Activity\"]")[0] || null;
+  let visible = queue.slice(0, 5);
+  let cursor = 5;
+
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  const cardWrapper = new FakeElement("div", {
+    text: "Allow reading GitHub PR status?",
+    children: [new FakeElement("div", { children: [allowBtn, denyBtn] })],
+  });
+
+  const renderAside = (targetAside) => {
+    targetAside.children = [];
+    for (const card of visible) {
+      const cardEl = new FakeElement("div", { text: card.title });
+      cardEl.appendChild(
+        new FakeElement("button", {
+          attrs: { "aria-label": `Stop ${card.title}` },
+        })
+      );
+      cardEl.appendChild(new FakeElement("span", { text: "cancel" }));
+      if (card.needsApproval) {
+        cardEl.appendChild(new FakeElement("button", { text: "Needs approval" }));
+      }
+      targetAside.appendChild(cardEl);
+    }
+    targetAside.appendChild(new FakeElement("h3", { text: "Earlier" }));
+  };
+
+  let modalOpen = false;
+  let activeAside = aside;
+  const origOpenPanel = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    origOpenPanel();
+    activeAside = dom.document.querySelector('aside[aria-label="Activity"]');
+    renderAside(activeAside);
+    const origClick = dom.document.querySelectorAll.bind(dom.document);
+    dom.document.querySelectorAll = (sel) => {
+      const base = origClick(sel);
+      if (sel === "button" && modalOpen) {
+        return [...base, allowBtn, denyBtn];
+      }
+      return base;
+    };
+  };
+
+  const origPillIntercept = dom.document.body.appendChild.bind(dom.document.body);
+  void origPillIntercept;
+  const origEval = vm.Script;
+  void origEval;
+
+  // Wire Needs approval pill click to open modal, and Allow click to pop/replenish.
+  const origRender = renderAside;
+  const wiredRender = (targetAside) => {
+    origRender(targetAside);
+    const firstPill = targetAside
+      .querySelectorAll("button")
+      .find((b) => b.innerText.trim() === "Needs approval");
+    if (firstPill) {
+      const origPillClick = firstPill.click.bind(firstPill);
+      firstPill.click = () => {
+        origPillClick();
+        modalOpen = true;
+      };
+    }
+  };
+  dom.openPanel = () => {
+    origOpenPanel();
+    activeAside = dom.document.querySelector('aside[aria-label="Activity"]');
+    wiredRender(activeAside);
+    const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+    dom.document.querySelectorAll = (sel) => {
+      const base = origQueryAll(sel);
+      if (sel === "button" && modalOpen) {
+        return [...base, allowBtn, denyBtn];
+      }
+      return base;
+    };
+  };
+
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    modalOpen = false;
+    if (cursor < queue.length) {
+      visible = [...visible.slice(1), queue[cursor++]];
+    } else {
+      visible = visible.slice(1);
+    }
+    wiredRender(activeAside);
+  };
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked, 10);
+  assert.equal(receipt.approvedCount, 10);
+  assert.equal(receipt.needsApprovalRemaining, 5);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvedTitles.length, 8);
+  assert.equal(receipt.approvedTitles[0], "Queue Task 1");
+  assert.equal(receipt.approvedTitles[7], "Queue Task 8");
+  void cardWrapper;
+});
+
+test("unchanged card at 5-card cap characterizes current activity.js title-blind count", async () => {
+  // Note (bd-gms9): activity.js line 122 treats (cf.confirmed && pre.n >= 5) as approved++
+  // even when post.titles is identical to pre.titles. Flagged for follow-up in a cycle
+  // that holds writer ownership on activity.js.
+  const fixedFive = Array.from({ length: 5 }, (_, i) => ({
+    title: `Stuck Task ${i + 1}`,
+    needsApproval: true,
+  }));
+  const dom = buildSyntheticDom({
+    email: "agent-two@example.com",
+    liveCards: fixedFive,
+  });
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  new FakeElement("div", {
+    text: "Allow reading GitHub PR status?",
+    children: [new FakeElement("div", { children: [allowBtn, denyBtn] })],
+  });
+
+  let modalOpen = false;
+  const origOpenPanel = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    origOpenPanel();
+    const activeAside = dom.document.querySelector('aside[aria-label="Activity"]');
+    const firstPill = activeAside
+      .querySelectorAll("button")
+      .find((b) => b.innerText.trim() === "Needs approval");
+    const origPillClick = firstPill.click.bind(firstPill);
+    firstPill.click = () => {
+      origPillClick();
+      modalOpen = true;
+    };
+    const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+    dom.document.querySelectorAll = (sel) => {
+      const base = origQueryAll(sel);
+      if (sel === "button" && modalOpen) {
+        return [...base, allowBtn, denyBtn];
+      }
+      return base;
+    };
+  };
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    modalOpen = false;
+    // Card list and titles remain completely unchanged.
+  };
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked, 10);
+  assert.equal(receipt.approvedCount, 10);
+  assert.equal(receipt.needsApprovalRemaining, 5);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.deepEqual(new Set(receipt.approvedTitles), new Set(["Stuck Task 1"]));
+});

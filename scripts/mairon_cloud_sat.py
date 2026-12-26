@@ -51,6 +51,7 @@ ALLOWED_ASKS = ("scan", "recheck")
 DENIED_ASKS = ("extend_approved_until", "approve_held", "merge", "deploy", "credential")
 RECHECK_SEATS = ("G1", "G2", "G3")
 RECHECK_MIN_RECEIPT_AGE_MIN = 5
+RECEIPT_MAX_AGE_MIN = 40
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -93,6 +94,7 @@ def read_approved_until(config_path: Path) -> str | None:
 def read_receipts(path: Path) -> dict[str, dict[str, Any]]:
     """Latest readable-or-not receipt per Gemini agent, without interpreting it."""
     latest: dict[str, dict[str, Any]] = {}
+    latest_ts: dict[str, datetime] = {}
     if not path.is_file():
         return latest
     try:
@@ -115,6 +117,10 @@ def read_receipts(path: Path) -> dict[str, dict[str, Any]]:
         ts = parse_iso_utc(obj.get("time"))
         if ts is None:
             continue
+        prev_ts = latest_ts.get(agent)
+        if prev_ts is not None and ts < prev_ts:
+            continue
+        latest_ts[agent] = ts
         latest[agent] = obj
     return latest
 
@@ -319,6 +325,10 @@ def receipt_alerts(receipts: dict[str, dict[str, Any]], now: datetime) -> list[s
         if rec is None:
             alerts.append(f"{agent}:no_receipt")
             continue
+        ts = parse_iso_utc(rec.get("time"))
+        if ts is not None and (now - ts) > timedelta(minutes=RECEIPT_MAX_AGE_MIN):
+            age_min = int((now - ts).total_seconds() // 60)
+            alerts.append(f"{agent}:stale({age_min}m)")
         action = rec.get("action")
         remaining = _as_int(rec.get("needsApprovalRemaining")) or 0
         if action == "unverified":
@@ -345,7 +355,9 @@ def build_snapshot(
     seat_map: dict[str, dict[str, Any]] = {}
     for name, state in sorted(seats.items()):
         rec = receipts.get(name) if name in ("G1", "G2", "G3") else None
-        if isinstance(rec, dict) and rec.get("action") != "unverified":
+        rec_ts = parse_iso_utc(rec.get("time")) if isinstance(rec, dict) else None
+        rec_stale = rec_ts is not None and (now - rec_ts) > timedelta(minutes=RECEIPT_MAX_AGE_MIN)
+        if isinstance(rec, dict) and not rec_stale and rec.get("action") != "unverified":
             remaining = rec.get("needsApprovalRemaining") or 0
             progressing = rec.get("activeProgressing") or 0
             if isinstance(remaining, int) and remaining > 0:
@@ -405,6 +417,9 @@ def sync_orch_telemetry(orch_dir: Path, snapshot: dict[str, Any]) -> None:
             if not isinstance(doc, dict):
                 return
             updater(doc)
+            cur = path.stat()
+            if cur.st_ino != st.st_ino or cur.st_mtime_ns != st.st_mtime_ns or cur.st_size != st.st_size:
+                return
             write_json_atomic(path, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
             os.utime(path, (st.st_atime, st.st_mtime))
         except (OSError, ValueError):

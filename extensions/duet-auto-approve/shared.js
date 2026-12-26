@@ -174,12 +174,17 @@ const SemanticApprover = (() => {
     const RT = (typeof ApprovalRuntime !== 'undefined' && ApprovalRuntime) || null;
     // One live instance per page, even if the extension is reloaded or injected twice.
     const generation = RT ? RT.createGeneration({ genKey: GEN_KEY, cleanupKey: CLEANUP_KEY, versionKey: VERSION_KEY, version: VERSION })
-      : { gen: (Number(window[GEN_KEY]) || 0) + 1, superseded: () => false, setCleanup: (fn) => { window[CLEANUP_KEY] = fn; } };
-    if (!RT) {
-      window[GEN_KEY] = (Number(window[GEN_KEY]) || 0) + 1;
-      if (typeof window[CLEANUP_KEY] === 'function') { try { window[CLEANUP_KEY](); } catch (_) {} }
-      window[VERSION_KEY] = VERSION;
-    }
+      : (() => {
+        const GEN = (Number(window[GEN_KEY]) || 0) + 1;
+        window[GEN_KEY] = GEN;
+        if (typeof window[CLEANUP_KEY] === 'function') { try { window[CLEANUP_KEY](); } catch (_) {} }
+        window[VERSION_KEY] = VERSION;
+        return {
+          gen: GEN,
+          superseded: () => (Number(window[GEN_KEY]) || GEN) !== GEN,
+          setCleanup: (fn) => { window[CLEANUP_KEY] = fn; },
+        };
+      })();
 
     let settings = { ...D.SETTINGS_DEFAULTS };
     let approvedCount = 0;
@@ -193,7 +198,7 @@ const SemanticApprover = (() => {
     const holds = new Map();                    // card key -> reason
     const store = (typeof chrome !== 'undefined' && chrome.storage) ? chrome.storage : null;
 
-    const superseded = RT ? generation.superseded : () => (Number(window[GEN_KEY]) || 0) !== (Number(window[GEN_KEY]) || 0);
+    const superseded = generation.superseded;
 
     const parentOf = RT ? RT.parentOf : (node) => {
       if (!node) return null;
@@ -385,7 +390,7 @@ const SemanticApprover = (() => {
         scan();
       }
       badgeApi = {
-        render: () => {
+        render: (pending) => {
           if (!document.documentElement || window !== window.top) return;
           if (!badge || !badge.isConnected) {
             badge = document.getElementById(MARKER + '-badge');
@@ -419,7 +424,7 @@ const SemanticApprover = (() => {
       if (RT) {
         badgeApi.render({ enabled: settings.enabled, count: approvedCount, held: heldCount, pending, lastAction, version: VERSION });
       } else {
-        badgeApi.render();
+        badgeApi.render(pending);
       }
     }
 

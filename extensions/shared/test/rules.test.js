@@ -255,3 +255,84 @@ test('ApprovalRuntime.createBadge shows nudges sent count beside approved count 
   badge.destroy();
   assert.equal(listeners.length, 0);
 });
+
+test('isAllowedUrl enforces allowedOrigins and allowedPathPattern and rejects invalid URLs', () => {
+  const unrestricted = make({ name: 'Any', marker: 'any-approve', storageKey: 'a', badgeColor: 'rgb(0,0,0)', windowPrefix: '__any' });
+  assert.equal(unrestricted.isAllowedUrl('https://example.com/anything'), true);
+  assert.equal(unrestricted.isAllowedUrl('not-a-url'), true);
+
+  assert.equal(Dot.isAllowedUrl('https://chatgpt.com/dots'), true);
+  assert.equal(Dot.isAllowedUrl('https://chatgpt.com/dots/123'), true);
+  assert.equal(Dot.isAllowedUrl('https://chat.openai.com/dots/'), true);
+  assert.equal(Dot.isAllowedUrl('https://chatgpt.com/c/123'), false);
+  assert.equal(Dot.isAllowedUrl('https://evil.example/dots'), false);
+  assert.equal(Dot.isAllowedUrl('not-a-url'), false);
+});
+
+test('mountContentScript fallback generation guard supersedes prior instance when ApprovalRuntime is absent', () => {
+  const nodes = [];
+  const listeners = new Map();
+  let observerDisconnects = 0;
+  let clearedIntervals = 0;
+  let nextInterval = 1;
+  const makeEl = () => ({
+    id: '', isConnected: true, textContent: '', title: '', style: {}, dataset: {},
+    setAttribute() {}, getAttribute() { return null; }, hasAttribute() { return false; }, removeAttribute() {},
+    addEventListener(type, fn) { listeners.set(this.id + ':' + type, fn); },
+    removeEventListener(type, fn) {
+      if (listeners.get(this.id + ':' + type) === fn) listeners.delete(this.id + ':' + type);
+    },
+    querySelectorAll() { return []; },
+  });
+  const doc = {
+    documentElement: { appendChild: (n) => nodes.push(n) },
+    body: {},
+    getElementById: (id) => nodes.find((n) => n.id === id) || null,
+    createElement: makeEl,
+    querySelectorAll: () => [],
+  };
+  const win = { location: { href: 'https://chatgpt.com/dots' } };
+  win.top = win;
+  class FakeMutationObserver {
+    observe() {}
+    disconnect() { observerDisconnects++; }
+  }
+  const sandbox = {
+    document: doc,
+    window: win,
+    MutationObserver: FakeMutationObserver,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => nextInterval++,
+    clearInterval: () => { clearedIntervals++; },
+    Date, Math, Number, String, Object, Map, Set, WeakMap, URL, RegExp, Promise,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(CORE_SRC, sandbox);
+  const D = sandbox.SemanticApprover.createSemanticApprover({
+    name: 'Test', marker: 'test-approve', storageKey: 'tApprovals', badgeColor: 'rgb(1, 2, 3)',
+    windowPrefix: '__testApprove', rules: {},
+  });
+
+  sandbox.SemanticApprover.mountContentScript(D);
+  assert.equal(win.__testApproveGen, 1);
+  const firstClick = listeners.get('test-approve-badge:click');
+  assert.equal(typeof firstClick, 'function');
+
+  // Mount a second instance: generation increments and prior cleanup runs.
+  sandbox.SemanticApprover.mountContentScript(D);
+  assert.equal(win.__testApproveGen, 2);
+  assert.equal(observerDisconnects, 1);
+  assert.equal(clearedIntervals, 1);
+
+  // Simulate the first instance's badge click handler firing after superseding: it must be a no-op.
+  const badge = nodes.find((n) => n.id === 'test-approve-badge');
+  badge.dataset.last = 'sentinel';
+  firstClick({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(badge.dataset.last, 'sentinel', 'superseded fallback instance must not mutate badge on click');
+
+  // Cleanup second instance cleanly.
+  win.__testApproveCleanup();
+  assert.equal(observerDisconnects, 2);
+  assert.equal(clearedIntervals, 2);
+});

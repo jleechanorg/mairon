@@ -92,6 +92,14 @@ test("explicit zero LOC stays zero and malformed metadata is rejected", () => {
   }
 });
 
+test("production LOC cannot contain negative counts in a review card or snapshot", () => {
+  for (const loc of [{ added: -1, deleted: 0 }, { added: 0, deleted: -1 }, { added: -1, deleted: -1 }]) {
+    const raw = { ...legacy, prodLoc: loc };
+    assert.throws(() => decodeCard(raw), /Invalid production LOC/);
+    assert.throws(() => decodeSnapshot({ cards: [raw], history: [], errors: [] }), /Invalid production LOC/);
+  }
+});
+
 test("supplied media counts as evidence without claiming verified proof", () => {
   const card = decodeCard({ ...legacy, media: [{ lane: "instinct", turnID: "synthetic", attachments: [{ kind: "image", id: "synthetic" }] }] });
   assert.equal(reviewFacts(card).proof, "Evidence supplied · see review details");

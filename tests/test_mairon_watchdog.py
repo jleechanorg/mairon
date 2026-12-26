@@ -62,6 +62,30 @@ class FakeRunner:
         raise AssertionError(f"Unexpected command: {cmd}")
 
 
+class TimestampTests(unittest.TestCase):
+    def test_out_of_range_utc_timestamps_are_invalid_not_errors(self) -> None:
+        for stamp in ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(stamp=stamp):
+                self.assertIsNone(wd.parse_iso_utc(stamp))
+
+    def test_representable_offset_normalizes_to_utc(self) -> None:
+        self.assertEqual(
+            wd.parse_iso_utc("2026-12-22T23:35:00+02:00"),
+            datetime(2026, 12, 22, 21, 35, 0, tzinfo=timezone.utc),
+        )
+
+    def test_out_of_range_orch_timestamp_reports_invalid(self) -> None:
+        path = mock.Mock(spec=Path)
+        path.is_file.return_value = True
+        path.read_text.return_value = json.dumps(
+            {"updated_at": "0001-01-01T00:00:00+01:00"}
+        )
+        self.assertEqual(
+            wd.check_orch_file("p0", path, datetime(2026, 12, 22, tzinfo=timezone.utc)),
+            (["orch_invalid:p0"], None),
+        )
+
+
 class MaironWatchdogTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

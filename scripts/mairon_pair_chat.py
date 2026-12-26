@@ -16,9 +16,8 @@ def chat_endpoint(state):
     key = f"{name}:10000"
     config = json.loads(pairing._run(["tailscale", "serve", "status", "--json"]))
     handlers = config["Web"][key]["Handlers"]
-    if handlers != {"/": {"Proxy": "http://127.0.0.1:18796"}} or config.get(
-        "AllowFunnel", {}
-    ).get(key):
+    allow_funnel = config.get("AllowFunnel") or {}
+    if handlers != {"/": {"Proxy": "http://127.0.0.1:18796"}} or allow_funnel.get(key):
         raise pairing.PairingError("chat requires its own private Mac HTTPS origin")
     bearer = (state / "bearer").read_text().strip()
     conn = http.client.HTTPSConnection(name, 10000, timeout=12)

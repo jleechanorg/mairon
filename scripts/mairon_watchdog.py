@@ -117,7 +117,7 @@ def check_gemini_receipts(
         return ["gemini_receipts_missing"], None
     try:
         lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ["gemini_receipts_invalid"], None
     if not lines:
         return ["gemini_receipts_empty"], None
@@ -163,7 +163,7 @@ def parse_valid_gemini_receipts(
         return {}
     try:
         raw_lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return {}
 
     by_agent: dict[str, list[tuple[datetime, int, dict[str, Any]]]] = {}

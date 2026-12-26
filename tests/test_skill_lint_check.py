@@ -61,6 +61,33 @@ class SkillLintTests(unittest.TestCase):
         result = self.check(MODELS + "extract_to: reference.md\n")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_quoted_scalars_with_inline_comments(self):
+        result = self.check(
+            MODELS.replace("gemini-3", "'gemini-3' # pinned model")
+            .replace("claude-5", '"claude-5" # note "quoted"')
+            + 'max_lines: "400" # owner budget\n',
+            body="# Skill\n" * 301, flags=("--strict-metadata",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_quoted_extract_path_preserves_inner_hash(self):
+        result = self.check(MODELS + 'extract_to: "reference # detail.md" # owner note\n',
+                            body="# Skill\n" * 301)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("extract overflow to reference # detail.md", result.stderr)
+
+    def test_quoted_comments_do_not_accept_invalid_pins_or_budget(self):
+        for pin in ("'latest' # alias", '"sk-synthetic-pin" # credential',
+                    "'gemini-3\" # mismatched", "'gemini-3' trailing"):
+            with self.subTest(pin=pin):
+                result = self.check(MODELS.replace("gemini-3", pin))
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("invalid model_last_eval", result.stderr)
+                self.assertNotIn("sk-synthetic-pin", result.stdout + result.stderr)
+        result = self.check(MODELS + 'max_lines: "0" # invalid\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("max_lines must be a positive integer", result.stderr)
+
+
     def test_invalid_path_exit_two(self):
         result = self.check(create=False)
         self.assertEqual(result.returncode, 2)

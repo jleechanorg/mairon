@@ -72,6 +72,13 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal
           bash mairon/Tests/run_native_review_wire_synthetic.sh
           bash mairon/Tests/run_attachment_composer_synthetic.sh
+      - name: Compile native Mac registration menu and validate agent plist (no install)
+        run: |
+          plutil -lint mairon/relay/mac/local.mairon.prototype.instinct-relay.plist
+          bash -n mairon/relay/mac/package.sh
+          xcodebuild build -project mairon/Mairon.xcodeproj -scheme Mairon \
+            -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/mairon-relay-mac" \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
       - name: Build and run offline launch and reply smoke tests
         shell: bash
         run: |

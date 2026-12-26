@@ -16,8 +16,9 @@ const entryOrder = (a: AppEntry, b: AppEntry) => a.accepted_at - b.accepted_at |
 function parseEntry(raw: unknown): AppEntry {
   if (!raw || typeof raw !== "object") throw new Error("Invalid saved conversation");
   const row = raw as AppEntry;
-  if (!uuid.test(row.id) || !Number.isFinite(row.accepted_at) ||
-      !(row.parent_id === null ? row.parent_kind === null : uuid.test(row.parent_id) &&
+  if (typeof row.id !== "string" || !uuid.test(row.id) || !Number.isFinite(row.accepted_at) ||
+      !(row.parent_id === null ? row.parent_kind === null :
+          typeof row.parent_id === "string" && uuid.test(row.parent_id) &&
           (row.parent_kind === "message_id" || row.parent_kind === "reply_id"))) throw new Error("Invalid saved reply");
   const entry = {id: row.id, accepted_at: row.accepted_at, parent_id: row.parent_id, parent_kind: row.parent_kind};
   if (row.state === "removed") return {...entry, state: "removed"};

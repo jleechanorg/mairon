@@ -110,10 +110,18 @@ def verify(ipa: Path, expected: dict[str, str], temporary_root: Path) -> dict:
             "UIInterfaceOrientationLandscapeLeft",
             "UIInterfaceOrientationLandscapeRight",
         }
-        if not isinstance(orientations, list) or set(orientations) != required_orientations:
+        if (
+            not isinstance(orientations, list)
+            or any(not isinstance(item, str) for item in orientations)
+            or set(orientations) != required_orientations
+        ):
             raise VerificationError("iPad orientations are incomplete")
         device_family = info.get("UIDeviceFamily")
-        if not isinstance(device_family, list) or not {1, 2}.issubset(device_family):
+        if (
+            not isinstance(device_family, list)
+            or any(isinstance(item, bool) or not isinstance(item, int) for item in device_family)
+            or not {1, 2}.issubset(device_family)
+        ):
             raise VerificationError("iPhone and iPad device families are required")
 
         entitlements = _signed_entitlements(app)
@@ -142,7 +150,8 @@ def verify(ipa: Path, expected: dict[str, str], temporary_root: Path) -> dict:
             raise VerificationError("provisioning profile permits debugging")
         if profile.get("ProvisionedDevices") or profile.get("ProvisionsAllDevices") is True:
             raise VerificationError("provisioning profile is not App Store distribution")
-        if team not in profile.get("TeamIdentifier", []):
+        team_ids = profile.get("TeamIdentifier")
+        if not isinstance(team_ids, list) or team not in team_ids:
             raise VerificationError("provisioning team does not match release team")
         certificates = profile.get("DeveloperCertificates")
         if not isinstance(certificates, list) or not certificates or any(

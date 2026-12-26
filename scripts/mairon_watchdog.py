@@ -25,7 +25,20 @@ from typing import Any, Callable, Sequence
 
 DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
 DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
+DEFAULT_CYCLE_DIR = Path.home() / ".local" / "state" / "mairon-cycle"
 DEFAULT_ORCH_NAMES = ("p0", "p1", "cloud")
+CYCLE_WINDOWS = ("4h", "12h")
+CYCLE_QUOTA_RE = re.compile(
+    r"(?:you(?:'|’)?ve hit your limit|usage limit|quota (?:exceeded|exhausted|reached)"
+    r"|rate limit|limit reached|try again at|resource_exhausted)",
+    re.IGNORECASE,
+)
+CYCLE_DONE_RE = re.compile(r"CYCLE_DONE\s+(\S+)(?:\s+(\S+))?")
+CYCLE_RESET_RE = re.compile(
+    r"(?:resets?|try again)(?:\s+at|\s+on)?\s+"
+    r"([A-Z][a-z]{2}\s+\d{1,2}(?:,?\s+\d{4})?\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:[ap]m\s*)?(?:PT|PST|PDT|UTC|Z)?)",
+    re.IGNORECASE,
+)
 GEMINI_SEATS = ("G1", "G2", "G3")
 DEFAULT_LAUNCHD_LABELS = (
     "com.jleechanorg.dot-door",
@@ -433,6 +446,188 @@ def check_launchd(
     return alerts, statuses
 
 
+
+def _read_text_safe(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _normalize_reset_hint(raw: str | None) -> str | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = re.sub(r"\s+", " ", raw).strip(" .,:;")
+    cleaned = re.sub(r"\bat\s+", "", cleaned, flags=re.IGNORECASE)
+    return cleaned or None
+
+
+def classify_cycle_run(run_dir: Path, *, window: str | None = None) -> dict[str, Any]:
+    """Classify one mairon cycle run into collection/analysis/publication/delivery phases."""
+    win = window or run_dir.parent.name
+    skipped = (run_dir / "skipped").is_file()
+    completed = (run_dir / "completed").is_file()
+    failed = (run_dir / "failed").is_file()
+    audit_text = _read_text_safe(run_dir / "audit.md")
+    surfaces_text = _read_text_safe(run_dir / "surfaces")
+    out_text = _read_text_safe(run_dir / "cycle.out")
+    err_text = _read_text_safe(run_dir / "cycle.err")
+    combined = f"{out_text}\n{err_text}"
+
+    if not audit_text.strip():
+        collection = "missing"
+    elif "UNVERIFIED" in audit_text or (surfaces_text and "UNVERIFIED" in surfaces_text):
+        collection = "degraded"
+    else:
+        collection = "ok"
+
+    done_match = CYCLE_DONE_RE.search(out_text)
+    report_path = done_match.group(1) if done_match else None
+    commit_url = done_match.group(2) if done_match else None
+    quota_hit = bool(CYCLE_QUOTA_RE.search(combined)) and not done_match
+    reset_match = CYCLE_RESET_RE.search(combined)
+    reset_hint = _normalize_reset_hint(reset_match.group(1)) if reset_match else None
+
+    if skipped:
+        analysis = publication = delivery = "skipped"
+    else:
+        if done_match or (completed and not failed and not quota_hit):
+            analysis = "ok"
+        elif quota_hit:
+            analysis = "failed_quota"
+        elif failed or out_text.strip() or err_text.strip():
+            analysis = "failed"
+        else:
+            analysis = "pending"
+        publication = "ok" if done_match and report_path else "missing"
+        delivery = "ok" if done_match and completed else "missing"
+
+    return {
+        "run": run_dir.name,
+        "window": win,
+        "phases": {
+            "collection": collection,
+            "analysis": analysis,
+            "publication": publication,
+            "delivery": delivery,
+        },
+        "failed": failed or analysis in ("failed", "failed_quota"),
+        "skipped": skipped,
+        "quota_failure": analysis == "failed_quota",
+        "reset_hint": reset_hint,
+        "report_path": report_path,
+        "commit_url": commit_url,
+        "score_pending": (not skipped) and analysis != "ok",
+    }
+
+
+def collapse_cycle_runs(
+    runs: Sequence[dict[str, Any]],
+    *,
+    last_verified_report: str | None = None,
+    provider_reset: str | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Collapse unrecovered analyst quota failures into a single incident."""
+    ordered = sorted(runs, key=lambda r: (str(r.get("run", "")), str(r.get("window", ""))))
+    last_verified = last_verified_report
+    last_verified_idx = -1
+    for idx, rec in enumerate(ordered):
+        phases = rec.get("phases") or {}
+        if phases.get("delivery") == "ok" and rec.get("report_path"):
+            last_verified = rec["report_path"]
+            last_verified_idx = idx
+
+    trailing = ordered[last_verified_idx + 1 :]
+    quota_runs = [r for r in trailing if r.get("quota_failure")]
+    if not quota_runs:
+        return [], {}
+
+    reset_hint = provider_reset
+    if not reset_hint:
+        for rec in reversed(quota_runs):
+            if rec.get("reset_hint"):
+                reset_hint = rec["reset_hint"]
+                break
+
+    outstanding_scores = sum(1 for r in trailing if r.get("score_pending"))
+    incident: dict[str, Any] = {
+        "count": len(quota_runs),
+        "failed_phase": "analysis",
+        "windows": sorted({str(r.get("window", "unknown")) for r in quota_runs}),
+        "failed_runs": [f"{r.get('window', '?')}/{r.get('run', '?')}" for r in quota_runs],
+        "last_verified_report": last_verified,
+        "provider_reset": reset_hint,
+        "outstanding_scores": outstanding_scores,
+    }
+    return ["cycle_analyst_quota_exhausted"], incident
+
+
+def check_cycle_health(
+    cycle_dir: Path,
+    *,
+    windows: Sequence[str] = CYCLE_WINDOWS,
+    last_verified_report: str | None = None,
+    provider_reset: str | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    """Scan mairon-cycle state dirs and collapse active analyst quota failures."""
+    if not cycle_dir.is_dir():
+        return [], {}
+    runs: list[dict[str, Any]] = []
+    for win in windows:
+        win_dir = cycle_dir / win
+        if not win_dir.is_dir():
+            continue
+        for entry in sorted(win_dir.iterdir()):
+            if entry.is_dir():
+                runs.append(classify_cycle_run(entry, window=win))
+    return collapse_cycle_runs(
+        runs,
+        last_verified_report=last_verified_report,
+        provider_reset=provider_reset,
+    )
+
+
+def replay_cycle_records(
+    paths: Sequence[Path],
+    *,
+    last_verified_report: str | None = None,
+    provider_reset: str | None = None,
+) -> dict[str, Any]:
+    """Replay cycle run dirs or raw cycle.out files into phase rows and 1 collapsed incident."""
+    records: list[dict[str, Any]] = []
+    for raw_path in paths:
+        if raw_path.is_dir():
+            records.append(classify_cycle_run(raw_path))
+        elif raw_path.is_file():
+            out_text = _read_text_safe(raw_path)
+            done_match = CYCLE_DONE_RE.search(out_text)
+            quota_hit = bool(CYCLE_QUOTA_RE.search(out_text)) and not done_match
+            reset_match = CYCLE_RESET_RE.search(out_text)
+            records.append({
+                "run": raw_path.parent.name or raw_path.stem,
+                "window": raw_path.parent.parent.name if raw_path.parent.parent.name in CYCLE_WINDOWS else "unknown",
+                "phases": {
+                    "collection": "unknown",
+                    "analysis": "ok" if done_match else ("failed_quota" if quota_hit else "failed"),
+                    "publication": "ok" if done_match else "missing",
+                    "delivery": "ok" if done_match else "missing",
+                },
+                "failed": not bool(done_match),
+                "skipped": False,
+                "quota_failure": quota_hit,
+                "reset_hint": _normalize_reset_hint(reset_match.group(1)) if reset_match else None,
+                "report_path": done_match.group(1) if done_match else None,
+                "commit_url": done_match.group(2) if done_match else None,
+                "score_pending": not bool(done_match),
+            })
+    alerts, incident = collapse_cycle_runs(
+        records,
+        last_verified_report=last_verified_report,
+        provider_reset=provider_reset,
+    )
+    return {"alerts": alerts, "incident": incident, "runs": records}
+
+
 def compute_fingerprint(alerts: Sequence[str]) -> str:
     """SHA-256 of the sorted, deduplicated alert code list."""
     canonical = json.dumps(sorted(set(alerts)), separators=(",", ":")).encode("utf-8")
@@ -506,6 +701,17 @@ def format_nudger_message(
             f"all checks green. Snapshot: {snapshot_path}"
         )
     joined = ",".join(snapshot["alerts"])
+    incident = (snapshot.get("checks") or {}).get("cycle_incident")
+    if isinstance(incident, dict) and incident.get("count"):
+        last_rpt = incident.get("last_verified_report") or "none"
+        reset = incident.get("provider_reset") or "unknown"
+        scores = incident.get("outstanding_scores", 0)
+        return (
+            f"[mairon-watchdog] ALERT (fp={fp_short}): {joined} "
+            f"(incident={incident['count']} quota failure(s), phase=analysis, "
+            f"last_verified={last_rpt}, reset={reset}, outstanding_scores={scores}). "
+            f"Snapshot: {snapshot_path}"
+        )
     return (
         f"[mairon-watchdog] ALERT (fp={fp_short}): "
         f"{joined}. Snapshot: {snapshot_path}"
@@ -538,6 +744,7 @@ def run_watchdog(
     gemini_dir: Path = DEFAULT_GEMINI_DIR,
     receipts_path: Path | None = None,
     cloud_path: Path | None = None,
+    cycle_dir: Path | None = None,
     snapshot_path: Path | None = None,
     launchd_labels: Sequence[str] = DEFAULT_LAUNCHD_LABELS,
     cmux_targets: Sequence[str] = DEFAULT_CMUX_TARGETS,
@@ -582,6 +789,12 @@ def run_watchdog(
     ld_alerts, ld_status = check_launchd(launchd_labels, runner=runner)
     alerts.extend(ld_alerts)
 
+    cycle_alerts: list[str] = []
+    cycle_incident: dict[str, Any] = {}
+    if cycle_dir is not None:
+        cycle_alerts, cycle_incident = check_cycle_health(cycle_dir)
+        alerts.extend(cycle_alerts)
+
     sorted_alerts = sorted(set(alerts))
     fingerprint = compute_fingerprint(sorted_alerts)
     prev_fp = load_previous_fingerprint(snap_path)
@@ -600,6 +813,7 @@ def run_watchdog(
             "orch_age_min": orch_age_min,
             "tailscale": ts_status,
             "launchd": ld_status,
+            **({"cycle_incident": cycle_incident} if cycle_incident else {}),
         },
     }
     payload = encode_snapshot(snapshot)
@@ -656,6 +870,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override path to cloud.json (default: <orch-dir>/cloud.json).",
     )
     parser.add_argument(
+        "--cycle-dir",
+        type=Path,
+        default=None,
+        help="Optional directory holding mairon-cycle/{4h,12h} run records.",
+    )
+    parser.add_argument(
+        "--classify-run",
+        type=Path,
+        default=None,
+        help="Classify one cycle run directory into phases JSON and exit.",
+    )
+    parser.add_argument(
+        "--replay",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="Replay cycle run directories or cycle.out files into 1 collapsed incident JSON.",
+    )
+    parser.add_argument(
+        "--last-verified-report",
+        default=None,
+        help="Override last verified cycle report path when replaying logs.",
+    )
+    parser.add_argument(
+        "--provider-reset",
+        default=None,
+        help="Override provider reset time (e.g. 'Dec 28 19:00 PT') when replaying logs.",
+    )
+    parser.add_argument(
         "--snapshot",
         type=Path,
         default=None,
@@ -688,12 +931,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.classify_run is not None:
+        sys.stdout.write(json.dumps(classify_cycle_run(args.classify_run), sort_keys=True) + "\n")
+        return 0
+    if args.replay is not None:
+        result = replay_cycle_records(
+            args.replay,
+            last_verified_report=args.last_verified_report,
+            provider_reset=args.provider_reset,
+        )
+        sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
+        return 0
     targets = tuple(args.cmux_targets) if args.cmux_targets else DEFAULT_CMUX_TARGETS
     _, payload, message = run_watchdog(
         orch_dir=args.orch_dir,
         gemini_dir=args.gemini_dir,
         receipts_path=args.receipts_path,
         cloud_path=args.cloud_path,
+        cycle_dir=args.cycle_dir,
         snapshot_path=args.snapshot,
         cmux_targets=targets,
         dry_run=args.dry_run,

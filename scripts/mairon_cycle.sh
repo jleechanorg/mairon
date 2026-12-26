@@ -111,7 +111,17 @@ Do, in order:
 ${steer}
 Save the report to ${out} (never overwrite an existing file). Then run /harness --next once with this report as its findings (it publishes the roadmap closure to origin/main per its Step 7; use expected-head rules). Holds: no Prod deploy, Payments Prod sales OFF, no merges without required approval, Claude Duet and agy Claude/GPT quota untouched, no raw secrets. End with: CYCLE_DONE <report path> <roadmap commit URL>."
 check_autonomy_timebox "pre-steering"
-claude -p --model sonnet --dangerously-skip-permissions "$prompt" > cycle.out 2> cycle.err
-grep -q CYCLE_DONE cycle.out && date -u > completed || { echo "no CYCLE_DONE" >&2; exit 1; }
+claude_rc=0
+claude -p --model sonnet --dangerously-skip-permissions "$prompt" > cycle.out 2> cycle.err || claude_rc=$?
+if [ -f "$repo/scripts/mairon_watchdog.py" ]; then
+  python3 "$repo/scripts/mairon_watchdog.py" --classify-run "$run" > phases.json 2>/dev/null || true
+fi
+if [ "$claude_rc" -eq 0 ] && grep -q CYCLE_DONE cycle.out; then
+  date -u > completed
+  [ -f "$repo/scripts/mairon_watchdog.py" ] && python3 "$repo/scripts/mairon_watchdog.py" --classify-run "$run" > phases.json 2>/dev/null || true
+else
+  echo "cycle failed (rc=$claude_rc; see phases.json / cycle.out)" >&2
+  exit 1
+fi
 
 # Install: cp scripts/mairon_cycle.sh ~/.local/bin/ ; for h in 4 12; do sed s#@HOME@#$HOME#g launchd/org.mairon.cycle-${h}h.plist > ~/Library/LaunchAgents/org.mairon.cycle-${h}h.plist; done ; launchctl bootstrap gui/$(id -u) <plist>

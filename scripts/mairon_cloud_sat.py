@@ -223,7 +223,7 @@ def dot_door_stale_alerts(
     audit_log: Path,
     now: datetime,
     *,
-    keys: Sequence[str] = ("worldaidot", "testdot"),
+    keys: Sequence[str] = ("dot",),
     max_age_hours: int = 6,
 ) -> list[str]:
     """Alert when a Dot key has no auth=ok hit in audit.log tail within max_age_hours."""

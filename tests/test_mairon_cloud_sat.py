@@ -218,3 +218,8 @@ class LiveSeatsTests(unittest.TestCase):
                 cs.dot_door_stale_alerts(log, now, keys=("worldaidot", "testdot", "missing"), max_age_hours=6),
                 ["dot_door_stale:testdot(15h)", "dot_door_stale:missing(none)"],
             )
+            log.write_text(
+                json.dumps({"ts": "2026-12-25T19:30:00Z", "key": "dot", "auth": "ok"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cs.dot_door_stale_alerts(log, now, max_age_hours=6), [])

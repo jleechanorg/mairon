@@ -55,6 +55,28 @@ def pages(path, params):
         url = page["links"].get("next")
 
 
+def _is_valid_distribution_profile(profile, team_id, bundle_id, now=None):
+    # Match verify_ipa.py distribution profile rules (UTC-normalized expiry, explicit get-task-allow=False).
+    entitlements = profile.get("Entitlements")
+    if not isinstance(entitlements, dict):
+        return False
+    expiration = profile.get("ExpirationDate")
+    if not isinstance(expiration, dt.datetime):
+        return False
+    if expiration.tzinfo is None:
+        expiration = expiration.replace(tzinfo=dt.timezone.utc)
+    if now is None:
+        now = dt.datetime.now(dt.timezone.utc)
+    return (
+        profile.get("TeamIdentifier") == [team_id]
+        and expiration > now
+        and entitlements.get("application-identifier") == f"{team_id}.{bundle_id}"
+        and entitlements.get("get-task-allow") is False
+        and not profile.get("ProvisionedDevices")
+        and profile.get("ProvisionsAllDevices") is not True
+    )
+
+
 def check_app():
     app, = pages("apps/" + ENV["ASC_APP_ID"], {"fields[apps]": "bundleId"})
     require(app["id"] == ENV["ASC_APP_ID"] and
@@ -74,12 +96,7 @@ def check_app():
                                  input=base64.b64decode(a["profileContent"]),
                                  capture_output=True, timeout=20, check=True)
         p = plistlib.loads(decoded.stdout)
-        e = p["Entitlements"]
-        if (p["TeamIdentifier"] == [ENV["APPLE_TEAM_ID"]]
-                and p["ExpirationDate"] > dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
-                and e["application-identifier"] == ENV["APPLE_TEAM_ID"] + "." + ENV["BUNDLE"]
-                and not e.get("get-task-allow") and not p.get("ProvisionedDevices")
-                and not p.get("ProvisionsAllDevices")):
+        if _is_valid_distribution_profile(p, ENV["APPLE_TEAM_ID"], ENV["BUNDLE"]):
             return
     raise ValueError("No active App Store profile for the exact app and team")
 

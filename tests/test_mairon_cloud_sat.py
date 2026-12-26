@@ -306,3 +306,114 @@ class LiveSeatsTests(unittest.TestCase):
             self.assertEqual(got_p1["cloud"]["G1"], "HEALTHY")
             self.assertAlmostEqual(p0.stat().st_mtime, old_mtime, places=1)
             self.assertAlmostEqual(p1.stat().st_mtime, old_mtime, places=1)
+
+
+class TailscaleProbeTests(unittest.TestCase):
+    def test_transient_timeout_retries_and_succeeds(self) -> None:
+        timeouts: list[int | None] = []
+        ok_json = json.dumps({"BackendState": "Running", "Self": {"Online": True}, "Health": []})
+
+        def runner(cmd, **kwargs):
+            if cmd[:2] == ["tailscale", "status"]:
+                timeouts.append(kwargs.get("timeout"))
+                if len(timeouts) == 1:
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 10))
+                return _proc(ok_json)
+            if cmd[:2] == ["launchctl", "list"]:
+                return _proc(
+                    "14543\t0\tcom.jleechanorg.dot-door\n"
+                    "-\t0\torg.jleechan.gemini-activity\n"
+                    "-\t0\torg.prw.pr-stage5-scanner\n"
+                )
+            return _proc("")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orch = root / "orch"
+            gem = root / "gemini"
+            orch.mkdir()
+            gem.mkdir()
+            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
+            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
+            snap, _, _ = cs.run_once(
+                orch_dir=orch,
+                gemini_dir=gem,
+                now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
+                run_helpers=False,
+                runner=runner,
+            )
+
+        self.assertEqual(timeouts, [10, 15])
+        self.assertTrue(snap["tailscale_ok"])
+        self.assertNotIn("tailscale_unavailable", snap["alerts"])
+
+    def test_persistent_timeout_reports_tailscale_unavailable(self) -> None:
+        timeouts: list[int | None] = []
+
+        def runner(cmd, **kwargs):
+            if cmd[:2] == ["tailscale", "status"]:
+                timeouts.append(kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 10))
+            if cmd[:2] == ["launchctl", "list"]:
+                return _proc(
+                    "14543\t0\tcom.jleechanorg.dot-door\n"
+                    "-\t0\torg.jleechan.gemini-activity\n"
+                    "-\t0\torg.prw.pr-stage5-scanner\n"
+                )
+            return _proc("")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orch = root / "orch"
+            gem = root / "gemini"
+            orch.mkdir()
+            gem.mkdir()
+            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
+            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
+            snap, _, _ = cs.run_once(
+                orch_dir=orch,
+                gemini_dir=gem,
+                now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
+                run_helpers=False,
+                runner=runner,
+            )
+
+        self.assertEqual(timeouts, [10, 15])
+        self.assertFalse(snap["tailscale_ok"])
+        self.assertIn("tailscale_unavailable", snap["alerts"])
+
+    def test_health_warning_preserves_specific_watchdog_alert(self) -> None:
+        warn_json = json.dumps(
+            {"BackendState": "Running", "Self": {"Online": True}, "Health": ["DERP unreachable"]}
+        )
+
+        def runner(cmd, **kwargs):
+            if cmd[:2] == ["tailscale", "status"]:
+                return _proc(warn_json)
+            if cmd[:2] == ["launchctl", "list"]:
+                return _proc(
+                    "14543\t0\tcom.jleechanorg.dot-door\n"
+                    "-\t0\torg.jleechan.gemini-activity\n"
+                    "-\t0\torg.prw.pr-stage5-scanner\n"
+                )
+            return _proc("")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orch = root / "orch"
+            gem = root / "gemini"
+            orch.mkdir()
+            gem.mkdir()
+            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
+            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
+            snap, _, _ = cs.run_once(
+                orch_dir=orch,
+                gemini_dir=gem,
+                now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
+                run_helpers=False,
+                runner=runner,
+            )
+
+        self.assertFalse(snap["tailscale_ok"])
+        self.assertIn("tailscale_health_warnings", snap["alerts"])
+        self.assertNotIn("tailscale_unavailable", snap["alerts"])

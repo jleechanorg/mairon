@@ -163,38 +163,21 @@ def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
     return out
 
 
-def check_tailscale(runner: Runner = subprocess.run) -> bool:
-    proc = None
-    for timeout_s in (10, 15):
-        try:
-            proc = runner(
-                ["tailscale", "status", "--json"],
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            proc = None
-            continue
-        if proc.returncode == 0:
-            break
-    if proc is None or proc.returncode != 0:
-        return False
+def _watchdog_check_tailscale(runner: Runner = subprocess.run) -> tuple[list[str], str]:
+    """Delegate to mairon_watchdog.check_tailscale as single source of truth."""
     try:
-        data = json.loads(proc.stdout)
-    except ValueError:
-        return False
-    if not isinstance(data, dict):
-        return False
-    self_info = data.get("Self")
-    health = data.get("Health")
-    return (
-        data.get("BackendState") == "Running"
-        and isinstance(self_info, dict)
-        and self_info.get("Online") is True
-        and not (isinstance(health, list) and len(health) > 0)
-    )
+        from mairon_watchdog import check_tailscale as wd_check_tailscale
+    except ImportError:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        from mairon_watchdog import check_tailscale as wd_check_tailscale
+    return wd_check_tailscale(runner=runner)
+
+
+def check_tailscale(runner: Runner = subprocess.run) -> bool:
+    ts_alerts, _ = _watchdog_check_tailscale(runner=runner)
+    return not ts_alerts
 
 
 def check_launchd(runner: Runner = subprocess.run) -> dict[str, str]:
@@ -624,12 +607,12 @@ def run_once(
     audit_log = Path.home() / ".local" / "state" / "dot-door" / "audit.log"
     for name, state in derive_seat_liveness(audit_log, orch_dir / CHAT_RELAY_LOG, seats, ts, runner=runner).items():
         seats[name] = state
-    tailscale_ok = check_tailscale(runner)
+    ts_alerts, _ = _watchdog_check_tailscale(runner=runner)
+    tailscale_ok = not ts_alerts
     launchd = check_launchd(runner)
     alerts = receipt_alerts(receipts, ts)
     alerts.extend(dot_door_stale_alerts(audit_log, ts))
-    if not tailscale_ok:
-        alerts.append("tailscale_unavailable")
+    alerts.extend(ts_alerts)
     for short, status in launchd.items():
         if status != "ok":
             alerts.append(f"launchd_{status}:{short}")

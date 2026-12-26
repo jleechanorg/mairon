@@ -251,3 +251,23 @@ class LiveSeatsTests(unittest.TestCase):
             # Stale relay log must not promote Instinct.
             os.utime(relay, (now.timestamp() - 3600, now.timestamp() - 3600))
             self.assertNotIn("Instinct", cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner))
+
+    def test_build_snapshot_reconciles_gemini_state_with_receipts(self) -> None:
+        now = datetime(2026, 12, 26, 17, 28, 33, tzinfo=timezone.utc)
+        snap = cs.build_snapshot(
+            now=now,
+            tailscale_ok=True,
+            launchd={"dot_door": "ok"},
+            approved_until="2026-12-26T22:21:36Z",
+            receipts={
+                "G1": {"active": 0, "activeProgressing": 0, "needsApprovalRemaining": 0, "action": "sent"},
+                "G2": {"active": 1, "activeProgressing": 0, "needsApprovalRemaining": 1, "action": "sent"},
+                "G3": {"active": 7, "activeProgressing": 7, "needsApprovalRemaining": 0, "action": "observe"},
+            },
+            seats={"G1": "IDLE", "G2": "IDLE", "G3": "IDLE"},
+            alerts=[],
+        )
+        self.assertEqual(snap["seats"]["G1"]["s"], "IDLE")
+        self.assertEqual(snap["seats"]["G2"]["s"], "BUSY_BLOCKED")
+        self.assertEqual(snap["seats"]["G3"]["s"], "HEALTHY")
+        self.assertEqual(snap["util"], "G1:0,G2:1,G3:7")

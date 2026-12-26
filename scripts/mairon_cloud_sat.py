@@ -360,6 +360,14 @@ def build_snapshot(
     """Compose the cloud.json document from observed facts only."""
     seat_map: dict[str, dict[str, Any]] = {}
     for name, state in sorted(seats.items()):
+        rec = receipts.get(name) if name in ("G1", "G2", "G3") else None
+        if isinstance(rec, dict) and rec.get("action") != "unverified":
+            remaining = rec.get("needsApprovalRemaining") or 0
+            progressing = rec.get("activeProgressing") or 0
+            if isinstance(remaining, int) and remaining > 0:
+                state = "BUSY_BLOCKED"
+            elif isinstance(progressing, int) and progressing > 0:
+                state = "HEALTHY"
         seat_map[name] = {"s": state, "fb": "local"}
     util = ",".join(
         f"{name}:{rec.get('active') if rec.get('action') != 'unverified' else '?'}"

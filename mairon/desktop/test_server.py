@@ -16,6 +16,9 @@ from mairon.desktop.server import (
     CmuxWorkspaceStore,
     MAX_MEDIA_UPLOAD,
     ServerConfigurationError,
+    _epoch,
+    _safe_json,
+    _validate_work,
     create_handler,
     cmux_read_argv,
     read_cmux_activity,
@@ -916,6 +919,147 @@ class MaironCmuxWorkspaceTests(unittest.TestCase):
         status, _, body = self.read_status()
         self.assertEqual(json.loads(body)["config_state"], "error")
         self.assertEqual(status, 200)
+
+
+
+
+class MaironServerHelperTests(unittest.TestCase):
+    def test_validate_work_list_submit_stop_and_boundaries(self):
+        job_id = "12345678-1234-4234-8234-1234567890ab"
+        self.assertEqual(_validate_work({"op": "list"}), ("list", 200))
+        with self.assertRaises(ValueError):
+            _validate_work({"op": "list", "extra": True})
+
+        for kind in ("check", "recovery", "agent"):
+            for host in ("mac", "linux"):
+                with self.subTest(kind=kind, host=host):
+                    self.assertEqual(
+                        _validate_work(
+                            {
+                                "op": "submit",
+                                "id": job_id,
+                                "kind": kind,
+                                "host": host,
+                                "payload": "x" * 48_000,
+                            }
+                        ),
+                        ("submit", 200),
+                    )
+
+        invalid_submits = [
+            {"op": "submit", "id": job_id, "kind": "check", "host": "mac"},
+            {
+                "op": "submit",
+                "id": job_id,
+                "kind": "check",
+                "host": "mac",
+                "payload": "ok",
+                "extra": 1,
+            },
+            {
+                "op": "submit",
+                "id": job_id.upper(),
+                "kind": "check",
+                "host": "mac",
+                "payload": "ok",
+            },
+            {
+                "op": "submit",
+                "id": "not-a-uuid",
+                "kind": "check",
+                "host": "mac",
+                "payload": "ok",
+            },
+            {
+                "op": "submit",
+                "id": 123,
+                "kind": "check",
+                "host": "mac",
+                "payload": "ok",
+            },
+            {
+                "op": "submit",
+                "id": job_id,
+                "kind": "deploy",
+                "host": "mac",
+                "payload": "ok",
+            },
+            {
+                "op": "submit",
+                "id": job_id,
+                "kind": "check",
+                "host": "windows",
+                "payload": "ok",
+            },
+            {
+                "op": "submit",
+                "id": job_id,
+                "kind": "check",
+                "host": "mac",
+                "payload": "   \n\t ",
+            },
+            {
+                "op": "submit",
+                "id": job_id,
+                "kind": "check",
+                "host": "mac",
+                "payload": "x" * 48_001,
+            },
+        ]
+        for body in invalid_submits:
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError):
+                    _validate_work(body)
+
+        self.assertEqual(_validate_work({"op": "stop", "id": "a"}), ("stop", 200))
+        self.assertEqual(
+            _validate_work({"op": "stop", "id": "z" * 128}), ("stop", 200)
+        )
+        for bad_stop in (
+            {"op": "stop"},
+            {"op": "stop", "id": "job-1", "extra": True},
+            {"op": "stop", "id": ""},
+            {"op": "stop", "id": "z" * 129},
+            {"op": "stop", "id": "bad id"},
+            {"op": "stop", "id": "bad\nid"},
+            {"op": "stop", "id": "bad\u00e9"},
+            {"op": "stop", "id": 42},
+            {"op": "unknown"},
+        ):
+            with self.subTest(bad_stop=bad_stop):
+                with self.assertRaises(ValueError):
+                    _validate_work(bad_stop)
+
+    def test_safe_json_redacts_secrets_recursively_and_preserves_primitives(self):
+        secret = "tok-super-secret-value"
+        payload = {
+            f"key-{secret}": [
+                f"Authorization: Bearer {secret}",
+                f"raw={secret}",
+                {"nested": 7, "flag": True, "none": None},
+            ],
+            "empty_ok": "hello",
+        }
+        redacted = _safe_json(payload, ("", secret))
+        self.assertEqual(
+            redacted,
+            {
+                "key-[redacted]": [
+                    "Authorization: [redacted]",
+                    "raw=[redacted]",
+                    {"nested": 7, "flag": True, "none": None},
+                ],
+                "empty_ok": "hello",
+            },
+        )
+
+    def test_epoch_parses_tz_aware_iso_and_rejects_naive_or_invalid(self):
+        self.assertEqual(_epoch("2026-12-26T19:46:00Z"), 1798314360)
+        self.assertEqual(_epoch("2026-12-26T19:46:00+00:00"), 1798314360)
+        self.assertEqual(_epoch("2026-12-26T11:46:00-08:00"), 1798314360)
+        for bad in (None, 123, "", "not-a-date", "2026-12-26T19:46:00"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(_epoch(bad))
 
 
 if __name__ == "__main__":

@@ -150,6 +150,10 @@ pub(crate) fn page_with_reviews(
         }
         if after.digest != digest {
             touched.extend(edits);
+            // A reply stores a projected excerpt of its parent. Refresh already
+            // observed replies as well as edited/retracted parents, so a delta
+            // cannot leave the previous excerpt on screen.
+            touched.extend(edited_quote_dependents(&txn, chat, peer, after.row_id)?);
         }
     } else {
         let sql =
@@ -1027,6 +1031,39 @@ fn edit_state(db: &Connection, chat: i64) -> Result<(String, BTreeSet<String>), 
     Ok((digest, ids))
 }
 
+// Match only rows in the current paired chat that could already be cached.
+// The same bound as changed parents keeps the projection bounded.
+fn edited_quote_dependents(
+    db: &Connection,
+    chat: i64,
+    peer: &str,
+    through: i64,
+) -> Result<BTreeSet<String>, HistoryError> {
+    let sql = format!(
+        "SELECT DISTINCT m.guid FROM message m
+         JOIN chat_message_join j ON j.message_id=m.ROWID
+         LEFT JOIN handle h ON h.ROWID=m.handle_id
+         WHERE j.chat_id=?1 AND (m.is_from_me OR h.id=?2) AND m.ROWID<=?3
+           AND NOT ({TAPBACK}) AND m.guid<>m.thread_originator_guid
+           AND m.thread_originator_guid IN (
+             SELECT p.guid FROM message p JOIN chat_message_join pj ON pj.message_id=p.ROWID
+             WHERE pj.chat_id=?1 AND (p.date_edited>0 OR p.date_retracted>0)
+           )
+         LIMIT ?4"
+    );
+    let mut stmt = db.prepare(&sql)?;
+    let mut rows = stmt.query(params![chat, peer, through, (CHANGED_MAX+1) as i64])?;
+    let mut ids = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        if ids.len() >= CHANGED_MAX || !thread_assets::valid_id(&id) {
+            return Err(HistoryError::Unavailable);
+        }
+        ids.insert(id);
+    }
+    Ok(ids)
+}
+
 fn find(db: &Connection, chat: i64, peer: &str, guid: &str) -> Result<Option<Item>, HistoryError> {
     if !thread_assets::valid_id(guid) {
         return Ok(None);
@@ -1429,6 +1466,45 @@ mod tests {
                 println!("native-review-fixture {name} bytes={} sha256={digest}", bytes.len());
             }
         }
+    }
+
+    #[test]
+    fn edited_quote_dependents_only_selects_previously_seen_paired_replies() {
+        let fixture = Fixture::new();
+        let db = Connection::open(fixture.path()).unwrap();
+        db.execute_batch("UPDATE message SET date_edited=2 WHERE ROWID=1;
+            INSERT INTO message VALUES ('seen-reply',3,0,'Reply',NULL,'earlier',0,0,0,1,0,NULL,NULL,1,0,'iMessage');
+            INSERT INTO chat_message_join VALUES (1,2);
+            INSERT INTO message VALUES ('other-chat',4,0,'Other',NULL,'earlier',0,0,0,2,0,NULL,NULL,1,0,'iMessage');
+            INSERT INTO chat_message_join VALUES (2,3);
+            INSERT INTO message VALUES ('not-yet-seen',5,0,'Later',NULL,'earlier',0,0,0,1,0,NULL,NULL,1,0,'iMessage');
+            INSERT INTO chat_message_join VALUES (1,4);").unwrap();
+        assert_eq!(edited_quote_dependents(&db, 1, PEER, 3).unwrap(),
+            BTreeSet::from(["seen-reply".to_owned()]));
+    }
+
+    #[test]
+    fn native_delta_refreshes_cached_reply_excerpt_when_parent_changes() {
+        let fixture = Fixture::new();
+        let db = Connection::open(fixture.path()).unwrap();
+        db.execute_batch("INSERT INTO message VALUES ('reply',2,0,'Reply',NULL,'earlier',0,0,0,1,0,NULL,NULL,1,0,'iMessage');
+            INSERT INTO chat_message_join VALUES (1,2);").unwrap();
+        let ledger = Map::new();
+        let q = ThreadQuery::parse(&json!({"op":"thread","lane":"instinct","limit":10})).unwrap();
+        let first = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, &ledger, &q).unwrap();
+        let excerpt = |page: &Value| page["items"].as_array().unwrap().iter()
+            .find(|item| item["guid"] == "reply").unwrap()["reply_to"]["excerpt"].clone();
+        assert_eq!(excerpt(&first), "Earlier external message");
+
+        db.execute("UPDATE message SET text='Edited excerpt',date_edited=3 WHERE ROWID=1", []).unwrap();
+        let q = ThreadQuery::parse(&json!({"op":"thread","after":first["next_after"],"limit":10})).unwrap();
+        let edited = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, &ledger, &q).unwrap();
+        assert_eq!(excerpt(&edited), "Edited excerpt");
+
+        db.execute("UPDATE message SET date_retracted=4 WHERE ROWID=1", []).unwrap();
+        let q = ThreadQuery::parse(&json!({"op":"thread","after":edited["next_after"],"limit":10})).unwrap();
+        let retracted = page(&fixture.path(), &fixture.0, PEER, BEARER, REV, &ledger, &q).unwrap();
+        assert!(excerpt(&retracted).is_null());
     }
 
     #[test]

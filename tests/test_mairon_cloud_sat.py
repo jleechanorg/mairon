@@ -78,6 +78,35 @@ class SnapshotTests(unittest.TestCase):
         self.assertNotIn("util", data)
 
 
+    def test_snapshot_util_uses_only_nonnegative_integer_counts(self):
+        now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+        malformed_counts = (
+            None, True, False, -1, 1.5, "fixture-private-text", ["fixture-private-text"],
+            {"detail": "fixture-private-text"},
+        )
+        for malformed in malformed_counts:
+            with self.subTest(malformed=malformed):
+                snap = cs.build_snapshot(
+                    now=now, tailscale_ok=True, launchd={}, approved_until=None,
+                    receipts={
+                        "G1": {"action": "observe", "active": 0},
+                        "G2": {"action": "observe", "active": malformed},
+                        "G3": {"action": "observe", "active": 7},
+                    }, seats={}, alerts=[],
+                )
+                self.assertEqual(snap["util"], "G1:0,G2:?,G3:7")
+                self.assertNotIn("fixture-private-text", cs.encode_snapshot(snap).decode("utf-8"))
+
+        snap = cs.build_snapshot(
+            now=now, tailscale_ok=True, launchd={}, approved_until=None,
+            receipts={
+                "G1": {"action": "observe"},
+                "G2": {"action": "unverified", "active": 7},
+            }, seats={}, alerts=[],
+        )
+        self.assertEqual(snap["util"], "G1:?,G2:?")
+
+
 class ReceiptTests(unittest.TestCase):
     def test_approved_until_read_only(self):
         with tempfile.TemporaryDirectory() as d:

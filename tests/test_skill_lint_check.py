@@ -75,13 +75,33 @@ class SkillLintTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("extract overflow to reference # detail.md", result.stderr)
 
+    def test_quoted_extract_path_escaped_delimiters_preserve_raw_interior(self):
+        for quoted, expected in (
+            (r'"reference \" # detail.md"', r'reference \" # detail.md'),
+            ("'reference '' # detail.md'", "reference '' # detail.md"),
+        ):
+            for suffix in ("", " # owner note"):
+                with self.subTest(quoted=quoted, suffix=suffix):
+                    result = self.check(MODELS + "extract_to: " + quoted + suffix + "\n",
+                                        body="# Skill\n" * 301)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("extract overflow to " + expected, result.stderr)
+
+    def test_malformed_quoted_extract_path_is_rejected(self):
+        for path in ('"reference.md" trailing', "'reference.md # unclosed",
+                     r'"reference \" # not closed'):
+            with self.subTest(path=path):
+                result = self.check(MODELS + "extract_to: " + path + "\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("invalid quoted scalar", result.stderr)
+
     def test_quoted_comments_do_not_accept_invalid_pins_or_budget(self):
         for pin in ("'latest' # alias", '"sk-synthetic-pin" # credential',
                     "'gemini-3\" # mismatched", "'gemini-3' trailing"):
             with self.subTest(pin=pin):
                 result = self.check(MODELS.replace("gemini-3", pin))
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("invalid model_last_eval", result.stderr)
+                self.assertRegex(result.stderr, "invalid (model_last_eval|quoted scalar)")
                 self.assertNotIn("sk-synthetic-pin", result.stdout + result.stderr)
         result = self.check(MODELS + 'max_lines: "0" # invalid\n')
         self.assertEqual(result.returncode, 1)

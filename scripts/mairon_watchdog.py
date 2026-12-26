@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -91,7 +92,21 @@ def check_gemini_config(
         return ["gemini_approved_until_expired"], remaining_min
     if approved_until < now + timedelta(minutes=soon_minutes):
         return ["gemini_approved_until_expiring_soon"], remaining_min
-    return [], remaining_min
+    alerts: list[str] = []
+    for agent in data.get("agents") or []:
+        if not isinstance(agent, dict):
+            continue
+        alias = str(agent.get("alias") or "unknown")
+        instr = str(agent.get("instructions") or "")
+        for stamp in re.findall(r"\b(20\d{6}T\d{4})Z\b", instr):
+            try:
+                ts = datetime.strptime(stamp, "%Y%m%dT%H%M").replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            if now - ts > timedelta(hours=12):
+                alerts.append(f"gemini_config_stale_instruction:{alias}")
+                break
+    return alerts, remaining_min
 
 
 def check_gemini_receipts(

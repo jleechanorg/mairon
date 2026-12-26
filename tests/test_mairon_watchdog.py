@@ -662,6 +662,30 @@ class MaironWatchdogTests(unittest.TestCase):
         alerts, _, _ = wd.check_gemini_receipt_trends(receipts)
         self.assertIn("gemini_auth_prompt:G1", alerts)
 
+    def test_stale_dated_instruction_in_config_alerts(self) -> None:
+        cfg = self.root / "config.json"
+        now = datetime(2026, 12, 26, 5, 0, 0, tzinfo=timezone.utc)
+        cfg.write_text(
+            json.dumps(
+                {
+                    "approved_until": "2026-12-26T10:00:00Z",
+                    "agents": [
+                        {
+                            "alias": "G1",
+                            "instructions": "RELEASE-STEER-20261225T0639Z old task",
+                        },
+                        {
+                            "alias": "G2",
+                            "instructions": "Use CLI/git/gh only; pull live queue.",
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        alerts, _ = wd.check_gemini_config(cfg, now)
+        self.assertEqual(alerts, ["gemini_config_stale_instruction:G1"])
+
 
 if __name__ == "__main__":
     unittest.main()

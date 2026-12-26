@@ -338,13 +338,12 @@ def receipt_alerts(receipts: dict[str, dict[str, Any]], now: datetime) -> list[s
             continue
         action = rec.get("action")
         remaining = _as_int(rec.get("needsApprovalRemaining")) or 0
+        # Receipt diagnostics may contain private text; report only fixed labels
+        # and the already validated count, independent of malformed titles.
         if action == "unverified":
-            reason = str(rec.get("reason") or rec.get("err") or "unverified").split(" ")[0][:40]
-            alerts.append(f"{agent}:unverified({reason})")
+            alerts.append(f"{agent}:unverified(unverified)")
         if remaining > 0:
-            held = rec.get("heldTitles") or []
-            first = held[0][:32] if held else "pending"
-            alerts.append(f"{agent}:approval_remaining({remaining},{first})")
+            alerts.append(f"{agent}:approval_remaining({remaining},pending)")
     return alerts
 
 

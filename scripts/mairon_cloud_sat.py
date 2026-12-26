@@ -370,11 +370,14 @@ def build_snapshot(
             elif isinstance(progressing, int) and progressing > 0:
                 state = "HEALTHY"
         seat_map[name] = {"s": state, "fb": "local"}
-    util = ",".join(
-        f"{name}:{rec.get('active') if rec.get('action') != 'unverified' else '?'}"
-        for name, rec in sorted(receipts.items())
-        if name in ("G1", "G2", "G3")
-    )
+    util_parts = []
+    for name, rec in sorted(receipts.items()):
+        if name not in ("G1", "G2", "G3"):
+            continue
+        count = _as_int(rec.get("active"))
+        value = count if rec.get("action") != "unverified" and count is not None and count >= 0 else "?"
+        util_parts.append(f"{name}:{value}")
+    util = ",".join(util_parts)
     return {
         "role": "cloud-sat-orch",
         "runner": "headless",

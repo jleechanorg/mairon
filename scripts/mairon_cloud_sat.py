@@ -38,6 +38,14 @@ LAUNCHD_LABELS = (
     ("org.jleechan.gemini-activity", "gemini_activity"),
     ("org.prw.pr-stage5-scanner", "pr_stage5_scanner"),
 )
+DOT_SEAT_KEYS = (
+    ("worldaidot", "jlc-wa"),
+    ("testdot", "TestDot"),
+    ("jlc-mini", "jlc-mini"),
+)
+CHAT_RELAY_LABEL = "org.mairon.chat-relay"
+CHAT_RELAY_LOG = "chat-relay.err.log"
+CHAT_RELAY_MAX_AGE_MIN = 15
 ALLOWED_ASKS = ("scan", "recheck")
 DENIED_ASKS = ("extend_approved_until", "approve_held", "merge", "deploy", "credential")
 RECHECK_SEATS = ("G1", "G2", "G3")
@@ -219,16 +227,10 @@ def check_launchd(runner: Runner = subprocess.run) -> dict[str, str]:
     return statuses
 
 
-def dot_door_stale_alerts(
-    audit_log: Path,
-    now: datetime,
-    *,
-    keys: Sequence[str] = ("dot",),
-    max_age_hours: int = 6,
-) -> list[str]:
-    """Alert when a Dot key has no auth=ok hit in audit.log tail within max_age_hours."""
+def dot_door_last_ok(audit_log: Path, keys: Sequence[str]) -> dict[str, datetime]:
+    """Return latest auth=ok UTC timestamp per requested key from audit.log tail."""
     if not audit_log.is_file():
-        return []
+        return {}
     try:
         size = audit_log.stat().st_size
         with audit_log.open("rb") as fh:
@@ -237,7 +239,7 @@ def dot_door_stale_alerts(
                 fh.readline()
             tail = fh.read().decode("utf-8", errors="ignore")
     except OSError:
-        return []
+        return {}
     last_ok: dict[str, datetime] = {}
     for line in tail.splitlines():
         if '"auth"' not in line or '"ok"' not in line:
@@ -252,6 +254,20 @@ def dot_door_stale_alerts(
         ts = parse_iso_utc(rec.get("ts"))
         if ts is not None and (key not in last_ok or ts > last_ok[key]):
             last_ok[key] = ts
+    return last_ok
+
+
+def dot_door_stale_alerts(
+    audit_log: Path,
+    now: datetime,
+    *,
+    keys: Sequence[str] = ("dot",),
+    max_age_hours: int = 6,
+) -> list[str]:
+    """Alert when a Dot key has no auth=ok hit in audit.log tail within max_age_hours."""
+    if not audit_log.is_file():
+        return []
+    last_ok = dot_door_last_ok(audit_log, keys)
     alerts: list[str] = []
     for key in keys:
         ts = last_ok.get(key)
@@ -262,6 +278,54 @@ def dot_door_stale_alerts(
         if age_h > max_age_hours:
             alerts.append(f"dot_door_stale:{key}({int(age_h)}h)")
     return alerts
+
+
+def derive_seat_liveness(
+    audit_log: Path,
+    chat_relay_log: Path,
+    seats: dict[str, str],
+    now: datetime,
+    *,
+    runner: Runner = subprocess.run,
+    max_age_hours: int = 6,
+    relay_max_age_min: int = CHAT_RELAY_MAX_AGE_MIN,
+) -> dict[str, str]:
+    """Promote only missing/UNVERIFIED non-Gemini seats backed by live local logs."""
+    derived: dict[str, str] = {}
+    dot_keys = tuple(k for k, _ in DOT_SEAT_KEYS)
+    last_ok = dot_door_last_ok(audit_log, dot_keys)
+    for key, seat in DOT_SEAT_KEYS:
+        if seats.get(seat) not in (None, "UNVERIFIED"):
+            continue
+        ts = last_ok.get(key)
+        if ts is not None and (now - ts).total_seconds() / 3600.0 <= max_age_hours:
+            derived[seat] = "HEALTHY"
+    if seats.get("Instinct") in (None, "UNVERIFIED") and chat_relay_log.is_file():
+        try:
+            age_min = (now.timestamp() - chat_relay_log.stat().st_mtime) / 60.0
+            tail = chat_relay_log.read_text(encoding="utf-8", errors="ignore")[-4096:]
+        except OSError:
+            age_min, tail = relay_max_age_min + 1, ""
+        if age_min <= relay_max_age_min and "tick matched=" in tail:
+            try:
+                proc = runner(
+                    ["launchctl", "list"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                proc = None
+            if proc is not None and proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    parts = line.split("\t")
+                    if len(parts) == 3 and parts[2].strip() == CHAT_RELAY_LABEL:
+                        pid, status = parts[0].strip(), parts[1].strip()
+                        if pid != "-" or status == "0":
+                            derived["Instinct"] = "HEALTHY"
+                        break
+    return derived
 
 
 def receipt_alerts(receipts: dict[str, dict[str, Any]], now: datetime) -> list[str]:
@@ -484,10 +548,13 @@ def run_once(
     live = read_live_seats(orch_dir / LIVE_SEATS_PATH, ts)
     for name, state in live.items():
         seats[name] = state
+    audit_log = Path.home() / ".local" / "state" / "dot-door" / "audit.log"
+    for name, state in derive_seat_liveness(audit_log, orch_dir / CHAT_RELAY_LOG, seats, ts, runner=runner).items():
+        seats[name] = state
     tailscale_ok = check_tailscale(runner)
     launchd = check_launchd(runner)
     alerts = receipt_alerts(receipts, ts)
-    alerts.extend(dot_door_stale_alerts(Path.home() / ".local" / "state" / "dot-door" / "audit.log", ts))
+    alerts.extend(dot_door_stale_alerts(audit_log, ts))
     if not tailscale_ok:
         alerts.append("tailscale_unavailable")
     for short, status in launchd.items():

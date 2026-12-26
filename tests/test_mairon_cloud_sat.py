@@ -223,3 +223,31 @@ class LiveSeatsTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(cs.dot_door_stale_alerts(log, now, max_age_hours=6), [])
+
+    def test_derive_seat_liveness_from_audit_and_relay(self) -> None:
+        import os
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "audit.log"
+            relay = root / "chat-relay.err.log"
+            now = datetime(2026, 12, 26, 7, 0, 0, tzinfo=timezone.utc)
+            log.write_text(
+                "\n".join(
+                    [
+                        json.dumps({"ts": "2026-12-26T06:30:00Z", "key": "worldaidot", "auth": "ok"}),
+                        json.dumps({"ts": "2026-12-25T10:00:00Z", "key": "testdot", "auth": "ok"}),
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            relay.write_text("mairon_poll: tick matched=0 next=300\n", encoding="utf-8")
+            os.utime(relay, (now.timestamp() - 60, now.timestamp() - 60))
+            runner = FakeRunner(launchctl_out="83922\t0\torg.mairon.chat-relay\n")
+            seats = {"jlc-wa": "UNVERIFIED", "TestDot": "UNVERIFIED", "jlc-mini": "DEGRADED", "Instinct": "UNVERIFIED"}
+            derived = cs.derive_seat_liveness(log, relay, seats, now, runner=runner)
+            self.assertEqual(derived, {"jlc-wa": "HEALTHY", "Instinct": "HEALTHY"})
+            # Stale relay log must not promote Instinct.
+            os.utime(relay, (now.timestamp() - 3600, now.timestamp() - 3600))
+            self.assertEqual(cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner), {})

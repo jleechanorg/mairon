@@ -349,15 +349,22 @@ def check_orch_file(
 
 def check_tailscale(runner: Runner = subprocess.run) -> tuple[list[str], str]:
     """Inspect only BackendState, Self.Online, and Health count from tailscale."""
-    try:
-        proc = runner(
-            ["tailscale", "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=SUBPROCESS_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    proc = None
+    for timeout_s in (SUBPROCESS_TIMEOUT_S, max(SUBPROCESS_TIMEOUT_S, 15)):
+        try:
+            proc = runner(
+                ["tailscale", "status", "--json"],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            proc = None
+            continue
+        if proc.returncode == 0:
+            break
+    if proc is None:
         return ["tailscale_unavailable"], "unavailable"
     if proc.returncode != 0:
         return ["tailscale_unavailable"], "error"

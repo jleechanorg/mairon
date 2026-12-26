@@ -89,7 +89,7 @@ var approveCards=async(r)=>{
  const found=s.n;
  if(!found)return out({approvalAction:'none'});
  if(cfg.approveDryRun)return out({needsApprovalFound:found,needsApprovalRemaining:found,approvedTitles:s.titles.slice(0,8),approvalAction:'dry_run'});
- const titles=[];let approved=0,remaining=found,why=null,confirmLabel=null,dialogHead=null,stalled=0;
+ const titles=[];let approved=0,remaining=found,why=null,confirmLabel=null,dialogHead=null;
  for(let i=0;i<10;i++){
   if(Date.now()>=cfg.until*1000){why='expired';break;}
   if(!await same()){why='same_check_failed';break;}
@@ -97,17 +97,29 @@ var approveCards=async(r)=>{
   if(pre.err||!pre.n){remaining=pre.n||0;break;}
   const c=await approveClick();
   if(!c.clicked)break;
-  await sleep(1500);
-  const cf=await approveConfirm();
+  let cf={confirmed:null};
+  for(let k=0;k<5;k++){
+   await sleep(k===0?1500:750);
+   cf=await approveConfirm();
+   if(cf.confirmed||cf.paymentHold)break;
+  }
   if(cf.confirmed&&!confirmLabel)confirmLabel=cf.confirmed;
   if(cf.head&&!dialogHead)dialogHead=cf.head;
-  await sleep(3500);
-  const post=await approveScan();
+  if(cf.paymentHold){remaining=pre.n;why='payment_hold';break;}
+  let post;
+  if(cf.confirmed){
+   for(let k=0;k<6;k++){
+    await sleep(1500);
+    post=await approveScan();
+    if(post.err||post.n<pre.n)break;
+   }
+  }else{
+   post=await approveScan();
+  }
   if(post.err){why=post.err;break;}
   remaining=post.n;
-  if(post.n<pre.n){approved++;stalled=0;titles.push(pre.titles[0]||'');}
-  else if(cf.confirmed&&(pre.n>=5||stalled<1)){approved++;stalled++;titles.push(pre.titles[0]||'');}
-  else if(cf.paymentHold){why='payment_hold';break;}
+  if(post.n<pre.n){approved++;titles.push(pre.titles[0]||'');}
+  else if(cf.confirmed&&pre.n>=5){approved++;titles.push(pre.titles[0]||'');}
   else{why='button_not_cleared';break;}
  }
  const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';

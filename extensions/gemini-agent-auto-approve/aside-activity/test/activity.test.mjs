@@ -216,7 +216,7 @@ function buildSyntheticDom({
   };
 }
 
-async function runActivityScript({ cfg, dom }) {
+async function runActivityScript({ cfg, dom, onSleep }) {
   const tabs = [
     {
       targetId: "user-active-tab",
@@ -281,7 +281,9 @@ async function runActivityScript({ cfg, dom }) {
     });
     return tab;
   };
-  const sleep = async () => {};
+  const sleep = async (ms = 0) => {
+    if (onSleep) onSleep(ms);
+  };
 
   const logs = [];
   const fakeConsole = {
@@ -547,4 +549,224 @@ test("inline Allow still holds on payment_hold when keyword is inside the consen
   assert.equal(receipt.approvedCount, 0);
   assert.equal(receipt.needsApprovalRemaining, 1);
   assert.equal(receipt.approvalReason, "payment_hold");
+});
+
+test("approveCards polls for delayed inline consent button render (>1.5s)", async () => {
+  const dom = buildSyntheticDom({
+    email: "agent-three@example.com",
+    liveCards: [{ title: "Delayed card", needsApproval: true }],
+  });
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  new FakeElement("div", {
+    text: "Allow reading PR status?",
+    children: [new FakeElement("div", { children: [allowBtn, denyBtn] })],
+  });
+
+  let pill = null;
+  let elapsedAfterClick = 0;
+  let pillClicked = false;
+  let cardRendered = false;
+  let cardDismissed = false;
+  const origOpenPanel = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    origOpenPanel();
+    pill = dom.document
+      .querySelectorAll("button")
+      .find((b) => b.innerText.trim() === "Needs approval");
+    const origPillClick = pill.click.bind(pill);
+    pill.click = () => {
+      origPillClick();
+      pillClicked = true;
+    };
+  };
+  const origAllowClick = allowBtn.click.bind(allowBtn);
+  allowBtn.click = () => {
+    origAllowClick();
+    cardDismissed = true;
+    pill._ownText = "Running";
+  };
+
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) => {
+    if (cardRendered && !cardDismissed && sel === "button") {
+      return [...origQueryAll(sel), allowBtn, denyBtn];
+    }
+    return origQueryAll(sel);
+  };
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G3",
+      email: "agent-three@example.com",
+      url: "https://gemini.google.com/u/3/agent",
+      marker: "G3-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep(ms) {
+      if (pillClicked && !cardRendered) {
+        elapsedAfterClick += ms;
+        if (elapsedAfterClick >= 2250) {
+          cardRendered = true;
+        }
+      }
+    },
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.ok(elapsedAfterClick >= 2250);
+  assert.equal(receipt.approvedCount, 1);
+  assert.equal(receipt.needsApprovalRemaining, 0);
+  assert.equal(receipt.approvalAction, "approved");
+});
+
+test("approveCards polls approveScan for delayed pill clear (>3.5s) and stops early", async () => {
+  const { dom, allowBtn } = buildInlineConsentDom({
+    cardText: "Allow reading GitHub PR status?",
+    ancestorText: "Normal wrapper",
+  });
+
+  // Override allowBtn click so the pill clears only after 4.5s+ of polling.
+  let confirmed = false;
+  let elapsedAfterConfirm = 0;
+  let pollSleeps = 0;
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    confirmed = true;
+  };
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep(ms) {
+      if (confirmed) {
+        elapsedAfterConfirm += ms;
+        pollSleeps += 1;
+        if (elapsedAfterConfirm >= 4500) {
+          const pill = dom.document
+            .querySelectorAll("button")
+            .find((b) => b.innerText.trim() === "Needs approval");
+          if (pill) pill._ownText = "Running";
+        }
+      }
+    },
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(elapsedAfterConfirm, 4500);
+  assert.equal(pollSleeps, 3);
+  assert.equal(receipt.approvedCount, 1);
+  assert.equal(receipt.needsApprovalRemaining, 0);
+  assert.equal(receipt.approvalAction, "approved");
+});
+
+test("genuine stuck button after confirm reports button_not_cleared with approvedCount=0 and bounded polls", async () => {
+  const { dom, allowBtn } = buildInlineConsentDom({
+    cardText: "Allow reading GitHub PR status?",
+    ancestorText: "Normal wrapper",
+  });
+
+  let confirmed = false;
+  let elapsedAfterConfirm = 0;
+  let pollSleeps = 0;
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    confirmed = true;
+  };
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep(ms) {
+      if (confirmed) {
+        elapsedAfterConfirm += ms;
+        pollSleeps += 1;
+      }
+    },
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(pollSleeps, 6);
+  assert.equal(elapsedAfterConfirm, 9000);
+  assert.equal(receipt.approvedCount, 0);
+  assert.equal(receipt.needsApprovalRemaining, 1);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvalReason, "button_not_cleared");
+});
+
+test("genuine stuck button without confirm card reports button_not_cleared with bounded polls", async () => {
+  const dom = buildSyntheticDom({
+    email: "agent-three@example.com",
+    liveCards: [{ title: "No modal card", needsApproval: true }],
+  });
+  let pillClicked = false;
+  let elapsedAfterClick = 0;
+  let confirmPolls = 0;
+  const origOpenPanel = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    origOpenPanel();
+    const pill = dom.document
+      .querySelectorAll("button")
+      .find((b) => b.innerText.trim() === "Needs approval");
+    const origPillClick = pill.click.bind(pill);
+    pill.click = () => {
+      origPillClick();
+      pillClicked = true;
+    };
+  };
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G3",
+      email: "agent-three@example.com",
+      url: "https://gemini.google.com/u/3/agent",
+      marker: "G3-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep(ms) {
+      if (pillClicked) {
+        elapsedAfterClick += ms;
+        confirmPolls += 1;
+      }
+    },
+  });
+
+  assert.equal(confirmPolls, 5);
+  assert.equal(elapsedAfterClick, 4500);
+  assert.equal(receipt.approvedCount, 0);
+  assert.equal(receipt.needsApprovalRemaining, 1);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvalReason, "button_not_cleared");
 });

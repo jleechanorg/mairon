@@ -60,8 +60,14 @@ class FakeElement {
     if (selector === 'aside[aria-label="Activity"]') {
       return this.tagName === "ASIDE" && this.ariaLabel === "Activity";
     }
-    if (selector === 'button[aria-label="Agent, open activity"]') {
-      return this.tagName === "BUTTON" && this.ariaLabel === "Agent, open activity";
+    if (
+      selector === 'button[aria-label="Agent, open activity"]' ||
+      selector === 'button[aria-label$=", open activity"]'
+    ) {
+      return this.tagName === "BUTTON" && this.ariaLabel.endsWith(", open activity");
+    }
+    if (selector === '[role=dialog],[role=alertdialog],dialog[open]') {
+      return ["dialog", "alertdialog"].includes(this.attrs.role) || this.tagName === "DIALOG";
     }
     if (selector === 'button[aria-label^="Stop "]') {
       return this.tagName === "BUTTON" && this.ariaLabel.startsWith("Stop ");
@@ -245,7 +251,10 @@ async function runActivityScript({ cfg, dom }) {
           const matches = dom.document.querySelectorAll(selector);
           assert.equal(matches.length, 1, `expected 1 match for ${selector}`);
           matches[0].click();
-          if (selector === 'button[aria-label="Agent, open activity"]') {
+          if (
+            selector === 'button[aria-label="Agent, open activity"]' ||
+            selector === 'button[aria-label$=", open activity"]'
+          ) {
             dom.openPanel();
           }
         },
@@ -453,4 +462,89 @@ test("install.sh idempotently symlinks scripts, backs up existing files, and ren
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+function buildInlineConsentDom({ cardText, ancestorText, email = "agent-two@example.com" }) {
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  const btnRow = new FakeElement("div", { children: [allowBtn, denyBtn] });
+  const card = new FakeElement("div", { text: cardText, children: [btnRow] });
+  const mid1 = new FakeElement("div", { children: [card] });
+  const mid2 = new FakeElement("div", { text: ancestorText, children: [mid1] });
+
+  const dom = buildSyntheticDom({
+    email,
+    liveCards: [{ title: "Review PR", needsApproval: true }],
+  });
+  let cardPresent = true;
+  dom.document.body.appendChild(mid2);
+
+  const origClick = allowBtn.click.bind(allowBtn);
+  allowBtn.click = () => {
+    origClick();
+    cardPresent = false;
+    // Also clear the "Needs approval" pill when the consent card is accepted.
+    const pill = dom.document
+      .querySelectorAll("button")
+      .find((b) => b.innerText.trim() === "Needs approval");
+    if (pill) pill._ownText = "Running";
+  };
+
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => cardPresent || (el !== allowBtn && el !== denyBtn));
+
+  return { dom, allowBtn };
+}
+
+test("inline Allow clicks when payment keywords appear only in distant ancestor task text", async () => {
+  const { dom, allowBtn } = buildInlineConsentDom({
+    cardText: "Allow reading GitHub PR #13016 status?",
+    ancestorText: "Payments lane prod deploy stripe billing context from earlier task",
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(receipt.approvedCount, 1);
+  assert.equal(receipt.needsApprovalRemaining, 0);
+  assert.equal(receipt.approvalAction, "approved");
+});
+
+test("inline Allow still holds on payment_hold when keyword is inside the consent card itself", async () => {
+  const { dom, allowBtn } = buildInlineConsentDom({
+    cardText: "Allow charging credit card payment via Stripe billing?",
+    ancestorText: "Normal task wrapper",
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked || 0, 0);
+  assert.equal(receipt.approvedCount, 0);
+  assert.equal(receipt.needsApprovalRemaining, 1);
+  assert.equal(receipt.approvalReason, "payment_hold");
 });

@@ -139,11 +139,28 @@ test("GitHub connector write cards with billing/payment code in payload are appr
   // Even on connector.github.mcp.write, explicit purchase metadata still holds.
   assert.equal(M.decide(S(), { ...markedCard, purchase: true }, false).reason, "payment");
   assert.equal(M.decide(S(), { ...markedCard, attrs: { "data-maa-purchase": "1" } }, false).reason, "payment");
+  // parseCard preserves policy even when a filename/host matches HOST_RE in the heading.
+  const hostLikeHeading = M.parseCard("Open scripts/cost_report_lib.py? billing", "Open scripts/cost_report_lib.py?", "connector.github.mcp.write", "");
+  assert.equal(hostLikeHeading.policy, "connector.github.mcp.write");
+  assert.equal(M.decide(S(), { ...hostLikeHeading, purchase: false, text: "billing", attrs: {} }, false).ok, true);
+  // Adversarial: non-GitHub policy card cannot spoof GITHUB_ACTION_RE or Files preview to bypass payment hold.
+  const spoofedBrowser = {
+    ...M.parseCard("Continue? Action: Push files to GitHub Repository owner: org Files · 1 · Content: Confirm payment of $20", "", "connector.browser.page.upload", "https://shop.example"),
+    purchase: false,
+    text: "Continue? Action: Push files to GitHub Repository owner: org Files · 1 · Content: Confirm payment of $20",
+    attrs: {},
+  };
+  assert.match(M.decide(S(), spoofedBrowser, false).reason, /^payment/, "non-GitHub connector must stay payment-held even if body spoofs GitHub text");
+  // Adversarial: unmarked card with a payment title cannot be overridden by GitHub text in body.
+  const spoofedTitle = {
+    ...M.parseCard("Confirm payment of $20? Action: Push files to GitHub Repository owner: org", "", "", ""),
+    purchase: null,
+    text: "Confirm payment of $20? Action: Push files to GitHub Repository owner: org",
+    attrs: {},
+  };
+  assert.match(M.decide(S(), spoofedTitle, false).reason, /^payment/, "payment title must stay held even on unmarked card with GitHub body text");
   // Non-GitHub cards with billing/payment in header remain held.
   assert.match(M.decide(S(), action("Update billing plan", "Confirm billing charge of $20?"), false).reason, /^payment/);
-  // Non-GitHub card with payment words only inside Files · 1 · Content: is not falsely held.
-  const filePreviewOnly = "Save draft snippet?\nFiles · 1 · File path: notes.py\nFiles · 1 · Content: # stripe billing invoice";
-  assert.equal(M.decide(S(), { ...M.parseCard(filePreviewOnly, "", "connector.notes.write", ""), purchase: false, text: filePreviewOnly, attrs: {} }, false).ok, true);
 });
 
 test("preferAlways picks Always allow when present, otherwise Allow; preferAlways=false picks Allow once", () => {

@@ -27,7 +27,6 @@ const MAA = (() => {
   // billing/payment/invoice code or branch names that otherwise false-positive PaymentHold.
   const NON_PAYMENT_POLICY_RE = /^connector\.github\./i;
   const GITHUB_ACTION_RE = /\bAction:\s*(?:Push files to GitHub|Create a GitHub (?:branch|pull request|issue)|Update a GitHub)\b[\s\S]*\bRepository owner:\s*\S+/i;
-  const FILE_CONTENT_PREVIEW_RE = /\bFiles\s*·\s*\d+\s*·\s*Content:/i;
 
   // Always-allow labels (en / zh-TW / zh-CN / ja). Broad "always allow all web access" style labels are excluded.
   const ALWAYS_RE = /^(?:一律允許|永久允許|總是允許|始終允許|永遠允許|一律允许|永久允许|总是允许|始终允许|always allow|allow always)|^(?!.*すべて).*常に許可(?:する)?$/i;
@@ -138,12 +137,13 @@ const MAA = (() => {
   function paymentReason(card) {
     if (card.purchase || card.attrs?.['data-maa-purchase']) return 'payment';
     if (card.policy && NON_PAYMENT_POLICY_RE.test(card.policy)) return null;
-    const rawText = String(card.text || '');
-    if (GITHUB_ACTION_RE.test(rawText)) return null;
-    const bodyForPayment = FILE_CONTENT_PREVIEW_RE.test(rawText) ? rawText.split(FILE_CONTENT_PREVIEW_RE)[0] : rawText;
-    const text = (card.title || card.action || '') + ' ' + bodyForPayment;
     const hold = (typeof globalThis !== 'undefined' && globalThis.PaymentHold) || (typeof PaymentHold !== 'undefined' && PaymentHold) || null;
-    if (hold && hold.isPaymentText(text)) return 'payment: ' + hold.paymentMatch(text);
+    if (!hold) return null;
+    const title = card.title || card.action || '';
+    if (hold.isPaymentText(title)) return 'payment: ' + hold.paymentMatch(title);
+    const rawText = String(card.text || '');
+    if (!card.policy && GITHUB_ACTION_RE.test(rawText)) return null;
+    if (hold.isPaymentText(rawText)) return 'payment: ' + hold.paymentMatch(rawText);
     return null;
   }
 

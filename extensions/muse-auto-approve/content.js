@@ -349,16 +349,13 @@
       const target = M.clickTarget(buttons, settings.preferAlways && !onceOnly);
       if (!d.ok || !target) {
         pending++;
-        if (!d.ok && d.reason !== 'disabled' && d.reason !== 'not trusted') {
+        if (!d.ok) {
           holds.set(key, d.reason);
           activeHeld.add(key);
-          if (node.getAttribute('data-' + MARKER) !== 'held') {
+          if (d.reason !== 'disabled' && d.reason !== 'not trusted' && node.getAttribute('data-' + MARKER) !== 'held') {
             node.setAttribute('data-' + MARKER, 'held');
             node.setAttribute('data-' + MARKER + '-reason', d.reason);
           }
-        } else if (!d.ok) {
-          holds.set(key, d.reason);
-          activeHeld.add(key);
         }
         continue;
       }

@@ -106,12 +106,13 @@ var approveCards=async(r)=>{
   if(cf.confirmed&&!confirmLabel)confirmLabel=cf.confirmed;
   if(cf.head&&!dialogHead)dialogHead=cf.head;
   if(cf.paymentHold){remaining=pre.n;why='payment_hold';break;}
+  const titlesChanged=(a,b)=>JSON.stringify(a.titles||[])!==JSON.stringify(b.titles||[]);
   let post;
   if(cf.confirmed){
    for(let k=0;k<6;k++){
     await sleep(1500);
     post=await approveScan();
-    if(post.err||post.n<pre.n)break;
+    if(post.err||post.n<pre.n||(pre.n>=5&&titlesChanged(pre,post)))break;
    }
   }else{
    post=await approveScan();
@@ -119,7 +120,7 @@ var approveCards=async(r)=>{
   if(post.err){why=post.err;break;}
   remaining=post.n;
   if(post.n<pre.n){approved++;titles.push(pre.titles[0]||'');}
-  else if(cf.confirmed&&pre.n>=5){approved++;titles.push(pre.titles[0]||'');}
+  else if(cf.confirmed&&pre.n>=5&&titlesChanged(pre,post)){approved++;titles.push(pre.titles[0]||'');}
   else{why='button_not_cleared';break;}
  }
  const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';

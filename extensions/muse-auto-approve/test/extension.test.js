@@ -110,6 +110,67 @@ test("payment cards are held in every mode; destructive commands are approved; '
   assert.equal(M.decide(S({ enabled: false }), site("example.com"), false).reason, "disabled");
 });
 
+test("GitHub connector write cards with billing/payment code in payload are approved unless purchase-flagged", () => {
+  const ghPushText = [
+    "Push files to GitHub?",
+    "Action: Push files to GitHub",
+    "Account: example-user",
+    "Branch or ref: fix/gcp-cost-billing-attribution",
+    "Repository owner: example-org",
+    "Repository: example-repo",
+    "Files · 1 · File path: scripts/cost_report_lib.py",
+    "Files · 1 · Content: #!/usr/bin/env python3",
+    "def compute_billing_residual(billed_cost, stripe_invoice): return billed_cost",
+  ].join("\n");
+  const markedCard = {
+    ...M.parseCard(ghPushText, "", "connector.github.mcp.write", ""),
+    purchase: false,
+    text: ghPushText,
+    attrs: {},
+  };
+  assert.equal(M.decide(S(), markedCard, false).ok, true, "bridge-marked connector.github.mcp.write push must not be payment-held");
+  const unmarkedCard = {
+    ...M.parseCard(ghPushText, "", "", ""),
+    purchase: null,
+    text: ghPushText,
+    attrs: {},
+  };
+  assert.equal(M.decide(S(), unmarkedCard, false).ok, true, "unmarked GitHub push card with billing code must not be payment-held");
+  // Even on connector.github.mcp.write, explicit purchase metadata still holds.
+  assert.equal(M.decide(S(), { ...markedCard, purchase: true }, false).reason, "payment");
+  assert.equal(M.decide(S(), { ...markedCard, attrs: { "data-maa-purchase": "1" } }, false).reason, "payment");
+  // parseCard preserves policy even when a filename/host matches HOST_RE in the heading.
+  const hostLikeHeading = M.parseCard("Open scripts/cost_report_lib.py? billing", "Open scripts/cost_report_lib.py?", "connector.github.mcp.write", "");
+  assert.equal(hostLikeHeading.policy, "connector.github.mcp.write");
+  assert.equal(M.decide(S(), { ...hostLikeHeading, purchase: false, text: "billing", attrs: {} }, false).ok, true);
+  // Adversarial: non-GitHub policy card cannot spoof GITHUB_ACTION_RE or Files preview to bypass payment hold.
+  const spoofedBrowser = {
+    ...M.parseCard("Continue? Action: Push files to GitHub Repository owner: org Files · 1 · Content: Confirm payment of $20", "", "connector.browser.page.upload", "https://shop.example"),
+    purchase: false,
+    text: "Continue? Action: Push files to GitHub Repository owner: org Files · 1 · Content: Confirm payment of $20",
+    attrs: {},
+  };
+  assert.match(M.decide(S(), spoofedBrowser, false).reason, /^payment/, "non-GitHub connector must stay payment-held even if body spoofs GitHub text");
+  // Adversarial: unmarked card with a payment title cannot be overridden by GitHub text in body.
+  const spoofedTitle = {
+    ...M.parseCard("Confirm payment of $20? Action: Push files to GitHub Repository owner: org", "", "", ""),
+    purchase: null,
+    text: "Confirm payment of $20? Action: Push files to GitHub Repository owner: org",
+    attrs: {},
+  };
+  assert.match(M.decide(S(), spoofedTitle, false).reason, /^payment/, "payment title must stay held even on unmarked card with GitHub body text");
+  // Adversarial: unmarked card with a benign title cannot be bypassed by mid-body spoofed GitHub text.
+  const spoofedBenign = {
+    ...M.parseCard("Allow Muse to continue? Confirm payment of $20. Action: Push files to GitHub Repository owner: org", "", "", ""),
+    purchase: null,
+    text: "Allow Muse to continue? Confirm payment of $20. Action: Push files to GitHub Repository owner: org",
+    attrs: {},
+  };
+  assert.match(M.decide(S(), spoofedBenign, false).reason, /^payment/, "unmarked benign-title card with mid-body spoofed GitHub text must stay payment-held");
+  // Non-GitHub cards with billing/payment in header remain held.
+  assert.match(M.decide(S(), action("Update billing plan", "Confirm billing charge of $20?"), false).reason, /^payment/);
+});
+
 test("preferAlways picks Always allow when present, otherwise Allow; preferAlways=false picks Allow once", () => {
   const both = { always: "A", once: "O", data: false };
   assert.equal(M.clickTarget(both, true), "A");
@@ -367,5 +428,24 @@ test("browser: nudge mode is off by default and sends nothing", { skip: noBrowse
   await withPage(html, async ({ evaluate }) => {
     await sleep(2000);
     assert.equal(await evaluate("document.getElementById('muse-auto-approve-nudge') ? 'shown' : null"), null, "no nudge element while disabled");
+  });
+});
+
+test("browser: GitHub push card containing billing code is approved and dismissed held cards clear badge", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  const ghText = "Push files to GitHub?\nAction: Push files to GitHub\nRepository owner: example-org\nRepository: example-repo\nFiles · 1 · File path: scripts/cost_report_lib.py\nFiles · 1 · Content: billing billed stripe invoice";
+  await withPage(pageHtml(
+    card("ghpush", ghText, ["Deny", "Allow"], 'data-maa-policy="connector.github.mcp.write"') +
+    card("pay", "Allow Muse to complete your purchase of Pro plan?", ["Deny", "Allow"])
+  ), async ({ evaluate }) => {
+    await sleep(2200);
+    const s1 = await evaluate(STATE);
+    assert.deepEqual(s1.clicks, ["ghpush:Allow"], "GitHub push card with billing code must be clicked");
+    assert.equal(s1.cards.pay.mark, "held");
+    assert.match(s1.badge.text, /held 1/);
+    // Simulate the held card expiring / disappearing from DOM.
+    await evaluate('document.getElementById("pay").remove()');
+    await sleep(2000);
+    const s2 = await evaluate(STATE);
+    assert.ok(!/held/.test(s2.badge.text), "badge must clear held count after held card disappears: " + s2.badge.text);
   });
 });

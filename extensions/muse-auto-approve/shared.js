@@ -23,6 +23,10 @@ const MAA = (() => {
   const QUOTED_RE = /[「『“"]([^」』”"]+)[」』”"]/;
   const ACCESS_RE = /(存取|訪問|访问|開啟|打開|打开|前往|瀏覽|浏览|アクセス|閲覧|接続|開く|開きます|\b(?:access|visit|open|browse)\b)/i;
   const UPLOAD_POLICY = 'connector.browser.page.upload';
+  // Developer/repo connectors (GitHub MCP) cannot execute financial charges; their payloads often contain
+  // billing/payment/invoice code or branch names that otherwise false-positive PaymentHold.
+  const NON_PAYMENT_POLICY_RE = /^connector\.github\./i;
+  const GITHUB_ACTION_RE = /^\s*(?:(?:Allow Muse to )?(?:Push files to GitHub|Create a GitHub (?:branch|pull request|issue)|Update a GitHub (?:file|pull request|issue|branch))[^?]*\?\s*)?Action:\s*(?:Push files to GitHub|Create a GitHub (?:branch|pull request|issue)|Update a GitHub (?:file|pull request|issue|branch))\b[\s\S]{0,240}\bRepository owner:\s*\S+/i;
 
   // Always-allow labels (en / zh-TW / zh-CN / ja). Broad "always allow all web access" style labels are excluded.
   const ALWAYS_RE = /^(?:一律允許|永久允許|總是允許|始終允許|永遠允許|一律允许|永久允许|总是允许|始终允许|always allow|allow always)|^(?!.*すべて).*常に許可(?:する)?$/i;
@@ -111,7 +115,7 @@ const MAA = (() => {
     }
     const host = hostMatch ? hostMatch[0].toLowerCase() : '';
     const uploadSite = !host && policy === UPLOAD_POLICY ? normalizeHost(site) : '';
-    return { host, chat, title, action: host ? '' : title, policy: host ? '' : policy || '', site: uploadSite };
+    return { host, chat, title, action: host ? '' : title, policy: policy || '', site: uploadSite };
   }
 
   function cardKey(card) {
@@ -132,9 +136,14 @@ const MAA = (() => {
   // onceOnly: the user pressed "just this once" for this key in the popup (purchases allowed then, as in 1.6.0).
   function paymentReason(card) {
     if (card.purchase || card.attrs?.['data-maa-purchase']) return 'payment';
-    const text = (card.title || card.action || '') + ' ' + (card.text || '');
+    if (card.policy && NON_PAYMENT_POLICY_RE.test(card.policy)) return null;
     const hold = (typeof globalThis !== 'undefined' && globalThis.PaymentHold) || (typeof PaymentHold !== 'undefined' && PaymentHold) || null;
-    if (hold && hold.isPaymentText(text)) return 'payment: ' + hold.paymentMatch(text);
+    if (!hold) return null;
+    const title = card.title || card.action || '';
+    if (hold.isPaymentText(title)) return 'payment: ' + hold.paymentMatch(title);
+    const rawText = String(card.text || '');
+    if (!card.policy && GITHUB_ACTION_RE.test(rawText)) return null;
+    if (hold.isPaymentText(rawText)) return 'payment: ' + hold.paymentMatch(rawText);
     return null;
   }
 

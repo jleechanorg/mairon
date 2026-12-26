@@ -21,8 +21,10 @@ MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}\Z")
 
 def scalar(value):
     value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1].strip()
+    # A comment outside quotes is not part of the scalar. Preserve # inside.
+    quoted = re.fullmatch(r"""(['"])(.*?)\1(?:\s+#.*)?""", value)
+    if quoted:
+        return quoted.group(2).strip()
     return re.split(r"\s+#", value, maxsplit=1)[0].strip()
 
 

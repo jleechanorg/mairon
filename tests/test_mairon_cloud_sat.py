@@ -458,3 +458,116 @@ class TailscaleProbeTests(unittest.TestCase):
         self.assertFalse(snap["tailscale_ok"])
         self.assertIn("tailscale_health_warnings", snap["alerts"])
         self.assertNotIn("tailscale_unavailable", snap["alerts"])
+
+
+class BdGms9Tests(unittest.TestCase):
+    def test_read_receipts_ignores_older_out_of_order_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "receipts.jsonl"
+            path.write_text(
+                json.dumps({"time": "2026-12-26T17:58:00Z", "agent": "G1", "action": "observe", "active": 5}) + "\n"
+                + json.dumps({"time": "2026-12-26T17:55:00Z", "agent": "G2", "action": "observe", "active": 4}) + "\n"
+                + json.dumps({"time": "2026-12-26T17:00:00Z", "agent": "G2", "action": "observe", "active": 9}) + "\n",
+                encoding="utf-8",
+            )
+            latest = cs.read_receipts(path)
+            self.assertEqual(latest["G1"]["time"], "2026-12-26T17:58:00Z")
+            self.assertEqual(latest["G2"]["time"], "2026-12-26T17:55:00Z")
+            self.assertEqual(latest["G2"]["active"], 4)
+
+    def test_stale_g2_beside_fresh_g1_alerts_and_does_not_promote_seat(self) -> None:
+        now = datetime(2026, 12, 26, 18, 0, 0, tzinfo=timezone.utc)
+        receipts = {
+            "G1": {
+                "time": "2026-12-26T17:58:00Z",
+                "action": "observe",
+                "active": 5,
+                "activeProgressing": 5,
+                "needsApprovalRemaining": 0,
+            },
+            "G2": {
+                "time": "2026-12-26T17:00:00Z",
+                "action": "observe",
+                "active": 4,
+                "activeProgressing": 4,
+                "needsApprovalRemaining": 0,
+            },
+            "G3": {
+                "time": "2026-12-26T17:57:00Z",
+                "action": "observe",
+                "active": 3,
+                "activeProgressing": 3,
+                "needsApprovalRemaining": 0,
+            },
+        }
+        alerts = cs.receipt_alerts(receipts, now)
+        self.assertIn("G2:stale(60m)", alerts)
+        self.assertFalse(any(a.startswith("G1:") for a in alerts))
+        self.assertFalse(any(a.startswith("G3:") for a in alerts))
+
+        snap = cs.build_snapshot(
+            now=now,
+            tailscale_ok=True,
+            launchd={"dot_door": "ok"},
+            approved_until="2026-12-26T22:21:36Z",
+            receipts=receipts,
+            seats={"G1": "IDLE", "G2": "DEGRADED", "G3": "IDLE"},
+            alerts=alerts,
+        )
+        self.assertEqual(snap["seats"]["G1"]["s"], "HEALTHY")
+        self.assertEqual(snap["seats"]["G2"]["s"], "DEGRADED")
+        self.assertEqual(snap["seats"]["G3"]["s"], "HEALTHY")
+
+    def test_sync_orch_telemetry_preserves_intervening_coordinator_edit_and_mtime(self) -> None:
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p0 = root / "p0.json"
+            p1 = root / "p1.json"
+            old_ts = "2026-12-26T16:00:00Z"
+            coord_ts = "2026-12-26T18:04:55Z"
+            old_mtime = 1798300000.0
+            coord_mtime = 1798307500.0
+
+            p0.write_text(json.dumps({"updated_at": old_ts, "holds": ["keep"]}), encoding="utf-8")
+            p1.write_text(json.dumps({"updated_at": old_ts, "cloud": {"ts": old_ts, "G1": "DEGRADED"}}), encoding="utf-8")
+            os.utime(p0, (old_mtime, old_mtime))
+            os.utime(p1, (old_mtime, old_mtime))
+
+            real_loads = json.loads
+
+            def intervening_loads(text: str, *args, **kwargs):
+                data = real_loads(text, *args, **kwargs)
+                if isinstance(data, dict) and "cloud" in data:
+                    p1.write_text(
+                        json.dumps({
+                            "updated_at": coord_ts,
+                            "coordinator_note": "intervening-edit",
+                            "cloud": {"ts": coord_ts, "G1": "BUSY_BLOCKED"},
+                        }),
+                        encoding="utf-8",
+                    )
+                    os.utime(p1, (coord_mtime, coord_mtime))
+                return data
+
+            snap = {
+                "updated_at": "2026-12-26T18:05:00Z",
+                "util": "G1:5,G2:4,G3:3",
+                "alerts": [],
+                "seats": {"G1": {"s": "HEALTHY"}, "G3": {"s": "HEALTHY"}},
+            }
+            with mock.patch.object(cs.json, "loads", side_effect=intervening_loads):
+                cs.sync_orch_telemetry(root, snap)
+
+            got_p0 = json.loads(p0.read_text(encoding="utf-8"))
+            got_p1 = json.loads(p1.read_text(encoding="utf-8"))
+            self.assertEqual(got_p0["updated_at"], old_ts)
+            self.assertEqual(got_p0["cloud_sat_synced_at"], "2026-12-26T18:05:00Z")
+            self.assertAlmostEqual(p0.stat().st_mtime, old_mtime, places=1)
+            # Intervening coordinator edit and timestamp on p1.json must survive untouched.
+            self.assertEqual(got_p1["updated_at"], coord_ts)
+            self.assertEqual(got_p1["coordinator_note"], "intervening-edit")
+            self.assertEqual(got_p1["cloud"]["G1"], "BUSY_BLOCKED")
+            self.assertAlmostEqual(p1.stat().st_mtime, coord_mtime, places=1)

@@ -152,5 +152,38 @@ class CycleScriptTests(unittest.TestCase):
                 self.assertEqual(plistlib.load(f)["ProgramArguments"][-1], str(h))
 
 
+    def test_quota_failure_records_phases_json_without_false_completion(self):
+        with tempfile.TemporaryDirectory() as home:
+            p0_valid = {
+                "autonomy_timebox": {
+                    "approved_until": "2026-12-26T18:21:36Z",
+                    "state": "ACTIVE",
+                }
+            }
+            _setup_home(Path(home), p0_raw=p0_valid)
+            _write_exec(
+                Path(home) / "bin" / "claude",
+                "#!/bin/bash\necho \"You've hit your limit - try again at Dec 28 19:00 PT\"\nexit 1\n",
+            )
+            env = {
+                **os.environ,
+                "HOME": home,
+                "MAIRON_CYCLE_NOW": "2026-12-26T10:25:00Z",
+                "MAIRON_REPO": str(SCRIPT.parent.parent),
+            }
+            r = subprocess.run(["bash", str(SCRIPT), "4"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 1)
+            run_dirs = list(Path(home).glob(".local/state/mairon-cycle/4h/*"))
+            self.assertEqual(len(run_dirs), 1)
+            run = run_dirs[0]
+            self.assertTrue((run / "failed").exists())
+            self.assertFalse((run / "completed").exists())
+            phases = json.loads((run / "phases.json").read_text())
+            self.assertEqual(phases["phases"]["collection"], "ok")
+            self.assertEqual(phases["phases"]["analysis"], "failed_quota")
+            self.assertEqual(phases["phases"]["publication"], "missing")
+            self.assertEqual(phases["phases"]["delivery"], "missing")
+            self.assertEqual(phases["reset_hint"], "Dec 28 19:00 PT")
+
 if __name__ == "__main__":
     unittest.main()

@@ -709,5 +709,124 @@ class MaironWatchdogTests(unittest.TestCase):
         self.assertEqual(alerts, ["gemini_config_stale_instruction:G1"])
 
 
+    def test_cycle_phases_distinguish_collection_analysis_publication_delivery(self) -> None:
+        cycle_dir = self.root / "mairon-cycle" / "4h"
+        ok_run = cycle_dir / "20261225T1600"
+        ok_run.mkdir(parents=True)
+        (ok_run / "audit.md").write_text("# audit ok\n", encoding="utf-8")
+        (ok_run / "surfaces").write_text("ok\n", encoding="utf-8")
+        (ok_run / "cycle.out").write_text(
+            "CYCLE_DONE /tmp/mairon-cycle-4h-2026-12-25-0800.md https://github.com/jleechanorg/mairon/commit/abc\n",
+            encoding="utf-8",
+        )
+        (ok_run / "completed").write_text("2026-12-25T16:05:00Z\n", encoding="utf-8")
+        classified_ok = wd.classify_cycle_run(ok_run)
+        self.assertEqual(
+            classified_ok["phases"],
+            {"collection": "ok", "analysis": "ok", "publication": "ok", "delivery": "ok"},
+        )
+        self.assertFalse(classified_ok["score_pending"])
+
+        quota_run = cycle_dir / "20261225T2000"
+        quota_run.mkdir(parents=True)
+        (quota_run / "audit.md").write_text("audit window 0 UNVERIFIED\n", encoding="utf-8")
+        (quota_run / "cycle.out").write_text(
+            "You've hit your limit · resets Dec 28 at 7:00pm PT\n",
+            encoding="utf-8",
+        )
+        (quota_run / "failed").write_text("2026-12-25T20:01:00Z\n", encoding="utf-8")
+        classified_q = wd.classify_cycle_run(quota_run)
+        self.assertEqual(
+            classified_q["phases"],
+            {
+                "collection": "degraded",
+                "analysis": "failed_quota",
+                "publication": "missing",
+                "delivery": "missing",
+            },
+        )
+        self.assertTrue(classified_q["quota_failure"])
+        self.assertTrue(classified_q["score_pending"])
+
+    def test_replay_five_synthetic_quota_failures_collapses_into_one_incident(self) -> None:
+        """Synthetic replay (real cycle.out logs not present in repo) for bd-gy2l."""
+        cycle_dir = self.root / "mairon-cycle"
+        last_ok = cycle_dir / "4h" / "20261225T1200"
+        last_ok.mkdir(parents=True)
+        (last_ok / "audit.md").write_text("# audit\n", encoding="utf-8")
+        (last_ok / "cycle.out").write_text(
+            "CYCLE_DONE /home/user/roadmap/mairon-cycle-4h-2026-12-25-0400.md https://example.test/commit/ok\n",
+            encoding="utf-8",
+        )
+        (last_ok / "completed").write_text("2026-12-25T12:05:00Z\n", encoding="utf-8")
+
+        failed_slots = [
+            ("4h", "20261225T1600"),
+            ("4h", "20261225T2000"),
+            ("12h", "20261226T0000"),
+            ("4h", "20261226T0400"),
+            ("4h", "20261226T0800"),
+        ]
+        raw_files = []
+        for win, slot in failed_slots:
+            run = cycle_dir / win / slot
+            run.mkdir(parents=True)
+            (run / "audit.md").write_text("# audit\n", encoding="utf-8")
+            out_file = run / "cycle.out"
+            out_file.write_text(
+                "You've hit your limit - try again at Dec 28 19:00 PT\n",
+                encoding="utf-8",
+            )
+            (run / "failed").write_text(f"{slot}\n", encoding="utf-8")
+            raw_files.append(out_file)
+
+        alerts, incident = wd.check_cycle_health(cycle_dir)
+        self.assertEqual(alerts, ["cycle_analyst_quota_exhausted"])
+        self.assertEqual(incident["count"], 5)
+        self.assertEqual(incident["failed_phase"], "analysis")
+        self.assertEqual(
+            incident["last_verified_report"],
+            "/home/user/roadmap/mairon-cycle-4h-2026-12-25-0400.md",
+        )
+        self.assertEqual(incident["provider_reset"], "Dec 28 19:00 PT")
+        self.assertEqual(incident["outstanding_scores"], 5)
+
+        replayed = wd.replay_cycle_records(
+            raw_files,
+            last_verified_report="/home/user/roadmap/mairon-cycle-4h-2026-12-25-0400.md",
+        )
+        self.assertEqual(replayed["alerts"], ["cycle_analyst_quota_exhausted"])
+        self.assertEqual(replayed["incident"]["count"], 5)
+        self.assertEqual(replayed["incident"]["provider_reset"], "Dec 28 19:00 PT")
+
+        self._seed_healthy()
+        snap, payload, msg = wd.run_watchdog(
+            orch_dir=self.orch_dir,
+            gemini_dir=self.gemini_dir,
+            cycle_dir=cycle_dir,
+            now=self.now,
+            notify_on_change=True,
+            runner=FakeRunner(),
+        )
+        self.assertLess(len(payload), wd.MAX_SNAPSHOT_BYTES)
+        self.assertEqual(snap["alerts"], ["cycle_analyst_quota_exhausted"])
+        self.assertIsNotNone(msg)
+        assert msg is not None
+        self.assertIn("incident=5 quota failure(s)", msg)
+        self.assertIn("Dec 28 19:00 PT", msg)
+        self.assertIn("outstanding_scores=5", msg)
+
+        recovered = cycle_dir / "4h" / "20261229T0400"
+        recovered.mkdir(parents=True)
+        (recovered / "audit.md").write_text("# audit\n", encoding="utf-8")
+        (recovered / "cycle.out").write_text(
+            "CYCLE_DONE /home/user/roadmap/mairon-cycle-4h-2026-12-28-2000.md https://example.test/commit/r\n",
+            encoding="utf-8",
+        )
+        (recovered / "completed").write_text("2026-12-29T04:05:00Z\n", encoding="utf-8")
+        rec_alerts, rec_incident = wd.check_cycle_health(cycle_dir)
+        self.assertEqual(rec_alerts, [])
+        self.assertEqual(rec_incident, {})
+
 if __name__ == "__main__":
     unittest.main()

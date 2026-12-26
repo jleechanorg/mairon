@@ -1,4 +1,5 @@
 import itertools
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
 import sys
@@ -212,11 +213,24 @@ class BackgroundStatusTests(Fixture):
         self.chat.msg(f"MAIRON {T1} | wrong sender", sender=OTHER)
         self.chat.msg(f"MAIRON {T2} | unrelated incoming")
         self.assertEqual(self.post(request)[1]["state"], "pending")
-        arriving = threading.Timer(0.12, lambda: self.chat.msg(f"MAIRON {T1} | exact late reply"))
-        arriving.start()
-        self.addCleanup(arriving.join)
-        started = time.monotonic()
-        code, body = self.post({**request, "wait_ms": 6000})
+        # Commit only after the long poll has completed its first empty lookup.
+        # A wall-clock Timer can collide with the rollback-journal read (timeout=0)
+        # or run before the read starts. Neither is the delayed-reply case here.
+        original = Imessage.indexed_replies
+        lookups = []
+        with ThreadPoolExecutor(max_workers=1) as arrival:
+            def lookup(imsg, *args, **kwargs):
+                result = original(imsg, *args, **kwargs)
+                lookups.append(result)
+                if len(lookups) == 1:
+                    self.assertEqual(result, {})
+                    arrival.submit(self.chat.msg, f"MAIRON {T1} | exact late reply").result(timeout=2)
+                return result
+
+            started = time.monotonic()
+            with mock.patch.object(Imessage, "indexed_replies", new=lookup):
+                code, body = self.post({**request, "wait_ms": 6000})
+        self.assertEqual(len(lookups), 2)
         self.assertEqual((code, body["state"], body.get("reply")),
                          (200, "replied", "exact late reply"))
         self.assertLess(time.monotonic() - started, 3.0)

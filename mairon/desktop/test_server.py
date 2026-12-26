@@ -16,6 +16,7 @@ from mairon.desktop.server import (
     CmuxWorkspaceStore,
     MAX_MEDIA_UPLOAD,
     ServerConfigurationError,
+    _validate_chat,
     create_handler,
     cmux_read_argv,
     read_cmux_activity,
@@ -916,6 +917,46 @@ class MaironCmuxWorkspaceTests(unittest.TestCase):
         status, _, body = self.read_status()
         self.assertEqual(json.loads(body)["config_state"], "error")
         self.assertEqual(status, 200)
+
+
+
+
+class RuntimeParityValidationTests(unittest.TestCase):
+    BASE_DECIDE = {
+        "op": "decide",
+        "repository": "jleechanorg/mairon",
+        "number": 42,
+        "head": "a" * 40,
+        "action": "approve",
+    }
+
+    def test_decide_accepts_valid_repository_and_optional_workflow(self):
+        self.assertEqual(_validate_chat(dict(self.BASE_DECIDE)), ("decide", 200))
+        with_workflow = {**self.BASE_DECIDE, "workflow": "human-review-v1"}
+        self.assertEqual(_validate_chat(with_workflow), ("decide", 200))
+
+    def test_decide_rejects_invalid_repository_segments_like_runtime(self):
+        for bad_repo in (
+            "./mairon",
+            "jleechanorg/..",
+            "../mairon",
+            "jleechanorg/.",
+            "/mairon",
+            "jleechanorg/",
+            "a/b/c",
+            ("a" * 101) + "/mairon",
+            "jleechanorg/" + ("b" * 101),
+            123,
+        ):
+            with self.subTest(repository=bad_repo):
+                with self.assertRaises(ValueError):
+                    _validate_chat({**self.BASE_DECIDE, "repository": bad_repo})
+
+    def test_decide_rejects_invalid_workflow_values_like_runtime(self):
+        for bad_workflow in ("", "   ", "w" * 121, 123, None, {"name": "x"}):
+            with self.subTest(workflow=bad_workflow):
+                with self.assertRaises(ValueError):
+                    _validate_chat({**self.BASE_DECIDE, "workflow": bad_workflow})
 
 
 if __name__ == "__main__":

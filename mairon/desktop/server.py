@@ -47,7 +47,7 @@ CHAT_UPSTREAM_TIMEOUT = 175
 WORK_UPSTREAM_TIMEOUT = 12
 _LANE = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 _EXTERNAL_REVISION = re.compile(r"[0-9a-f]{64}\Z")
-_REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+_REPOSITORY_PART = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
 _SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 _FILENAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,255}\Z")
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{32,512}\Z")
@@ -500,6 +500,19 @@ def _safe_json(value, secrets: tuple[str, ...]):
     return value
 
 
+def _valid_repository(value) -> bool:
+    """Match mairon/runtime/src/chat_relay/review_state.rs::valid_repo."""
+    if not isinstance(value, str):
+        return False
+    parts = value.split("/")
+    if len(parts) != 2:
+        return False
+    return all(
+        part not in (".", "..") and bool(_REPOSITORY_PART.fullmatch(part))
+        for part in parts
+    )
+
+
 def _token(value, limit: int) -> bool:
     return (
         isinstance(value, str)
@@ -522,8 +535,7 @@ def _validate_chat(body: dict) -> tuple[str, int]:
         if set(body) - {"workflow"} != {"op", "repository", "number", "head", "action"}:
             raise ValueError
         if (
-            not isinstance(body["repository"], str)
-            or not _REPOSITORY.fullmatch(body["repository"])
+            not _valid_repository(body["repository"])
             or isinstance(body["number"], bool)
             or not isinstance(body["number"], int)
             or body["number"] < 1
@@ -532,6 +544,14 @@ def _validate_chat(body: dict) -> tuple[str, int]:
             or body["action"] not in ("approve", "request changes")
         ):
             raise ValueError
+        if "workflow" in body:
+            workflow = body["workflow"]
+            if (
+                not isinstance(workflow, str)
+                or not workflow.strip()
+                or len(workflow) > 120
+            ):
+                raise ValueError
         return op, 200
     lane = body.get("lane", "instinct")
     if not isinstance(lane, str) or not _LANE.fullmatch(lane):

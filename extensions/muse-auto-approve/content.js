@@ -338,6 +338,7 @@
     let trusted = 0, pending = 0;
     const cards = settings.enabled ? [...approvalCards()] : [];
     const busy = new Set();
+    const activeHeld = new Set();
     for (const [node, buttons] of cards) {
       const card = cardOf(node, buttons);
       const key = M.cardKey(card);
@@ -350,12 +351,14 @@
         pending++;
         if (!d.ok && d.reason !== 'disabled' && d.reason !== 'not trusted') {
           holds.set(key, d.reason);
+          activeHeld.add(key);
           if (node.getAttribute('data-' + MARKER) !== 'held') {
             node.setAttribute('data-' + MARKER, 'held');
             node.setAttribute('data-' + MARKER + '-reason', d.reason);
           }
         } else if (!d.ok) {
           holds.set(key, d.reason);
+          activeHeld.add(key);
         }
         continue;
       }
@@ -371,6 +374,7 @@
       if (prev && prev.node !== node && prev.surface === buttons.surface && now - prev.at < RETRY_AFTER_MS) continue;
       approve(node, buttons, card, key, onceOnly);
     }
+    for (const k of [...holds.keys()]) if (!activeHeld.has(k)) holds.delete(k);
     const previews = settings.enabled ? panelPreviews() : [];
     for (const p of previews) { const id = p.getAttribute(ID_ATTR); if (id) seenIds.add(id); }
     trusted += reviewPreviews(previews, now, !trusted);

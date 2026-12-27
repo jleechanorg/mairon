@@ -1,4 +1,5 @@
 """Reply-poll schedule: a fast ladder after activity, a slow steady state otherwise."""
+import math
 import threading
 
 
@@ -7,9 +8,16 @@ class PollSchedule:
     STEADY = 300
 
     def __init__(self, ladder=LADDER, steady=STEADY, event=None):
-        if not ladder or any(delay <= 0 for delay in (*ladder, steady)):
-            raise ValueError("poll delays must be positive")
-        self.ladder, self.steady = tuple(ladder), steady
+        ladder = tuple(ladder)
+        if not ladder or any(
+            isinstance(delay, bool)
+            or not isinstance(delay, (int, float))
+            or not math.isfinite(delay)
+            or delay <= 0
+            for delay in (*ladder, steady)
+        ):
+            raise ValueError("poll delays must be finite positive numbers")
+        self.ladder, self.steady = ladder, steady
         self.event = event or threading.Event()
         self.lock = threading.Lock()
         self.step, self.stopped = 0, False

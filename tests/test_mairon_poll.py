@@ -176,9 +176,28 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(result, [False])
 
     def test_t1_bad_ladder_rejected(self):
-        for kwargs in ({"ladder": (0,)}, {"ladder": (-1,)}, {"ladder": ()}, {"steady": 0}):
-            with self.assertRaises(ValueError):
-                PollSchedule(**kwargs)
+        for kwargs in (
+            {"ladder": (0,)},
+            {"ladder": (-1,)},
+            {"ladder": ()},
+            {"steady": 0},
+            {"ladder": (float("nan"),)},
+            {"steady": float("nan")},
+            {"ladder": (float("inf"),)},
+            {"steady": float("inf")},
+            {"ladder": (True,)},
+            {"steady": True},
+            {"ladder": (False,)},
+            {"ladder": (None,)},
+            {"ladder": ("5",)},
+        ):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    PollSchedule(**kwargs)
+
+    def test_t1_generator_ladder_is_materialized(self):
+        schedule = PollSchedule(ladder=(d for d in (2, 4)), steady=8)
+        self.assertEqual(schedule.ladder, (2, 4))
 
     def test_t1_no_busy_loop(self):
         event = FakeEvent()

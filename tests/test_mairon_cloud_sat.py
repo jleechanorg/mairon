@@ -233,13 +233,41 @@ class LiveSeatsTests(unittest.TestCase):
             self.assertEqual(live, {"jlc-wa": "HEALTHY", "GrokAlerting": "HEALTHY"})
             self.assertNotIn("G1", live)
 
+    def test_live_seats_90m_old_remains_valid(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            now = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
+            p = root / "cloud-seats-live.json"
+            p.write_text(json.dumps({
+                "updated_at": "2026-12-25T01:30:00Z",
+                "seats": {"Muse": {"s": "HEALTHY"}, "TestDot": {"s": "HEALTHY"}},
+            }))
+            self.assertEqual(cs.read_live_seats(p, now), {"Muse": "HEALTHY", "TestDot": "HEALTHY"})
+
     def test_stale_live_seats_ignored(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             now = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
             p = root / "cloud-seats-live.json"
-            p.write_text(json.dumps({"updated_at": "2026-12-25T01:00:00Z", "seats": {"jlc-wa": {"s": "HEALTHY"}}}))
+            p.write_text(json.dumps({"updated_at": "2026-12-24T23:59:00Z", "seats": {"jlc-wa": {"s": "HEALTHY"}}}))
             self.assertEqual(cs.read_live_seats(p, now), {})
+
+    def test_live_seats_per_seat_verified_at_and_updated_at(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            now = datetime(2026, 12, 25, 3, 0, tzinfo=timezone.utc)
+            p = root / "cloud-seats-live.json"
+            p.write_text(json.dumps({
+                "updated_at": "2026-12-25T02:55:00Z",
+                "seats": {
+                    "Muse": {"s": "HEALTHY", "verified_at": "2026-12-25T02:50:00Z"},
+                    "TestDot": {"s": "HEALTHY", "verified_at": "2026-12-24T23:59:00Z"},
+                    "jlc-mini": {"s": "HEALTHY", "updated_at": "2026-12-24T23:59:00Z"},
+                    "jlc-wa": {"s": "HEALTHY"},
+                    "GrokMain": {"s": "HEALTHY", "verified_at": "not-a-timestamp"},
+                },
+            }))
+            self.assertEqual(cs.read_live_seats(p, now), {"Muse": "HEALTHY", "jlc-wa": "HEALTHY"})
 
     def test_dot_door_stale_alerts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

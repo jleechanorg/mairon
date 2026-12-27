@@ -27,7 +27,7 @@ DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
 DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
 DEFAULT_STATUS_PATH = "cloud-sat-status.json"
 LIVE_SEATS_PATH = "cloud-seats-live.json"
-LIVE_SEATS_MAX_AGE_MIN = 60
+LIVE_SEATS_MAX_AGE_MIN = 180
 REQUESTS_DIRNAME = "cloud-sat-requests"
 HANDLED_DIRNAME = "handled"
 MAX_CLOUD_BYTES = 1024
@@ -146,6 +146,8 @@ def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
     """Live-read seat evidence (dots/grok/instinct/muse) written by a manual probe pass.
 
     Honoured only while fresh (<= LIVE_SEATS_MAX_AGE_MIN); never overrides G1/G2/G3.
+    Seats may carry an optional per-seat ``verified_at`` or ``updated_at`` ISO timestamp
+    that overrides the top-level ``updated_at`` for freshness checks.
     """
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -153,19 +155,23 @@ def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
         return {}
     if not isinstance(data, dict):
         return {}
-    ts = parse_iso_utc(data.get("updated_at"))
-    if ts is None or (now - ts) > timedelta(minutes=LIVE_SEATS_MAX_AGE_MIN):
-        return {}
+    top_ts = parse_iso_utc(data.get("updated_at"))
+    max_age = timedelta(minutes=LIVE_SEATS_MAX_AGE_MIN)
     seats = data.get("seats")
     if not isinstance(seats, dict):
         return {}
     out: dict[str, str] = {}
     for name, rec in seats.items():
-        if name in ("G1", "G2", "G3"):
+        if name in ("G1", "G2", "G3") or not isinstance(rec, dict):
             continue
-        state = rec.get("s") if isinstance(rec, dict) else None
-        if isinstance(state, str) and state:
-            out[name] = state
+        state = rec.get("s")
+        if not (isinstance(state, str) and state):
+            continue
+        seat_raw = rec.get("verified_at") if rec.get("verified_at") is not None else rec.get("updated_at")
+        seat_ts = parse_iso_utc(seat_raw) if seat_raw is not None else top_ts
+        if seat_ts is None or (now - seat_ts) > max_age:
+            continue
+        out[name] = state
     return out
 
 

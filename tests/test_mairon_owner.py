@@ -1,6 +1,11 @@
+import contextlib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import mairon_owner as mo  # noqa: E402
@@ -33,6 +38,48 @@ class OwnerMapTests(unittest.TestCase):
             ["y: missing surface", "y: missing workspace", "y: missing scope"],
         )
         self.assertEqual(mo.check({"z": None}), ["z: invalid entry"])
+
+    def test_load_custom_json_path(self):
+        sample = {"areas": {"demo": {"surface": "s1", "workspace": "w1", "scope": "Demo scope"}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "owners.json"
+            path.write_text(json.dumps(sample), encoding="utf-8")
+            self.assertEqual(mo.load(path), sample["areas"])
+
+    def test_lookup_case_insensitive_scope_and_no_match(self):
+        areas = {
+            "alpha": {"surface": "s-alpha", "workspace": "w1", "scope": "Cloud Billing"},
+            "beta": {"surface": "s-beta", "workspace": "w2"},
+        }
+        self.assertEqual(list(mo.lookup("BILLING", areas)), ["alpha"])
+        self.assertEqual(mo.lookup("nonexistent", areas), {})
+
+    def test_main_usage_check_and_lookup_exit_codes(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(mo.main(["mairon_owner.py"]), 2)
+        self.assertIn("Usage:", buf.getvalue())
+
+        buf = io.StringIO()
+        with mock.patch.object(mo, "check", return_value=[]), contextlib.redirect_stdout(buf):
+            self.assertEqual(mo.main(["mairon_owner.py", "--check"]), 0)
+        self.assertEqual(buf.getvalue().strip(), "ok")
+
+        buf = io.StringIO()
+        with mock.patch.object(mo, "check", return_value=["x: missing scope"]), contextlib.redirect_stdout(buf):
+            self.assertEqual(mo.main(["mairon_owner.py", "--check"]), 1)
+        self.assertEqual(buf.getvalue().strip(), "x: missing scope")
+
+        sample = {"alpha": {"surface": "s-alpha", "workspace": "w1", "scope": "Cloud Billing"}}
+        buf = io.StringIO()
+        with mock.patch.object(mo, "lookup", return_value=sample), contextlib.redirect_stdout(buf):
+            self.assertEqual(mo.main(["mairon_owner.py", "alpha"]), 0)
+        self.assertEqual(buf.getvalue().strip(), "alpha: s-alpha [w1] - Cloud Billing")
+
+        buf = io.StringIO()
+        with mock.patch.object(mo, "lookup", return_value={}), contextlib.redirect_stdout(buf):
+            self.assertEqual(mo.main(["mairon_owner.py", "missing"]), 1)
+        self.assertEqual(buf.getvalue(), "")
 
 
 if __name__ == "__main__":

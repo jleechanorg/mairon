@@ -272,22 +272,22 @@ def lookup_pr_owner(
 
 def _compute_repo_ratio(repo_entry: dict[str, Any]) -> dict[str, Any]:
     repo_name = str(repo_entry.get("repo") or "unknown")
-    main_commits = int(
+    main_commits = _safe_nonneg_int(
         repo_entry.get("main_commits")
         if repo_entry.get("main_commits") is not None
-        else repo_entry.get("commits_reaching_main") or 0
+        else repo_entry.get("commits_reaching_main")
     )
     if repo_entry.get("total_remote_commits") is not None:
-        total_remote = int(repo_entry["total_remote_commits"])
+        total_remote = _safe_nonneg_int(repo_entry["total_remote_commits"])
         branch_only = max(0, total_remote - main_commits)
     elif repo_entry.get("remote_commits") is not None:
-        total_remote = int(repo_entry["remote_commits"])
+        total_remote = _safe_nonneg_int(repo_entry["remote_commits"])
         branch_only = max(0, total_remote - main_commits)
     else:
-        branch_only = int(
+        branch_only = _safe_nonneg_int(
             repo_entry.get("remote_branch_only_commits")
             if repo_entry.get("remote_branch_only_commits") is not None
-            else repo_entry.get("branch_only_commits") or 0
+            else repo_entry.get("branch_only_commits")
         )
         total_remote = main_commits + branch_only
 

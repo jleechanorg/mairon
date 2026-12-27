@@ -512,5 +512,82 @@ class MaironDrainReportTests(unittest.TestCase):
         self.assertFalse(dr._has_no_review({"reviewDecision": "", "reviews": {"totalCount": 1}}))
         self.assertFalse(dr._has_no_review({"reviewDecision": "", "reviewCount": 2}))
 
+    def test_compute_repo_ratio_sanitizes_bool_negative_and_non_int_counts(self) -> None:
+        cases = [
+            (
+                "bool counts",
+                {
+                    "repo": "jleechanorg/bools",
+                    "main_commits": True,
+                    "remote_branch_only_commits": True,
+                },
+                0,
+                0,
+                0,
+                0,
+            ),
+            (
+                "non-int string and list counts",
+                {
+                    "repo": "jleechanorg/bad-types",
+                    "main_commits": "oops",
+                    "total_remote_commits": ["bad"],
+                },
+                0,
+                0,
+                0,
+                0,
+            ),
+            (
+                "negative main and remote_commits",
+                {
+                    "repo": "jleechanorg/negatives",
+                    "main_commits": -4,
+                    "remote_commits": -10,
+                },
+                0,
+                0,
+                0,
+                0,
+            ),
+            (
+                "alias fallback with malformed main",
+                {
+                    "repo": "jleechanorg/alias-bad",
+                    "main_commits": None,
+                    "commits_reaching_main": "3",
+                    "branch_only_commits": 5,
+                },
+                0,
+                5,
+                5,
+                0,
+            ),
+            (
+                "bool main with valid total_remote_commits",
+                {
+                    "repo": "jleechanorg/bool-main",
+                    "main_commits": True,
+                    "total_remote_commits": 4,
+                },
+                0,
+                4,
+                4,
+                0,
+            ),
+        ]
+        for label, entry, exp_main, exp_branch, exp_total, exp_pct in cases:
+            with self.subTest(case=label):
+                result = dr._compute_repo_ratio(entry)
+                self.assertEqual(result["main_commits"], exp_main)
+                self.assertEqual(result["remote_branch_only_commits"], exp_branch)
+                self.assertEqual(result["total_remote_commits"], exp_total)
+                self.assertEqual(result["reached_main_pct"], exp_pct)
+                self.assertEqual(
+                    result["summary"],
+                    f"{exp_main} of {exp_total} remote commits reached main = {exp_pct}%",
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

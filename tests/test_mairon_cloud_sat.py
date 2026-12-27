@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -145,6 +146,50 @@ class RequestTests(unittest.TestCase):
 
 
 class RunOnceTests(unittest.TestCase):
+    def test_dot_replies_survive_refresh_and_expire_independently(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(Path, "home", return_value=Path(d)):
+            root = Path(d)
+            slots = root / ".local/state/mairon-babysit"
+            def tick(hour, minute):
+                _, payload, _ = cs.run_once(
+                    orch_dir=root, gemini_dir=root, run_helpers=False, runner=FakeRunner(),
+                    now=datetime(2026, 12, 27, hour, minute, tzinfo=timezone.utc))
+                self.assertLessEqual(len(payload), 1024)
+                return json.loads((root / "cloud.json").read_bytes())
+
+            first = tick(20, 50)
+            for seat in ("TestDot", "jlc-wa", "jlc-mini"):
+                self.assertEqual(first["seats"][seat]["s"], "UNVERIFIED")
+                self.assertIn(f"{seat}:heartbeat_missing", first["alerts"])
+            for hour, accounts in [(20, [("worldarchitect", "Seat: jlc-wa"),
+                                         ("test", "Seat: TestDot"), ("jleechan", "jlc-mini — offline")]),
+                                   (21, [("test", "seat: TestDot")])]:
+                slot = slots / f"20261227T{hour}"
+                slot.mkdir(parents=True)
+                (slot / "follow").write_text("".join(
+                    f"MB-{slot.name}-{a}\nPrior activity: ok\nMB-{slot.name}-{a} | {reply}\n"
+                    for a, reply in accounts))
+            for hour, minute in [(20, 55), (21, 5)]:
+                fresh = tick(hour, minute)
+                for seat in ("TestDot", "jlc-wa", "jlc-mini"):
+                    self.assertEqual(fresh["seats"][seat]["s"], "HEALTHY")
+                    self.assertNotIn(f"{seat}:heartbeat_missing", fresh["alerts"])
+            expired = tick(22, 18)
+            self.assertEqual(expired["seats"]["TestDot"]["s"], "HEALTHY")
+            self.assertIn("jlc-wa:heartbeat_missing", expired["alerts"])
+            self.assertIn("jlc-mini:heartbeat_missing", expired["alerts"])
+
+    def test_dot_request_or_wrong_account_cannot_confirm_reply(self):
+        with tempfile.TemporaryDirectory() as d:
+            slot = Path(d) / "20261227T20"
+            slot.mkdir()
+            (slot / "follow").write_text(
+                "MB-20261227T20-test\nFrom Codex health MB-20261227T20-test\n"
+                "MB-20261227T20-worldarchitect | Seat: jlc-wa\n"
+                "MB-20261227T20-test | Seat: jlc-mini\n")
+            now = datetime(2026, 12, 27, 21, 0, tzinfo=timezone.utc)
+            self.assertEqual(cs.dot_heartbeats(Path(d), now), {})
+
     def test_run_once_writes_cloud_and_status(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -465,24 +510,7 @@ class LiveSeatsTests(unittest.TestCase):
 
 
 class TailscaleProbeTests(unittest.TestCase):
-    def test_transient_timeout_retries_and_succeeds(self) -> None:
-        timeouts: list[int | None] = []
-        ok_json = json.dumps({"BackendState": "Running", "Self": {"Online": True}, "Health": []})
-
-        def runner(cmd, **kwargs):
-            if cmd[:2] == ["tailscale", "status"]:
-                timeouts.append(kwargs.get("timeout"))
-                if len(timeouts) == 1:
-                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 10))
-                return _proc(ok_json)
-            if cmd[:2] == ["launchctl", "list"]:
-                return _proc(
-                    "14543\t0\tcom.jleechanorg.dot-door\n"
-                    "-\t0\torg.jleechan.gemini-activity\n"
-                    "-\t0\torg.prw.pr-stage5-scanner\n"
-                )
-            return _proc("")
-
+    def _snapshot(self, runner):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             orch = root / "orch"
@@ -498,6 +526,21 @@ class TailscaleProbeTests(unittest.TestCase):
                 run_helpers=False,
                 runner=runner,
             )
+            return snap
+
+    def test_transient_timeout_retries_and_succeeds(self) -> None:
+        timeouts: list[int | None] = []
+        ok_json = json.dumps({"BackendState": "Running", "Self": {"Online": True}, "Health": []})
+
+        def runner(cmd, **kwargs):
+            if cmd[:2] == ["tailscale", "status"]:
+                timeouts.append(kwargs.get("timeout"))
+                if len(timeouts) == 1:
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 10))
+                return _proc(ok_json)
+            return FakeRunner()(cmd, **kwargs)
+
+        snap = self._snapshot(runner)
 
         self.assertEqual(timeouts, [15, 25])
         self.assertTrue(snap["tailscale_ok"])
@@ -510,29 +553,9 @@ class TailscaleProbeTests(unittest.TestCase):
             if cmd[:2] == ["tailscale", "status"]:
                 timeouts.append(kwargs.get("timeout"))
                 raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 10))
-            if cmd[:2] == ["launchctl", "list"]:
-                return _proc(
-                    "14543\t0\tcom.jleechanorg.dot-door\n"
-                    "-\t0\torg.jleechan.gemini-activity\n"
-                    "-\t0\torg.prw.pr-stage5-scanner\n"
-                )
-            return _proc("")
+            return FakeRunner()(cmd, **kwargs)
 
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            orch = root / "orch"
-            gem = root / "gemini"
-            orch.mkdir()
-            gem.mkdir()
-            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
-            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
-            snap, _, _ = cs.run_once(
-                orch_dir=orch,
-                gemini_dir=gem,
-                now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
-                run_helpers=False,
-                runner=runner,
-            )
+        snap = self._snapshot(runner)
 
         self.assertEqual(timeouts, [15, 25])
         self.assertFalse(snap["tailscale_ok"])
@@ -546,29 +569,9 @@ class TailscaleProbeTests(unittest.TestCase):
         def runner(cmd, **kwargs):
             if cmd[:2] == ["tailscale", "status"]:
                 return _proc(warn_json)
-            if cmd[:2] == ["launchctl", "list"]:
-                return _proc(
-                    "14543\t0\tcom.jleechanorg.dot-door\n"
-                    "-\t0\torg.jleechan.gemini-activity\n"
-                    "-\t0\torg.prw.pr-stage5-scanner\n"
-                )
-            return _proc("")
+            return FakeRunner()(cmd, **kwargs)
 
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            orch = root / "orch"
-            gem = root / "gemini"
-            orch.mkdir()
-            gem.mkdir()
-            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
-            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
-            snap, _, _ = cs.run_once(
-                orch_dir=orch,
-                gemini_dir=gem,
-                now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
-                run_helpers=False,
-                runner=runner,
-            )
+        snap = self._snapshot(runner)
 
         self.assertFalse(snap["tailscale_ok"])
         self.assertIn("tailscale_health_warnings", snap["alerts"])

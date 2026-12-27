@@ -32,6 +32,8 @@ REQUESTS_DIRNAME = "cloud-sat-requests"
 HANDLED_DIRNAME = "handled"
 MAX_CLOUD_BYTES = 1024
 MAX_STATUS_BYTES = 2048
+DOT_HEARTBEAT_MAX_AGE_MIN = 90
+BABYSIT_DOT_ACCOUNTS = (("worldarchitect", "jlc-wa"), ("test", "TestDot"), ("jleechan", "jlc-mini"))
 
 # Keep this aligned with the watchdog's launchd labels (short name -> label).
 LAUNCHD_LABELS = (
@@ -307,6 +309,33 @@ def latest_instinct_route_error(babysit_dir: Path | None) -> str | None:
     return None
 
 
+def dot_heartbeats(babysit_dir: Path, now: datetime) -> dict[str, str]:
+    """Return fresh hourly Dot reply slots, requiring a matching slot header and reply."""
+    found: dict[str, str] = {}
+    # hourly.sh runs at :47 UTC. Only the last two scheduled slots can be <90m old.
+    latest = now.astimezone(timezone.utc).replace(minute=47, second=0, microsecond=0)
+    if latest > now:
+        latest -= timedelta(hours=1)
+    for scheduled in (latest, latest - timedelta(hours=1)):
+        if now - scheduled > timedelta(minutes=DOT_HEARTBEAT_MAX_AGE_MIN):
+            break
+        slot = scheduled.strftime("%Y%m%dT%H")
+        try:
+            lines = (babysit_dir / slot / "follow").read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        headers = {f"MB-{slot}-{account}": seat for account, seat in BABYSIT_DOT_ACCOUNTS}
+        header = None
+        for line in lines:
+            if re.fullmatch(r"MB-\d{8}T\d{2}-[A-Za-z0-9_-]+", line.strip()):
+                header = line.strip()
+            seat = headers.get(header)
+            if seat and re.match(rf"^{header}\s*\|\s*(?:Seat:\s*)?{re.escape(seat)}(?=$|\s|[—|])",
+                                 line, re.IGNORECASE):
+                found.setdefault(seat, slot)
+    return found
+
+
 def derive_seat_liveness(
     audit_log: Path,
     chat_relay_log: Path,
@@ -399,6 +428,7 @@ def build_snapshot(
     receipts: dict[str, dict[str, Any]],
     seats: dict[str, str],
     alerts: Sequence[str],
+    dot_hbs: dict[str, str] | None = None,
     receipt_max_age_min: int = GEMINI_RECEIPT_MAX_AGE_MIN,
 ) -> dict[str, Any]:
     """Compose the cloud.json document from observed facts only."""
@@ -408,6 +438,10 @@ def build_snapshot(
         rec = receipts.get(name)
         ts = parse_iso_utc(rec.get("time")) if isinstance(rec, dict) else None
         fresh_gemini[name] = ts is not None and (now - ts) <= timedelta(minutes=receipt_max_age_min)
+    dot_hbs = dot_hbs or {}
+    seats = seats.copy()
+    for _, dot_seat in BABYSIT_DOT_ACCOUNTS:
+        seats.setdefault(dot_seat, "UNVERIFIED")
     for name, state in sorted(seats.items()):
         rec = receipts.get(name) if name in ("G1", "G2", "G3") else None
         if isinstance(rec, dict):
@@ -421,6 +455,10 @@ def build_snapshot(
                 elif isinstance(progressing, int) and progressing > 0:
                     state = "HEALTHY"
         seat_map[name] = {"s": state, "fb": "local"}
+        if name in dot_hbs:
+            seat_map[name]["hb"] = dot_hbs[name]
+            if state == "UNVERIFIED":
+                seat_map[name]["s"] = "HEALTHY"
     util = ",".join(
         f"{name}:{rec.get('active') if fresh_gemini.get(name, False) and rec.get('action') != 'unverified' else '?'}"
         for name, rec in sorted(receipts.items())
@@ -705,6 +743,10 @@ def run_once(
     tailscale_ok = not ts_alerts
     launchd = check_launchd(runner)
     alerts = receipt_alerts(receipts, ts)
+    dot_hbs = dot_heartbeats(babysit_dir, ts)
+    for _, dot_seat in BABYSIT_DOT_ACCOUNTS:
+        if dot_seat not in dot_hbs:
+            alerts.append(f"{dot_seat}:heartbeat_missing")
     alerts.extend(dot_door_stale_alerts(audit_log, ts))
     alerts.extend(ts_alerts)
     for short, status in launchd.items():
@@ -719,6 +761,7 @@ def run_once(
         receipts=receipts,
         seats=seats,
         alerts=alerts,
+        dot_hbs=dot_hbs,
     )
     payload = encode_snapshot(snapshot)
     request_results = handle_requests(orch_dir, now=ts, receipts=receipts, runner=runner) if not dry_run else []

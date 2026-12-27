@@ -128,7 +128,7 @@ def classify_seat(
         return "UNVERIFIED"
 
     active_val = _as_non_bool_int(last_receipt.get("active"))
-    if active_val is None:
+    if active_val is None or active_val < 0:
         return "UNVERIFIED"
 
     ts = parse_iso_utc(last_receipt.get("time"))
@@ -193,7 +193,7 @@ def output_per_slot_hour(
         active_val = _as_non_bool_int(entry.get("active"))
         err = entry.get("err")
         has_err = bool(err.strip()) if isinstance(err, str) else bool(err)
-        if entry.get("action") == "unverified" or active_val is None or has_err:
+        if entry.get("action") == "unverified" or active_val is None or active_val < 0 or has_err:
             unverified_count += 1
             continue
 
@@ -284,11 +284,26 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _latest_receipt(receipts: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    chronological: list[tuple[datetime, int, dict[str, Any]]] = []
+    for idx, entry in enumerate(receipts):
+        if not isinstance(entry, dict):
+            continue
+        ts = parse_iso_utc(entry.get("time"))
+        if ts is None:
+            continue
+        chronological.append((ts, idx, entry))
+    if not chronological:
+        return receipts[-1] if receipts else None
+    chronological.sort(key=lambda item: (item[0], item[1]))
+    return chronological[-1][2]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     receipts = load_receipts_jsonl(args.receipts, agent=args.agent)
     metrics = output_per_slot_hour(receipts, args.slot_hours, now=args.now)
-    last_receipt = receipts[-1] if receipts else None
+    last_receipt = _latest_receipt(receipts)
     metrics["seat_class"] = classify_seat(last_receipt, now=args.now)
     if args.json:
         sys.stdout.write(json.dumps(metrics, indent=2) + "\n")

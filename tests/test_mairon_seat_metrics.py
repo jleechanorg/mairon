@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import io
+import json
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -168,6 +172,63 @@ class MaironSeatMetricsTests(unittest.TestCase):
         ]
         blk_res = sm.output_per_slot_hour(blk_receipts, slot_hours=1.0, now=self.now)
         self.assertEqual(blk_res["status"], "BLOCKED")
+
+
+    def test_negative_active_is_unverified_never_healthy(self) -> None:
+        neg = {"time": self._ts(5), "agent": "G1", "active": -1, "action": "observe"}
+        self.assertEqual(sm.classify_seat(neg, self.now), "UNVERIFIED")
+        res = sm.output_per_slot_hour(
+            [{**neg, "artifacts": [{"kind": "pr", "ref": "wa#99999"}]}],
+            slot_hours=1.0,
+            now=self.now,
+        )
+        self.assertEqual(res["status"], "UNVERIFIED")
+        self.assertEqual(res["artifacts_count"], 0)
+        self.assertEqual(res["verified_receipts"], 0)
+        self.assertEqual(res["unverified_receipts"], 1)
+
+    def test_main_classifies_chronologically_latest_receipt(self) -> None:
+        receipts = [
+            {
+                "time": self._ts(5),
+                "agent": "G1",
+                "active": 3,
+                "action": "observe",
+                "artifacts": [{"kind": "commit", "ref": "abc1234"}],
+            },
+            {
+                # Backfilled older receipt appended out of order at EOF
+                "time": self._ts(120),
+                "agent": "G1",
+                "active": 0,
+                "action": "observe",
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipts.jsonl"
+            path.write_text(
+                "\n".join(json.dumps(r) for r in receipts) + "\n",
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = sm.main(
+                    [
+                        "--receipts",
+                        str(path),
+                        "--agent",
+                        "G1",
+                        "--slot-hours",
+                        "1",
+                        "--now",
+                        self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "--json",
+                    ]
+                )
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "HEALTHY")
+        self.assertEqual(payload["seat_class"], "HEALTHY")
 
 
 if __name__ == "__main__":

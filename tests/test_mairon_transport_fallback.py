@@ -79,6 +79,18 @@ class BridgeHealthPolicyTests(OfflineTests):
         self.assertEqual(choose_transport([sample('ready', 85), sample('ready')], 101, recovering=True), Transport.IMESSAGE)
         self.assertIsNone(choose_transport([sample('ready', 82), sample('tls_error', 90), sample('ready')], 101, recovering=True))
 
+    def test_rejects_bool_non_numeric_and_non_finite_timestamps(self):
+        for bad in (True, False, None, "100", float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad=bad):
+                self.assertEqual(bridge_observation([sample('ready', 1)], bad), 'unknown')
+                self.assertEqual(bridge_observation([sample('ready', bad)], 101), 'unknown')
+                self.assertIsNone(choose_transport([sample('ready', 1)], bad))
+                self.assertIsNone(choose_transport([sample('ready', bad)], 101))
+                self.assertIsNone(choose_transport([sample('unavailable', bad)], 101))
+                self.assertIsNone(choose_transport([sample('ready', bad), sample('ready', 100)], 101, recovering=True))
+        route_loss = [sample('ready', False), sample('route_unreachable', 1), sample('route_unreachable', 2)]
+        self.assertEqual(bridge_observation(route_loss, 3), 'unknown')
+
 
 class SlackBindingTests(OfflineTests):
     def test_only_exact_approved_fixture_binding(self):

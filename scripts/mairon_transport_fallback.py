@@ -25,12 +25,16 @@ class BridgeSample:
     exact_origin: bool
 
 
+def _finite_time(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def bridge_observation(samples: list[BridgeSample], now: float) -> str:
     """A lost bridge route is advisory, and is never evidence of service readiness."""
-    if not samples or not math.isfinite(now):
+    if not samples or not _finite_time(now):
         return "unknown"
     def trusted(sample):
-        return sample.authenticated is True and sample.exact_origin is True and math.isfinite(sample.at)
+        return sample.authenticated is True and sample.exact_origin is True and _finite_time(sample.at)
     latest = samples[-1]
     if not trusted(latest) or not 0 <= now - latest.at <= 30:
         return "unknown"
@@ -50,9 +54,9 @@ def choose_transport(samples: list[BridgeSample], now: float, *, recovering: boo
     """Only authenticated, recent bridge facts are sufficient to simulate dispatch."""
     def fresh(sample):
         return (sample.authenticated is True and sample.exact_origin is True
-                and math.isfinite(sample.at) and 0 <= now - sample.at <= 30)
+                and _finite_time(sample.at) and 0 <= now - sample.at <= 30)
 
-    if not samples or not math.isfinite(now) or not fresh(samples[-1]):
+    if not samples or not _finite_time(now) or not fresh(samples[-1]):
         return None
     latest = samples[-1]
     if latest.state == "unavailable":
@@ -81,15 +85,13 @@ class SlackBinding:
     expires_at: float | None = None
 
     def valid(self, now: float = 0):
-        def finite(value):
-            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         return (self.workspace == "fixture-workspace" and self.bot == "fixture-fallback-bot"
                 and self.channel == "fixture-channel" and self.token_type == "bot"
                 and self.scopes == frozenset({"chat:write"}) and self.member is True
                 and self.active is True and self.identity_verified is True and self.revoked is False
                 and self.audience == "fixture-only" and self.content_class == "synthetic"
-                and finite(now)
-                and (self.expires_at is None or (finite(self.expires_at) and now < self.expires_at)))
+                and _finite_time(now)
+                and (self.expires_at is None or (_finite_time(self.expires_at) and now < self.expires_at)))
 
 
 @dataclass(frozen=True)

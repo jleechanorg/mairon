@@ -118,6 +118,91 @@ class SkillLintTests(unittest.TestCase):
         self.assertIn("FAIL ", result.stderr)
         self.assertIn("ERROR ", result.stderr)
 
+    def test_unterminated_frontmatter_fails(self):
+        self.path.write_text("---\nname: demo\n# no closing fence\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.path)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unterminated frontmatter", result.stderr)
+
+    def test_duplicate_frontmatter_field_fails(self):
+        for meta, field in (
+            ("max_lines: 10\nmax_lines: 20\n", "max_lines"),
+            ("extract_to: a.md\nextract_to: b.md\n", "extract_to"),
+            (MODELS + MODELS, "model_last_eval"),
+        ):
+            with self.subTest(field=field):
+                result = self.check(meta)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"duplicate {field}", result.stderr)
+
+    def test_invalid_frontmatter_max_lines_fails(self):
+        for meta in (
+            "max_lines: 0\n",
+            "max_lines: -5\n",
+            "max_lines: abc\n",
+            "max_lines:\n  nested: 10\n",
+        ):
+            with self.subTest(meta=meta.strip()):
+                result = self.check(meta)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("max_lines must be a positive integer", result.stderr)
+
+    def test_invalid_extract_to_fails(self):
+        for meta in (
+            "extract_to: /abs.md\n",
+            "extract_to: ../ref.md\n",
+            "extract_to: .\n",
+            "extract_to: \n",
+            "extract_to:\n  nested: ref.md\n",
+        ):
+            with self.subTest(meta=meta.strip()):
+                result = self.check(meta)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("extract_to must name a relative sibling reference", result.stderr)
+
+    def test_overflow_includes_extract_to_hint(self):
+        result = self.check(MODELS + "max_lines: 5\nextract_to: reference.md\n",
+                            body="# Skill\n" * 6)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("; extract overflow to reference.md", result.stderr)
+
+    def test_inline_map_and_quoted_comment_scalars_pass(self):
+        meta = (
+            "max_lines: 20 # trailing comment\n"
+            "extract_to: \"reference.md\"\n"
+            "model_last_eval: {google: 'gemini-3', anthropic: \"claude-5\", openai: gpt-5}\n"
+        )
+        result = self.check(meta, flags=("--strict-metadata",))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("WARN", result.stderr)
+
+    def test_scalar_and_duplicate_provider_model_last_eval_fail(self):
+        result = self.check("model_last_eval: gemini-3\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("model_last_eval must be a provider-to-version map", result.stderr)
+        result = self.check("model_last_eval: {google: gemini-3, google: gemini-4}\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("invalid model_last_eval entry", result.stderr)
+
+    def test_no_frontmatter_warns_or_fails_strict(self):
+        self.path.write_text("# Plain skill\n", encoding="utf-8")
+        warn_res = subprocess.run([sys.executable, str(SCRIPT), str(self.path)],
+                                  capture_output=True, text=True, check=False)
+        self.assertEqual(warn_res.returncode, 0, warn_res.stderr)
+        self.assertIn("WARN", warn_res.stderr)
+        strict_res = subprocess.run([sys.executable, str(SCRIPT), "--strict-metadata", str(self.path)],
+                                    capture_output=True, text=True, check=False)
+        self.assertEqual(strict_res.returncode, 1)
+        self.assertIn("model_last_eval missing", strict_res.stderr)
+
+    def test_non_utf8_file_exit_two(self):
+        self.path.write_bytes(b"\xff\xfeinvalid")
+        result = subprocess.run([sys.executable, str(SCRIPT), str(self.path)],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("ERROR", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

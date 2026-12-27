@@ -263,5 +263,21 @@ class MaironSeatMetricsTests(unittest.TestCase):
         self.assertEqual(mixed_res["artifacts"], [{"kind": "pr", "ref": "wa#13001"}])
 
 
+    def test_output_per_slot_hour_rejects_bool_non_numeric_and_non_finite_slot_hours(self) -> None:
+        receipts = [
+            {
+                "time": self._ts(5),
+                "agent": "G1",
+                "active": 2,
+                "action": "observe",
+                "artifacts": [{"kind": "commit", "ref": "abc1234"}],
+            }
+        ]
+        for bad in (True, False, None, "2.0", float("inf"), float("-inf"), float("nan")):
+            with self.subTest(slot_hours=bad):
+                with self.assertRaises(ValueError):
+                    sm.output_per_slot_hour(receipts, slot_hours=bad, now=self.now)
+
+
 if __name__ == "__main__":
     unittest.main()

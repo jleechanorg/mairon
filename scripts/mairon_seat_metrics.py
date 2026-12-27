@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -67,6 +68,15 @@ def parse_iso_utc(value: Any) -> datetime | None:
 def _as_non_bool_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
+    return value
+
+
+def _normalize_slot_hours(slot_hours: float) -> float:
+    if isinstance(slot_hours, bool) or not isinstance(slot_hours, (int, float)):
+        raise ValueError(f"slot_hours must be a finite number, got {slot_hours!r}")
+    value = float(slot_hours)
+    if not math.isfinite(value):
+        raise ValueError(f"slot_hours must be a finite number, got {slot_hours!r}")
     return value
 
 
@@ -178,6 +188,7 @@ def output_per_slot_hour(
     idle_threshold_minutes: int = IDLE_SLOT_MIN_MINUTES,
 ) -> dict[str, Any]:
     """Compute verified artifacts per slot-hour and idle/unverified/blocked slot status."""
+    slot_hours_val = _normalize_slot_hours(slot_hours)
     chronological: list[tuple[datetime, int, dict[str, Any]]] = []
     for idx, entry in enumerate(receipts):
         if not isinstance(entry, dict):
@@ -208,7 +219,7 @@ def output_per_slot_hour(
         if arts or _has_blocker_label(entry, active_val):
             last_activity_ts = ts
 
-    rate = round(len(unique_artifacts) / slot_hours, 4) if slot_hours > 0 else 0.0
+    rate = round(len(unique_artifacts) / slot_hours_val, 4) if slot_hours_val > 0 else 0.0
     ref_now = _resolve_now(now) if now is not None else (
         chronological[-1][0] if chronological else datetime.now(timezone.utc)
     )
@@ -245,7 +256,7 @@ def output_per_slot_hour(
     return {
         "artifacts_count": len(unique_artifacts),
         "artifacts": [{"kind": kind, "ref": ref} for kind, ref in sorted(unique_artifacts)],
-        "slot_hours": float(slot_hours),
+        "slot_hours": slot_hours_val,
         "artifacts_per_slot_hour": rate,
         "status": status,
         "idle": is_idle,

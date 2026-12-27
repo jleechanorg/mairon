@@ -270,6 +270,19 @@ def dot_door_stale_alerts(
     return alerts
 
 
+def _slot_instinct_route(slot: Path) -> str | None:
+    """Reuse heartbeat.py's status-line classifier as single source of truth."""
+    import importlib.util
+
+    hb_path = Path(__file__).resolve().parent.parent / ".claude/skills/mairon-babysit/heartbeat.py"
+    spec = importlib.util.spec_from_file_location("_mairon_babysit_hb", hb_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.slot_instinct_route(slot)
+
+
 def latest_instinct_route_error(babysit_dir: Path | None) -> str | None:
     """Return latest un-superseded Instinct route error from hourly babysit slots."""
     if babysit_dir is None or not babysit_dir.is_dir():
@@ -280,24 +293,11 @@ def latest_instinct_route_error(babysit_dir: Path | None) -> str | None:
         reverse=True,
     )
     for slot in slots:
-        for name in ("follow", "receipts"):
-            path = slot / name
-            if not path.is_file():
-                continue
-            try:
-                lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-            except OSError:
-                continue
-            for idx, line in enumerate(lines):
-                if not re.match(r"MB-\d{8}T\d{2}-Instinct\b", line):
-                    continue
-                block = "\n".join(lines[idx:idx + 3])
-                if re.search(r"http=404|\"http\"\s*:\s*404", block):
-                    return "http_404"
-                if re.search(r"^VERIFIED\b.*\back=replied\b", block, re.M):
-                    return None
-                if re.search(r"\bUNVERIFIED\b|\"delivery\"\s*:\s*\"unverified\"", block):
-                    return "unverified"
+        label = _slot_instinct_route(slot)
+        if label == "verified":
+            return None
+        if label is not None:
+            return label
     return None
 
 

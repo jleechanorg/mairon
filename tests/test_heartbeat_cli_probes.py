@@ -80,13 +80,20 @@ class TestHeartbeatCliProbes(unittest.TestCase):
         self.assertIn("mismatched_receipt", hb.classify_instinct_receipt(mismatch, 0, ident))
         acked = json.dumps({"id": ident, "lane": "instinct", "delivery": "confirmed", "state": "replied", "replies": ["MB-20261226T21-Instinct ok"]})
         self.assertTrue(hb.classify_instinct_receipt(acked, 0, ident).startswith("VERIFIED relay=reachable delivery=confirmed ack=replied"))
+        self.assertIn("relay=unreachable", hb.classify_instinct_receipt(json.dumps({"id": ident, "lane": "instinct", "http": True, "error": "x"}), 1, ident))
+        with tempfile.TemporaryDirectory() as d:
+            req = Path(d) / "MB-20261226T22-Instinct.request"
+            with patch.object(hb.uuid, "uuid4", return_value=hb.uuid.UUID(ident)), patch.object(hb, "call", side_effect=[("[]", 1), (miss, 1)]):
+                self.assertIn("send_error=exit_1", hb.instinct("MB-20261226T22-Instinct", req))
 
     def test_account_hourly_slots_absent_and_unresolved(self):
-        import tempfile
+        import json, tempfile
         hb = load_heartbeat()
         hours = [f"20261226T{h:02d}" for h in range(24)]
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
+            home = Path(d)
+            root = home / ".local/state/mairon-babysit"
+            root.mkdir(parents=True)
             for h in hours:
                 if h in ("20261226T03", "20261226T18"):
                     continue  # two absent slots
@@ -94,14 +101,23 @@ class TestHeartbeatCliProbes(unittest.TestCase):
                 slot.mkdir()
                 (slot / "started").write_text("start\n")
                 (slot / "follow").write_text(f'MB-{h}-Instinct\n{{"id":"x","http":404,"delivery":"unverified"}}\n')
+                if h == "20261226T01":
+                    # Later entry mentioning http=404 in verified reply body must win as verified.
+                    (slot / "follow").write_text((slot / "follow").read_text() + f"MB-{h}-Instinct\nVERIFIED relay=reachable delivery=confirmed ack=replied\nhttp=404 resolved\n")
                 if h != "20261226T23":
                     (slot / "report.md").write_text("MAIRON_PASS\n")
                     (slot / "completed").write_text("done\n")
             summary = hb.account_hourly_slots(root, hours)
+            with patch.object(hb, "HOME", home), patch.object(hb.sys, "argv", ["heartbeat.py", "slots", *hours[:2]]):
+                import io, contextlib
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    hb.main()
+                self.assertEqual(json.loads(buf.getvalue())["slots"][1]["instinct_route"], "verified")
         self.assertEqual((summary["expected"], summary["completed"], summary["absent"], summary["unresolved"], summary["failed"]), (24, 21, 2, 1, 0))
         self.assertEqual(summary["absent_hours"], ["20261226T03", "20261226T18"])
         self.assertEqual(summary["unresolved_hours"], ["20261226T23"])
-        self.assertEqual(summary["slots"][0]["instinct_route"], "http_404")
+        self.assertEqual((summary["slots"][0]["instinct_route"], summary["slots"][1]["instinct_route"]), ("http_404", "verified"))
 
 
 if __name__ == "__main__":

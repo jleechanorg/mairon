@@ -115,12 +115,16 @@ def dot(account, expected, tag, path):
     return context or "UNVERIFIED request context missing"
 
 
-def _instinct_route_label(text):
-    if re.search(r"http=404|\"http\"\s*:\s*404", text):
-        return "http_404"
-    if re.search(r"^VERIFIED\b.*\back=replied\b", text, re.M):
+INSTINCT_TAG_RE = re.compile(r"MB-\d{8}T\d{2}-Instinct\b")
+
+
+def instinct_route_label(line):
+    """Classify a single Instinct status line; VERIFIED takes precedence over body text."""
+    if re.match(r"^VERIFIED\b.*\back=replied\b", line):
         return "verified"
-    if re.search(r"\bUNVERIFIED\b|\"delivery\"\s*:\s*\"unverified\"", text):
+    if re.search(r"http=404|\"http\"\s*:\s*404", line):
+        return "http_404"
+    if re.search(r"\bUNVERIFIED\b|\"delivery\"\s*:\s*\"unverified\"", line):
         return "unverified"
     return None
 
@@ -137,14 +141,15 @@ def classify_instinct_receipt(reply, rc, ident, *, send_error=None):
     if data.get("id") != ident or data.get("lane") != "instinct":
         return f"UNVERIFIED relay=reachable delivery=unverified reason=mismatched_receipt{suffix}"
     http = data.get("http")
+    http_int = http if isinstance(http, int) and not isinstance(http, bool) else None
     err = clean(str(data.get("error") or ""), 200).replace("\n", " ").strip()
     delivery = str(data.get("delivery") or "unverified")
     state = str(data.get("state") or "unknown")
     replies = data.get("replies") if isinstance(data.get("replies"), list) else []
-    if http == 404:
+    if http_int == 404:
         return f"UNVERIFIED relay=reachable_404 delivery=unverified http=404 error={err or 'message not found'}{suffix}"
     if rc or err:
-        relay = f"http_{http}" if isinstance(http, int) else "unreachable"
+        relay = f"http_{http_int}" if http_int is not None else "unreachable"
         return f"UNVERIFIED relay={relay} delivery=unverified error={err or f'exit_{rc}'}{suffix}"
     valid_replies = [str(item) for item in replies if isinstance(item, str) and item.strip()]
     if valid_replies:
@@ -154,16 +159,19 @@ def classify_instinct_receipt(reply, rc, ident, *, send_error=None):
     return f"UNVERIFIED relay=reachable delivery=unverified state={state}{suffix}"
 
 
-def _slot_instinct_route(slot_dir):
+def slot_instinct_route(slot_dir):
     for name in ("follow", "receipts"):
-        path = slot_dir / name
+        path = Path(slot_dir) / name
         if not path.is_file():
             continue
-        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        for idx, line in enumerate(lines):
-            if re.match(r"MB-\d{8}T\d{2}-Instinct\b", line):
-                block = "\n".join(lines[idx:idx + 3])
-                label = _instinct_route_label(block)
+        try:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            continue
+        for idx in range(len(lines) - 1, -1, -1):
+            if INSTINCT_TAG_RE.match(lines[idx]):
+                status_line = lines[idx + 1] if idx + 1 < len(lines) else ""
+                label = instinct_route_label(status_line) or instinct_route_label(lines[idx])
                 if label:
                     return label
     return None
@@ -180,11 +188,11 @@ def account_hourly_slots(state_dir, expected_hours):
             status, route = "absent", None
         elif ((slot / "completed").is_file() and (slot / "completed").stat().st_size > 0
               and (slot / "report.md").is_file() and (slot / "report.md").stat().st_size > 0):
-            status, route = "completed", _slot_instinct_route(slot)
+            status, route = "completed", slot_instinct_route(slot)
         elif (slot / "failed").is_file() and (slot / "failed").stat().st_size > 0:
-            status, route = "failed", _slot_instinct_route(slot)
+            status, route = "failed", slot_instinct_route(slot)
         else:
-            status, route = "unresolved", _slot_instinct_route(slot)
+            status, route = "unresolved", slot_instinct_route(slot)
         counts[status] += 1
         if status in by_status:
             by_status[status].append(hour)
@@ -209,7 +217,10 @@ def instinct(tag, path):
         if send_rc:
             try:
                 sdata = json.loads(send_reply)
-                parts = [f"http={sdata['http']}" if "http" in sdata else "", str(sdata.get("error") or "")]
+                if not isinstance(sdata, dict):
+                    raise ValueError("non-dict send receipt")
+                s_http = sdata.get("http")
+                parts = [f"http={s_http}" if isinstance(s_http, int) and not isinstance(s_http, bool) else "", str(sdata.get("error") or "")]
                 send_error = " ".join(p for p in parts if p) or f"exit_{send_rc}"
             except (TypeError, ValueError):
                 send_error = f"exit_{send_rc}"
@@ -221,6 +232,13 @@ def instinct(tag, path):
 def main():
     os.umask(0o077)
     state = HOME / ".local/state/mairon-babysit"
+    if len(sys.argv) >= 2 and sys.argv[1] == "slots":
+        hours = sys.argv[2:] or (
+            sorted(p.name for p in state.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}T\d{2}", p.name))
+            if state.is_dir() else []
+        )
+        print(json.dumps(account_hourly_slots(state, hours), indent=2))
+        return
     if STATUS:
         slot = Path.cwd().resolve()
         try:

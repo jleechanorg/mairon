@@ -8,9 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 from mairon_upload import (
+    LEGACY_MULTI_ATTACHMENT_LIMIT,
     MAX_ATTACHMENTS,
     MAX_ATTACHMENT_BYTES,
     UploadError,
+    attachment_limit,
     decode_attachment,
     decode_attachments,
     private_file,
@@ -161,6 +163,101 @@ class UploadTests(unittest.TestCase):
                 decode_attachments(values)
         finally:
             mairon_upload.MAX_ATTACHMENT_BYTES = original_limit
+
+    def test_attachment_limit_enforces_https_and_legacy_bounds(self):
+        for response in (None, "yes", {}, {"attachments": False}, {"attachments": 1}):
+            with self.subTest(response=response):
+                self.assertEqual(attachment_limit(response, https=True), 0)
+        for response in (
+            {"attachments": True},
+            {"attachments": True, "multiple_attachments": False},
+            {"attachments": True, "multiple_attachments": 1},
+        ):
+            with self.subTest(response=response):
+                self.assertEqual(attachment_limit(response, https=True), 1)
+        multi = {"attachments": True, "multiple_attachments": True}
+        self.assertEqual(
+            attachment_limit({**multi, "max_attachments": MAX_ATTACHMENTS}, https=False),
+            LEGACY_MULTI_ATTACHMENT_LIMIT,
+        )
+        self.assertEqual(attachment_limit(multi, https=True), LEGACY_MULTI_ATTACHMENT_LIMIT)
+        for valid in (1, 12, MAX_ATTACHMENTS):
+            with self.subTest(valid=valid):
+                self.assertEqual(
+                    attachment_limit({**multi, "max_attachments": valid}, https=True),
+                    valid,
+                )
+        for invalid in (True, False, 0, -1, MAX_ATTACHMENTS + 1, "20", None, 3.5):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(
+                    attachment_limit({**multi, "max_attachments": invalid}, https=True),
+                    1,
+                )
+
+    def test_upload_signature_empty_and_single(self):
+        self.assertIsNone(upload_signature([]))
+        raw = b"single-bytes"
+        upload = decode_attachment(
+            {
+                "name": "solo.png",
+                "kind": "image",
+                "data": base64.b64encode(raw).decode("ascii"),
+            }
+        )
+        self.assertEqual(
+            upload_signature([upload]),
+            ["solo.png", "image", hashlib.sha256(raw).hexdigest()],
+        )
+
+    def test_decode_attachment_edge_cases(self):
+        valid_data = base64.b64encode(b"ok").decode("ascii")
+        with self.assertRaises(UploadError):
+            decode_attachment("not-a-dict")
+        for bad_name in ("..", "bad.png ", "bad.png.", ""):
+            with self.subTest(bad_name=bad_name), self.assertRaises(UploadError):
+                decode_attachment({"name": bad_name, "kind": "image", "data": valid_data})
+        for bad_data in (123, "éééé"):
+            with self.subTest(bad_data=bad_data), self.assertRaises(UploadError):
+                decode_attachment({"name": "doc.bin", "kind": "file", "data": bad_data})
+        with self.assertRaises(UploadError):
+            decode_attachment({"name": "note.txt", "kind": "video", "data": valid_data})
+        with self.assertRaises(UploadError):
+            decode_attachments("not-a-list")
+
+    def test_supports_attachment_kinds_rejects_malformed_lists(self):
+        upload = decode_attachment(
+            {
+                "name": "pic.png",
+                "kind": "image",
+                "data": base64.b64encode(b"img").decode("ascii"),
+            }
+        )
+        for bad in ("image", [123], ["image", None], {}):
+            with self.subTest(bad=bad):
+                self.assertFalse(
+                    supports_attachment_kinds(
+                        {"attachments": True, "attachment_kinds": bad},
+                        [upload],
+                    )
+                )
+
+    def test_private_file_cleans_up_on_exception(self):
+        upload = decode_attachment(
+            {
+                "name": "boom.bin",
+                "kind": "file",
+                "data": base64.b64encode(b"data").decode("ascii"),
+            }
+        )
+        with tempfile.TemporaryDirectory() as root:
+            saved_path = None
+            with self.assertRaises(RuntimeError):
+                with private_file(root, upload) as path:
+                    saved_path = path
+                    raise RuntimeError("boom")
+            self.assertIsNotNone(saved_path)
+            self.assertFalse(saved_path.exists())
+            self.assertEqual(list(Path(root).iterdir()), [])
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,6 +95,21 @@ class OrchRecoverTests(unittest.TestCase):
         ):
             self.assertEqual(rec.live_launchd_labels(), set())
 
+
+    def test_load_areas_rejects_malformed_json_shapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, payload in [
+                ("list_root.json", "[]"),
+                ("null_root.json", "null"),
+                ("missing_areas.json", "{}"),
+                ("non_dict_areas.json", '{"areas": []}'),
+                ("null_areas.json", '{"areas": null}'),
+            ]:
+                p = Path(tmp) / name
+                p.write_text(payload, encoding="utf-8")
+                with self.subTest(name=name):
+                    with self.assertRaises(ValueError):
+                        rec.load_areas(p)
 
 if __name__ == "__main__":
     unittest.main()

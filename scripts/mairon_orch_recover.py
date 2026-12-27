@@ -24,7 +24,13 @@ RECOVERY_DOC = "docs/operations/orch-restart-recovery.md"
 
 
 def load_areas(path: Path = OWNERS) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))["areas"]
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: expected JSON object at top level")
+    areas = data.get("areas")
+    if not isinstance(areas, dict):
+        raise ValueError(f"{path}: expected 'areas' to be a JSON object")
+    return areas
 
 
 def live_surface_names() -> set[str] | None:

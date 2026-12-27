@@ -106,7 +106,7 @@ fi
 prompt="You are the Mairon ${N}-hour cycle analyst (coordinator tooling). Today is $(date '+%Y-%m-%d %H:%M %Z'). Inputs are in $run: audit.md (last ${N}h non-doc GitHub activity), surfaces (cmux snapshot), p0.snapshot.json. Previous cycle report: ${prev:-none}.
 Do, in order:
 1. AUDIT the last ${N}h from audit.md and live gh readback (opened/merged PRs, main commits, CI, stuck gates). Re-pin live state before citing; never copy stale counts.
-2. SCORE the previous cycle's FORECAST_JSON (if any) against actuals: per prediction hit/miss/delta and root cause of each miss.
+2. SCORE the previous cycle's FORECAST_JSON (if any) against actuals and the previous-window persistence baseline (via $repo/scripts/mairon_cycle_forecast.py): per-window hit/miss/delta, MAE vs baseline, and root cause of each miss; NEVER sum overlapping forecast windows.
 3. FORECAST the next ${N}h with the /mairon-timeline skill (plain-English milestones, Stage 5 vs earlier-stage vs operator-held buckets, pre-mortem, lo/hi minutes, critical path). Finish with a machine-readable FORECAST_JSON block: expected merges, opens, main commits, per-PR target stage with probability, and the dated deadlines.
 ${steer}
 Save the report to ${out} (never overwrite an existing file). Then run /harness --next once with this report as its findings (it publishes the roadmap closure to origin/main per its Step 7; use expected-head rules). Holds: no Prod deploy, Payments Prod sales OFF, no merges without required approval, Claude Duet and agy Claude/GPT quota untouched, no raw secrets. End with: CYCLE_DONE <report path> <roadmap commit URL>."

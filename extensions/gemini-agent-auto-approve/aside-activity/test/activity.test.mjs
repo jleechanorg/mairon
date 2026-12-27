@@ -922,3 +922,54 @@ test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)
   assert.equal(receipt.needsApprovalRemaining, 0);
   assert.equal(receipt.approvalAction, "approved");
 });
+
+test("check.sh retries aside repl once on ETIMEDOUT with 150s per-attempt timeout", () => {
+  const checkSh = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
+  const match = checkSh.match(/^(const runAside=.*?;)$/m);
+  assert.ok(match, "expected runAside helper in check.sh");
+  assert.match(checkSh, /const output=runAside\(\['repl',/);
+  assert.doesNotMatch(checkSh, /timeout:330000/);
+
+  const makeRunAside = (run) =>
+    new Function("run", `${match[1]}\nreturn runAside;`)(run);
+
+  // 1) Recovers when first attempt hits ETIMEDOUT and second succeeds.
+  const calls1 = [];
+  const runAside1 = makeRunAside((cmd, args, opts) => {
+    calls1.push({ cmd, args, opts });
+    if (calls1.length === 1) {
+      const err = new Error("spawnSync aside ETIMEDOUT");
+      err.code = "ETIMEDOUT";
+      throw err;
+    }
+    return "ACTIVITY_RECEIPT {\"agent\":\"G1\",\"active\":3,\"action\":\"observe\"}\n";
+  });
+  const out = runAside1(["repl", "code"]);
+  assert.match(out, /ACTIVITY_RECEIPT/);
+  assert.equal(calls1.length, 2);
+  assert.equal(calls1[0].cmd, "aside");
+  assert.equal(calls1[0].opts.timeout, 150000);
+  assert.equal(calls1[1].opts.timeout, 150000);
+
+  // 2) Retries only once when both attempts hit ETIMEDOUT.
+  let calls2 = 0;
+  const runAside2 = makeRunAside(() => {
+    calls2 += 1;
+    const err = new Error("spawnSync aside ETIMEDOUT");
+    err.code = "ETIMEDOUT";
+    throw err;
+  });
+  assert.throws(() => runAside2(["repl", "code"]), /ETIMEDOUT/);
+  assert.equal(calls2, 2);
+
+  // 3) Does NOT retry on non-ETIMEDOUT errors.
+  let calls3 = 0;
+  const runAside3 = makeRunAside(() => {
+    calls3 += 1;
+    const err = new Error("Command failed");
+    err.code = "ENOENT";
+    throw err;
+  });
+  assert.throws(() => runAside3(["repl", "code"]), /Command failed/);
+  assert.equal(calls3, 1);
+});

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import {execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
 const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
+const runAside=(args)=>{for(let i=0;;i++){try{return run('aside',args,{encoding:'utf8',timeout:150000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});}catch(e){if(i>0||e?.code!=='ETIMEDOUT')throw e;}}};
 const focus=()=>{try{const asn=run('lsappinfo',['front'],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();if(asn){const m=run('lsappinfo',['info','-only','name',asn],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).match(/"([^"]+)"/);if(m&&m[1])return m[1].trim();}}catch{}try{const v=run('osascript',['-e','tell application "System Events" to get name of first application process whose frontmost is true'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();if(v)return v;}catch{}return null;};
 const CLI_PROBES='gh auth status; gcloud auth list; bq ls --max_results=1 --project_id=worldarchitecture-ai; gcloud firestore databases list --project=worldarchitecture-ai; gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai';
 const cliTag=(alias,ms)=>'CLI-HB-'+new Date(ms).toISOString().slice(0,13).replace(/[-:]/g,'')+'-'+alias;
@@ -38,7 +39,7 @@ for(const agent of base.agents){
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
   const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
-  const output=run('aside',['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile,'var cfg='+JSON.stringify(cfg)+';'+code],{encoding:'utf8',timeout:330000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});
+  const output=runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile,'var cfg='+JSON.stringify(cfg)+';'+code]);
   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
   r=JSON.parse(row);
   if(r.agent!==agent.alias)throw Error();

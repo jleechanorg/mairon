@@ -49,6 +49,7 @@ CHAT_RELAY_LABEL = "org.mairon.chat-relay"
 CHAT_RELAY_LOG = "chat-relay.err.log"
 CHAT_RELAY_MAX_AGE_MIN = 15
 CHAT_RELAY_TICK_RE = re.compile(r"tick matched=(\d+)")
+GEMINI_RECEIPT_MAX_AGE_MIN = 40
 ALLOWED_ASKS = ("scan", "recheck")
 DENIED_ASKS = ("extend_approved_until", "approve_held", "merge", "deploy", "credential")
 RECHECK_SEATS = ("G1", "G2", "G3")
@@ -117,7 +118,10 @@ def read_receipts(path: Path) -> dict[str, dict[str, Any]]:
         ts = parse_iso_utc(obj.get("time"))
         if ts is None:
             continue
-        latest[agent] = obj
+        prev = latest.get(agent)
+        prev_ts = parse_iso_utc(prev.get("time")) if isinstance(prev, dict) else None
+        if prev_ts is None or ts >= prev_ts:
+            latest[agent] = obj
     return latest
 
 
@@ -350,13 +354,24 @@ def derive_seat_liveness(
     return derived
 
 
-def receipt_alerts(receipts: dict[str, dict[str, Any]], now: datetime) -> list[str]:
+def receipt_alerts(
+    receipts: dict[str, dict[str, Any]],
+    now: datetime,
+    *,
+    max_age_min: int = GEMINI_RECEIPT_MAX_AGE_MIN,
+) -> list[str]:
     alerts: list[str] = []
     for agent in ("G1", "G2", "G3"):
         rec = receipts.get(agent)
         if rec is None:
             alerts.append(f"{agent}:no_receipt")
             continue
+        ts = parse_iso_utc(rec.get("time"))
+        if ts is None:
+            alerts.append(f"{agent}:stale_receipt(unknown)")
+        elif (now - ts) > timedelta(minutes=max_age_min):
+            age_min = int((now - ts).total_seconds() // 60)
+            alerts.append(f"{agent}:stale_receipt({age_min}m)")
         action = rec.get("action")
         remaining = _as_int(rec.get("needsApprovalRemaining")) or 0
         if action == "unverified":
@@ -378,21 +393,30 @@ def build_snapshot(
     receipts: dict[str, dict[str, Any]],
     seats: dict[str, str],
     alerts: Sequence[str],
+    receipt_max_age_min: int = GEMINI_RECEIPT_MAX_AGE_MIN,
 ) -> dict[str, Any]:
     """Compose the cloud.json document from observed facts only."""
     seat_map: dict[str, dict[str, Any]] = {}
+    fresh_gemini: dict[str, bool] = {}
+    for name in ("G1", "G2", "G3"):
+        rec = receipts.get(name)
+        ts = parse_iso_utc(rec.get("time")) if isinstance(rec, dict) else None
+        fresh_gemini[name] = ts is not None and (now - ts) <= timedelta(minutes=receipt_max_age_min)
     for name, state in sorted(seats.items()):
         rec = receipts.get(name) if name in ("G1", "G2", "G3") else None
-        if isinstance(rec, dict) and rec.get("action") != "unverified":
-            remaining = rec.get("needsApprovalRemaining") or 0
-            progressing = rec.get("activeProgressing") or 0
-            if isinstance(remaining, int) and remaining > 0:
-                state = "BUSY_BLOCKED"
-            elif isinstance(progressing, int) and progressing > 0:
-                state = "HEALTHY"
+        if isinstance(rec, dict):
+            if not fresh_gemini.get(name, False):
+                state = "UNVERIFIED"
+            elif rec.get("action") != "unverified":
+                remaining = rec.get("needsApprovalRemaining") or 0
+                progressing = rec.get("activeProgressing") or 0
+                if isinstance(remaining, int) and remaining > 0:
+                    state = "BUSY_BLOCKED"
+                elif isinstance(progressing, int) and progressing > 0:
+                    state = "HEALTHY"
         seat_map[name] = {"s": state, "fb": "local"}
     util = ",".join(
-        f"{name}:{rec.get('active') if rec.get('action') != 'unverified' else '?'}"
+        f"{name}:{rec.get('active') if fresh_gemini.get(name, False) and rec.get('action') != 'unverified' else '?'}"
         for name, rec in sorted(receipts.items())
         if name in ("G1", "G2", "G3")
     )
@@ -409,12 +433,19 @@ def build_snapshot(
     }
 
 
-def sync_orch_telemetry(orch_dir: Path, snapshot: dict[str, Any]) -> None:
+def sync_orch_telemetry(
+    orch_dir: Path,
+    snapshot: dict[str, Any],
+    *,
+    _before_replace: Callable[[Path], None] | None = None,
+    max_retries: int = 3,
+) -> None:
     """Refresh machine-owned telemetry inside p0.json/p1.json without masking coordinator liveness.
 
     Preserves ``updated_at`` and file ``mtime`` so watchdog ``orch_age_min`` still
     detects a genuinely stalled coordinator while keeping embedded cloud/watchdog
-    fields fresh on every headless cloud-sat tick.
+    fields fresh on every headless cloud-sat tick. Uses bounded CAS retries so an
+    intervening coordinator edit and timestamp survive intact.
     """
     ts = snapshot.get("updated_at")
     util = snapshot.get("util")
@@ -435,18 +466,32 @@ def sync_orch_telemetry(orch_dir: Path, snapshot: dict[str, Any]) -> None:
             pass
 
     def _patch(path: Path, updater: Any) -> None:
-        if not path.is_file():
-            return
-        try:
-            st = path.stat()
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(doc, dict):
+        for _ in range(max_retries):
+            if not path.is_file():
                 return
-            updater(doc)
-            write_json_atomic(path, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
-            os.utime(path, (st.st_atime, st.st_mtime))
-        except (OSError, ValueError):
-            pass
+            try:
+                before_st = path.stat()
+                before_raw = path.read_bytes()
+                doc = json.loads(before_raw.decode("utf-8"))
+                if not isinstance(doc, dict):
+                    return
+                updater(doc)
+                payload = (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+                if _before_replace is not None:
+                    _before_replace(path)
+                cur_st = path.stat()
+                if (
+                    cur_st.st_ino != before_st.st_ino
+                    or cur_st.st_size != before_st.st_size
+                    or cur_st.st_mtime_ns != before_st.st_mtime_ns
+                    or path.read_bytes() != before_raw
+                ):
+                    continue
+                write_json_atomic(path, payload)
+                os.utime(path, (before_st.st_atime, before_st.st_mtime))
+                return
+            except (OSError, ValueError):
+                return
 
     def _update_p0(doc: dict[str, Any]) -> None:
         doc["cloud_sat_synced_at"] = ts

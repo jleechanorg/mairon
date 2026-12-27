@@ -83,13 +83,14 @@ var approveConfirm=()=>tab.evaluate((payRe)=>{
 },cfg.payRe);
 var approveCards=async(r)=>{
  if(cfg.approve===false)return r;
- const out=(o)=>{const na=o.needsApprovalRemaining!==undefined?o.needsApprovalRemaining:(o.needsApprovalFound||0);const res={...r,needsApprovalFound:0,approvedCount:0,approvedTitles:[],needsApprovalRemaining:0,...o};res.needsApproval=(o.approvalAction==='unverified')?null:na;res.activeProgressing=(res.needsApproval===null||typeof r.active!=='number')?null:Math.max(0,r.active-res.needsApproval);return res;};
+ const out=(o)=>{const na=o.needsApprovalRemaining!==undefined?o.needsApprovalRemaining:(o.needsApprovalFound||0);const res={...r,needsApprovalFound:0,approvedCount:0,confirmedClicks:0,clearedCount:0,replenishedCount:0,approvedTitles:[],needsApprovalRemaining:0,...o};res.needsApproval=(o.approvalAction==='unverified')?null:na;res.activeProgressing=(res.needsApproval===null||typeof r.active!=='number')?null:Math.max(0,r.active-res.needsApproval);return res;};
+ const titleDropped=(preTitles,postTitles)=>{const t=preTitles&&preTitles[0];if(!t)return false;const cnt=(a)=>a.filter(x=>x===t).length;return cnt(postTitles||[])<cnt(preTitles);};
  let s=await approveScan();
  if(s.err)return out({approvalAction:'unverified',approvalReason:s.err});
  const found=s.n;
  if(!found)return out({approvalAction:'none'});
  if(cfg.approveDryRun)return out({needsApprovalFound:found,needsApprovalRemaining:found,approvedTitles:s.titles.slice(0,8),approvalAction:'dry_run'});
- const titles=[];let approved=0,remaining=found,why=null,confirmLabel=null,dialogHead=null;
+ const titles=[];let approved=0,confirmed=0,cleared=0,replenished=0,remaining=found,why=null,confirmLabel=null,dialogHead=null;
  for(let i=0;i<10;i++){
   if(Date.now()>=cfg.until*1000){why='expired';break;}
   if(!await same()){why='same_check_failed';break;}
@@ -103,7 +104,7 @@ var approveCards=async(r)=>{
    cf=await approveConfirm();
    if(cf.confirmed||cf.paymentHold)break;
   }
-  if(cf.confirmed&&!confirmLabel)confirmLabel=cf.confirmed;
+  if(cf.confirmed){confirmed++;if(!confirmLabel)confirmLabel=cf.confirmed;}
   if(cf.head&&!dialogHead)dialogHead=cf.head;
   if(cf.paymentHold){remaining=pre.n;why='payment_hold';break;}
   let post;
@@ -111,19 +112,19 @@ var approveCards=async(r)=>{
    for(let k=0;k<10;k++){
     await sleep(1500);
     post=await approveScan();
-    if(post.err||post.n<pre.n)break;
+    if(post.err||post.n<pre.n||titleDropped(pre.titles,post.titles))break;
    }
   }else{
    post=await approveScan();
   }
   if(post.err){why=post.err;break;}
   remaining=post.n;
-  if(post.n<pre.n){approved++;titles.push(pre.titles[0]||'');}
-  else if(cf.confirmed&&pre.n>=5){approved++;titles.push(pre.titles[0]||'');}
+  const dropped=titleDropped(pre.titles,post.titles);
+  if(post.n<pre.n||dropped){approved++;cleared++;if(post.n>=pre.n)replenished++;titles.push(pre.titles[0]||'');}
   else{why='button_not_cleared';break;}
  }
  const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';
- return out({needsApprovalFound:found,approvedCount:approved,approvedTitles:titles.slice(0,8),needsApprovalRemaining:remaining,approvalAction:action,...(why?{approvalReason:why}:{}),...(confirmLabel?{approvalConfirm:confirmLabel}:{}),...(dialogHead?{approvalDialog:dialogHead}:{})});
+ return out({needsApprovalFound:found,approvedCount:approved,confirmedClicks:confirmed,clearedCount:cleared,replenishedCount:replenished,approvedTitles:titles.slice(0,8),needsApprovalRemaining:remaining,approvalAction:action,...(why?{approvalReason:why}:{}),...(confirmLabel?{approvalConfirm:confirmLabel}:{}),...(dialogHead?{approvalDialog:dialogHead}:{})});
 };
 var inspect=async()=>{
  var res=await activity(),count=res.count,r={agent:cfg.alias,active:count,action:'observe',...(res.authPrompts?{authPrompts:res.authPrompts}:{}),...(res.reason?{reason:res.reason}:{})};

@@ -973,3 +973,130 @@ test("check.sh retries aside repl once on ETIMEDOUT with 150s per-attempt timeou
   assert.throws(() => runAside3(["repl", "code"]), /Command failed/);
   assert.equal(calls3, 1);
 });
+
+function buildMultiCardConsentDom({ initialTitles, onConfirm }) {
+  const dom = buildSyntheticDom({
+    email: "agent-two@example.com",
+    liveCards: initialTitles.map((title) => ({ title, needsApproval: true })),
+  });
+  let currentTitles = [...initialTitles];
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  let dialogOpen = false;
+  let confirmCalls = 0;
+
+  const rebuildCards = () => {
+    const aside = dom.document.querySelector('aside[aria-label="Activity"]');
+    if (!aside) return;
+    aside.children = [];
+    for (const title of currentTitles) {
+      const cardEl = new FakeElement("div", { text: title });
+      cardEl.appendChild(new FakeElement("button", { attrs: { "aria-label": `Stop ${title}` } }));
+      cardEl.appendChild(new FakeElement("span", { text: "cancel" }));
+      const pill = new FakeElement("button", { text: "Needs approval" });
+      pill.click = () => {
+        dialogOpen = true;
+      };
+      cardEl.appendChild(pill);
+      aside.appendChild(cardEl);
+    }
+    aside.appendChild(new FakeElement("h3", { text: "Earlier" }));
+  };
+
+  const origOpenPanel = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    origOpenPanel();
+    rebuildCards();
+  };
+
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    confirmCalls += 1;
+    dialogOpen = false;
+    currentTitles = onConfirm(confirmCalls, currentTitles);
+    rebuildCards();
+  };
+
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) => {
+    if (dialogOpen && sel === "button") {
+      return [...origQueryAll(sel), allowBtn, denyBtn];
+    }
+    return origQueryAll(sel);
+  };
+
+  return { dom, allowBtn };
+}
+
+test("replenished queue with identical count=5 counts confirmed click and title-verified clearance separately", async () => {
+  const initialTitles = ["Card A", "Card B", "Card C", "Card D", "Card E"];
+  const { dom, allowBtn } = buildMultiCardConsentDom({
+    initialTitles,
+    onConfirm(n, titles) {
+      // First click clears Card A while Card F replenishes (count stays 5).
+      if (n === 1) return ["Card B", "Card C", "Card D", "Card E", "Card F"];
+      // Subsequent click leaves queue unchanged so loop exits deterministically.
+      return titles;
+    },
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked, 2);
+  assert.equal(receipt.needsApprovalFound, 5);
+  assert.equal(receipt.confirmedClicks, 2);
+  assert.equal(receipt.clearedCount, 1);
+  assert.equal(receipt.replenishedCount, 1);
+  assert.equal(receipt.approvedCount, 1);
+  assert.deepEqual(receipt.approvedTitles, ["Card A"]);
+  assert.equal(receipt.needsApprovalRemaining, 5);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvalReason, "button_not_cleared");
+});
+
+test("unchanged card with identical count=5 records confirmedClick=1 but approvedCount=0 and clearedCount=0", async () => {
+  const initialTitles = ["Card A", "Card B", "Card C", "Card D", "Card E"];
+  const { dom, allowBtn } = buildMultiCardConsentDom({
+    initialTitles,
+    onConfirm(_n, titles) {
+      return titles; // Card A never disappears despite confirmation click.
+    },
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G2",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/2/agent",
+      marker: "G2-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(receipt.needsApprovalFound, 5);
+  assert.equal(receipt.confirmedClicks, 1);
+  assert.equal(receipt.clearedCount, 0);
+  assert.equal(receipt.replenishedCount, 0);
+  assert.equal(receipt.approvedCount, 0);
+  assert.deepEqual(receipt.approvedTitles, []);
+  assert.equal(receipt.needsApprovalRemaining, 5);
+  assert.equal(receipt.approvalAction, "partial");
+  assert.equal(receipt.approvalReason, "button_not_cleared");
+});

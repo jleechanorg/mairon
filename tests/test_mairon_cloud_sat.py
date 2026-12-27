@@ -340,9 +340,9 @@ class LiveSeatsTests(unittest.TestCase):
             launchd={"dot_door": "ok"},
             approved_until="2026-12-26T22:21:36Z",
             receipts={
-                "G1": {"active": 0, "activeProgressing": 0, "needsApprovalRemaining": 0, "action": "sent"},
-                "G2": {"active": 1, "activeProgressing": 0, "needsApprovalRemaining": 1, "action": "sent"},
-                "G3": {"active": 7, "activeProgressing": 7, "needsApprovalRemaining": 0, "action": "observe"},
+                "G1": {"time": "2026-12-26T17:28:00Z", "active": 0, "activeProgressing": 0, "needsApprovalRemaining": 0, "action": "sent"},
+                "G2": {"time": "2026-12-26T17:28:00Z", "active": 1, "activeProgressing": 0, "needsApprovalRemaining": 1, "action": "sent"},
+                "G3": {"time": "2026-12-26T17:28:00Z", "active": 7, "activeProgressing": 7, "needsApprovalRemaining": 0, "action": "observe"},
             },
             seats={"G1": "IDLE", "G2": "IDLE", "G3": "IDLE"},
             alerts=[],
@@ -386,6 +386,54 @@ class LiveSeatsTests(unittest.TestCase):
             self.assertEqual(got_p1["cloud"]["G1"], "HEALTHY")
             self.assertAlmostEqual(p0.stat().st_mtime, old_mtime, places=1)
             self.assertAlmostEqual(p1.stat().st_mtime, old_mtime, places=1)
+
+    def test_stale_g2_beside_fresh_g1_stays_unverified(self) -> None:
+        now = datetime(2026, 12, 26, 18, 0, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            rp = Path(tmp) / "receipts.jsonl"
+            rp.write_text(
+                json.dumps({"time": "2026-12-26T17:58:00Z", "agent": "G1", "action": "observe", "active": 4, "activeProgressing": 4, "needsApprovalRemaining": 0}) + "\n"
+                + json.dumps({"time": "2026-12-26T16:00:00Z", "agent": "G1", "action": "unverified"}) + "\n"
+                + json.dumps({"time": "2026-12-26T16:30:00Z", "agent": "G2", "action": "observe", "active": 6, "activeProgressing": 6, "needsApprovalRemaining": 0}) + "\n"
+            )
+            receipts = cs.read_receipts(rp)
+        self.assertEqual(receipts["G1"]["action"], "observe")
+        alerts = cs.receipt_alerts(receipts, now)
+        self.assertIn("G2:stale_receipt(90m)", alerts)
+        self.assertFalse(any(a.startswith("G1:") for a in alerts))
+        snap = cs.build_snapshot(now=now, tailscale_ok=True, launchd={"dot_door": "ok"}, approved_until="2026-12-26T22:00:00Z", receipts=receipts, seats={"G1": "IDLE", "G2": "HEALTHY"}, alerts=alerts)
+        self.assertEqual((snap["seats"]["G1"]["s"], snap["seats"]["G2"]["s"], snap["util"]), ("HEALTHY", "UNVERIFIED", "G1:4,G2:?"))
+
+    def test_sync_orch_telemetry_preserves_concurrent_coordinator_edit(self) -> None:
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p0, p1 = root / "p0.json", root / "p1.json"
+            old_ts, new_ts = "2026-12-26T16:00:00Z", "2026-12-26T18:02:00Z"
+            old_m, new_m = 1798300000.0, 1798307200.0
+            for p, extra in ((p0, {"decision": "old"}), (p1, {"note": "old"})):
+                p.write_text(json.dumps({"updated_at": old_ts, **extra}), encoding="utf-8")
+                os.utime(p, (old_m, old_m))
+            injected = set()
+            def inject_once(path: Path) -> None:
+                if path.name not in injected:
+                    injected.add(path.name)
+                    path.write_text(json.dumps({"updated_at": new_ts, "decision": "keep-coord", "note": "keep-p1"}), encoding="utf-8")
+                    os.utime(path, (new_m, new_m))
+            snap = {"updated_at": "2026-12-26T18:05:00Z", "util": "G1:4", "alerts": [], "seats": {"G1": {"s": "HEALTHY"}}}
+            cs.sync_orch_telemetry(root, snap, _before_replace=inject_once)
+            got0, got1 = json.loads(p0.read_text()), json.loads(p1.read_text())
+            self.assertEqual((got0["updated_at"], got0["decision"], got0["cloud_sat_synced_at"]), (new_ts, "keep-coord", "2026-12-26T18:05:00Z"))
+            self.assertEqual((got1["updated_at"], got1["note"], got1["cloud_synced_at"]), (new_ts, "keep-p1", "2026-12-26T18:05:00Z"))
+            self.assertAlmostEqual(p0.stat().st_mtime, new_m, places=1)
+            self.assertAlmostEqual(p1.stat().st_mtime, new_m, places=1)
+            seq = [0]
+            def always_race(path: Path) -> None:
+                if path.name == "p0.json":
+                    seq[0] += 1
+                    path.write_text(json.dumps({"updated_at": new_ts, "decision": f"race-{seq[0]}"}), encoding="utf-8")
+            cs.sync_orch_telemetry(root, snap, _before_replace=always_race, max_retries=2)
+            self.assertEqual(json.loads(p0.read_text())["decision"], f"race-{seq[0]}")
 
 
 class TailscaleProbeTests(unittest.TestCase):

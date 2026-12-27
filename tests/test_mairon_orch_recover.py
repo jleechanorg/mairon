@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import mairon_orch_recover as rec  # noqa: E402
@@ -29,6 +30,43 @@ class OrchRecoverTests(unittest.TestCase):
         self.assertIn("status=missing", text)
         self.assertIn("status=alive", text)
         self.assertIn("status=not_loaded", text)
+
+    def test_blank_or_non_string_surface_is_not_alive(self):
+        areas = {
+            "p0-coord": {"surface": ""},
+            "fleet-orchestration-p1": {"surface": "   "},
+            "cloud-seat-health": "malformed",
+        }
+        lines = rec.report(areas=areas, live={"", "   "}, launchd=set())
+        text = "\n".join(lines)
+        self.assertEqual(text.count("status=missing"), 2)
+        self.assertNotIn("status=alive", text)
+        self.assertIn("cloud-seat-health:", text)
+
+    def test_non_dict_role_entry_defaults_to_missing(self):
+        areas = {
+            "p0-coord": ["not-a-dict"],
+            "fleet-orchestration-p1": {"surface": 123},
+        }
+        lines = rec.report(areas=areas, live={"123", "not-a-dict"}, launchd=set())
+        text = "\n".join(lines)
+        self.assertEqual(text.count("status=missing"), 2)
+        self.assertNotIn("status=alive", text)
+
+    def test_live_surface_names_skips_unterminated_and_blank_quotes(self):
+        sample = "\n".join([
+            '[terminal] "coord" id=1',
+            '[terminal] "mairon p1" id=2',
+            '[terminal] "unterminated',
+            '[terminal] "" id=3',
+            '[terminal] "   " id=4',
+            '[browser] "ignored" id=5',
+        ])
+        with (
+            patch.object(rec.shutil, "which", return_value="/usr/local/bin/cmux"),
+            patch.object(rec.subprocess, "check_output", return_value=sample),
+        ):
+            self.assertEqual(rec.live_surface_names(), {"coord", "mairon p1"})
 
 
 if __name__ == "__main__":

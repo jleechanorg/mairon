@@ -36,9 +36,12 @@ def live_surface_names() -> set[str] | None:
         return None
     names = set()
     for line in out.splitlines():
-        if "[terminal]" not in line or '"' not in line:
+        if "[terminal]" not in line:
             continue
-        names.add(line.split('"', 2)[1])
+        parts = line.split('"', 2)
+        if len(parts) < 3 or not parts[1].strip():
+            continue
+        names.add(parts[1])
     return names
 
 
@@ -65,8 +68,10 @@ def report(areas: dict | None = None, live: set[str] | None = None,
     ]
     missing_briefs = []
     for area, brief in ROLES:
-        entry = areas.get(area) or {}
-        surface = entry.get("surface", "")
+        raw_entry = areas.get(area)
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
+        raw_surface = entry.get("surface", "")
+        surface = raw_surface if isinstance(raw_surface, str) else ""
         workspace = entry.get("workspace", "")
         brief_path = ROOT / brief
         brief_ok = brief_path.is_file()
@@ -74,7 +79,7 @@ def report(areas: dict | None = None, live: set[str] | None = None,
             missing_briefs.append(brief)
         if live is None:
             status = "live_check_unavailable"
-        elif surface in live:
+        elif surface.strip() and surface in live:
             status = "alive"
         else:
             status = "missing"
@@ -83,7 +88,8 @@ def report(areas: dict | None = None, live: set[str] | None = None,
             f"brief_present={brief_ok} status={status}"
         )
     for area, label, brief in HEADLESS:
-        entry = areas.get(area) or {}
+        raw_entry = areas.get(area)
+        entry = raw_entry if isinstance(raw_entry, dict) else {}
         brief_path = ROOT / brief
         brief_ok = brief_path.is_file()
         if not brief_ok:

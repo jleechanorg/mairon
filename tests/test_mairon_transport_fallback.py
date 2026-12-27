@@ -140,3 +140,28 @@ class TransportClaimTests(OfflineTests):
         receipt = FixtureRouter(self.state).dispatch(rid, [sample('ready')], 101, SlackBinding(), self.send, eligible=True)
         self.assertEqual(receipt.transport, Transport.SLACK)
         self.assertEqual(self.calls, [])
+
+    def test_valid_rejects_non_finite_or_bool_timestamps(self):
+        self.assertFalse(replace(SlackBinding(), expires_at=10).valid(float("-inf")))
+        self.assertFalse(replace(SlackBinding(), expires_at=10).valid(float("nan")))
+        self.assertFalse(replace(SlackBinding(), expires_at=True).valid(0))
+        self.assertFalse(replace(SlackBinding(), expires_at=10).valid(False))
+        self.assertFalse(replace(SlackBinding(), expires_at="10").valid(0))
+        self.assertFalse(replace(SlackBinding(), expires_at=10).valid("0"))
+        self.assertFalse(SlackBinding().valid(float("-inf")))
+        self.assertFalse(SlackBinding().valid(True))
+
+
+class ReceiptValidationTests(OfflineTests):
+    def test_status_rejects_malformed_receipt_payloads_with_value_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            router = FixtureRouter(state)
+            for payload in ("[]", "null", "123", '"slack"', "{}", '{"state": "dispatch_started"}'):
+                with self.subTest(payload=payload):
+                    rid = str(uuid.uuid4())
+                    path = state / f"{rid}.json"
+                    path.write_text(payload, encoding="utf-8")
+                    path.chmod(0o600)
+                    with self.assertRaisesRegex(ValueError, "Invalid fixture receipt"):
+                        router.status(rid)

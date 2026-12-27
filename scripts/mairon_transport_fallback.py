@@ -81,12 +81,15 @@ class SlackBinding:
     expires_at: float | None = None
 
     def valid(self, now: float = 0):
+        def finite(value):
+            return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
         return (self.workspace == "fixture-workspace" and self.bot == "fixture-fallback-bot"
                 and self.channel == "fixture-channel" and self.token_type == "bot"
                 and self.scopes == frozenset({"chat:write"}) and self.member is True
                 and self.active is True and self.identity_verified is True and self.revoked is False
                 and self.audience == "fixture-only" and self.content_class == "synthetic"
-                and (self.expires_at is None or (math.isfinite(self.expires_at) and now < self.expires_at)))
+                and finite(now)
+                and (self.expires_at is None or (finite(self.expires_at) and now < self.expires_at)))
 
 
 @dataclass(frozen=True)
@@ -129,7 +132,12 @@ class FixtureRouter:
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 raise ValueError("Unsafe fixture receipt")
             record = json.loads(stream.read(1024))
-        claim = self._claim(request_id, Transport(record["transport"]))
+        if not isinstance(record, dict) or not isinstance(record.get("transport"), str):
+            raise ValueError("Invalid fixture receipt")
+        try:
+            claim = self._claim(request_id, Transport(record["transport"]))
+        except ValueError as exc:
+            raise ValueError("Invalid fixture receipt") from exc
         if record != {**claim.__dict__, "state": "dispatch_started"}:
             raise ValueError("Invalid fixture receipt")
         return claim

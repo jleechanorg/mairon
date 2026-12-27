@@ -43,6 +43,7 @@ DOT_SEAT_KEYS = (
     ("worldaidot", "jlc-wa"),
     ("testdot", "TestDot"),
     ("jlc-mini", "jlc-mini"),
+    ("grokbot", "GrokMain"),
 )
 CHAT_RELAY_LABEL = "org.mairon.chat-relay"
 CHAT_RELAY_LOG = "chat-relay.err.log"

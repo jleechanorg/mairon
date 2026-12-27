@@ -293,6 +293,32 @@ class LiveSeatsTests(unittest.TestCase):
             os.utime(relay, (now.timestamp() - 3600, now.timestamp() - 3600))
             self.assertNotIn("Instinct", cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner))
 
+    def test_derive_seat_liveness_grokmain_fresh_and_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "audit.log"
+            relay = root / "chat-relay.err.log"
+            now = datetime(2026, 12, 26, 7, 0, 0, tzinfo=timezone.utc)
+            runner = FakeRunner(launchctl_out="")
+            # Fresh grokbot auth=ok promotes GrokMain from UNVERIFIED to HEALTHY.
+            log.write_text(
+                json.dumps({"ts": "2026-12-26T06:30:00Z", "key": "grokbot", "auth": "ok"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                cs.derive_seat_liveness(log, relay, {"GrokMain": "UNVERIFIED"}, now, runner=runner),
+                {"GrokMain": "HEALTHY"},
+            )
+            # Stale (>6h) grokbot auth=ok must not promote GrokMain.
+            log.write_text(
+                json.dumps({"ts": "2026-12-26T00:59:59Z", "key": "grokbot", "auth": "ok"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                cs.derive_seat_liveness(log, relay, {"GrokMain": "UNVERIFIED"}, now, runner=runner),
+                {},
+            )
+
     def test_build_snapshot_reconciles_gemini_state_with_receipts(self) -> None:
         now = datetime(2026, 12, 26, 17, 28, 33, tzinfo=timezone.utc)
         snap = cs.build_snapshot(

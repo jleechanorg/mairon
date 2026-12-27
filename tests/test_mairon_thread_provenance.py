@@ -889,3 +889,33 @@ class ReviewLinkWireTests(Fixture):
         self.assertNotIn("review_links", self.thread())
         self.assertNotIn("review_links", self.page())
         self.assertNotIn("send", self.runner.calls)
+
+
+class LedgerDigestTests(unittest.TestCase):
+    def test_rejects_malformed_turn_inputs_without_raising(self):
+        from mairon_thread_provenance import ledger_digest
+
+        circular = {}
+        circular["self"] = circular
+        for bad_turn in (
+            None,
+            [],
+            "not-a-dict",
+            42,
+            {"text": None},
+            {"text": 123},
+            {"text": "lone-surrogate-\ud800"},
+            {"text": "ok", "upload": {1, 2}},
+            {"text": "ok", "upload": b"raw-bytes"},
+            {"text": "ok", "upload": circular},
+        ):
+            self.assertIsNone(ledger_digest(bad_turn), repr(bad_turn))
+
+    def test_valid_turn_produces_stable_sha256_hex(self):
+        from mairon_thread_provenance import ledger_digest
+
+        digest = ledger_digest({"text": "hello", "upload": {"name": "a.png"}})
+        expected = hashlib.sha256(
+            json.dumps(["hello", {"name": "a.png"}], ensure_ascii=False, separators=(",", ":")).encode()
+        ).hexdigest()
+        self.assertEqual(digest, expected)

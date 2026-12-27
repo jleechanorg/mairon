@@ -69,11 +69,17 @@ class ProviderSnapshot:
 
 def ledger_digest(turn):
     """Bind an outgoing overlay to its exact persisted text and upload intent."""
+    if not isinstance(turn, dict):
+        return None
     text = turn.get("text")
     if not isinstance(text, str):
         return None
     upload = turn.get("upload")
-    return hashlib.sha256(_encode([text, upload])).hexdigest()
+    try:
+        encoded = _encode([text, upload])
+    except (TypeError, ValueError, UnicodeError):
+        return None
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def _valid_claim(association, scope):

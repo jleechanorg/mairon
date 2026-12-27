@@ -55,7 +55,15 @@ def live_launchd_labels() -> set[str] | None:
         return None
     if proc.returncode != 0:
         return None
-    return {line.split("\t")[-1].strip() for line in proc.stdout.splitlines() if "\t" in line}
+    stdout = proc.stdout if isinstance(proc.stdout, str) else ""
+    labels = set()
+    for line in stdout.splitlines():
+        if "\t" not in line:
+            continue
+        label = line.split("\t")[-1].strip()
+        if label:
+            labels.add(label)
+    return labels
 
 
 def report(areas: dict | None = None, live: set[str] | None = None,

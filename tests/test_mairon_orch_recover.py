@@ -1,6 +1,7 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -67,6 +68,31 @@ class OrchRecoverTests(unittest.TestCase):
             patch.object(rec.subprocess, "check_output", return_value=sample),
         ):
             self.assertEqual(rec.live_surface_names(), {"coord", "mairon p1"})
+
+    def test_live_launchd_labels_skips_blank_labels_and_handles_missing_stdout(self):
+        sample = "\n".join([
+            "PID\tStatus\tLabel",
+            "123\t0\torg.mairon.cloud-sat",
+            "456\t0\t",
+            "789\t0\t   ",
+            "no-tabs-here",
+            "-\t0\tcom.example.agent  ",
+        ])
+        with patch.object(
+            rec.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=0, stdout=sample),
+        ):
+            self.assertEqual(
+                rec.live_launchd_labels(),
+                {"Label", "org.mairon.cloud-sat", "com.example.agent"},
+            )
+        with patch.object(
+            rec.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=0, stdout=None),
+        ):
+            self.assertEqual(rec.live_launchd_labels(), set())
 
 
 if __name__ == "__main__":

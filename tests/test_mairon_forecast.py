@@ -58,6 +58,20 @@ class ForecastInputsTests(unittest.TestCase):
         self.assertEqual(res["named_decisions"]["count"], 3)
         self.assertAlmostEqual(res["named_decisions"]["brier"], round((0.01 + 0.01 + 0.7225) / 3, 4))
 
+    def test_search_total_count_rejects_bool_and_negative_values(self):
+        for bad in (True, False, -1, 1.5, "3", None):
+            with self.subTest(total_count=bad):
+                res = mf._search_total_count(
+                    "org:jleechanorg is:pr",
+                    lambda cmd, val=bad, **k: subprocess.CompletedProcess(cmd, 0, json.dumps({"total_count": val, "incomplete_results": False}), ""),
+                )
+                self.assertEqual(res, {"count": None, "incomplete": True, "error": "missing_total_count"})
+        ok = mf._search_total_count(
+            "org:jleechanorg is:pr",
+            lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, json.dumps({"total_count": 0, "incomplete_results": False}), ""),
+        )
+        self.assertEqual(ok, {"count": 0, "incomplete": False})
+
 
 if __name__ == "__main__":
     unittest.main()

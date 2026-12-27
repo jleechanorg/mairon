@@ -82,9 +82,10 @@ def _search_total_count(query: str, runner: Runner) -> dict[str, Any]:
         data = json.loads(proc.stdout)
     except ValueError:
         return {"count": None, "incomplete": True, "error": "invalid_json"}
-    if not isinstance(data, dict) or not isinstance(data.get("total_count"), int):
+    total_count = data.get("total_count") if isinstance(data, dict) else None
+    if isinstance(total_count, bool) or not isinstance(total_count, int) or total_count < 0:
         return {"count": None, "incomplete": True, "error": "missing_total_count"}
-    return {"count": data["total_count"], "incomplete": bool(data.get("incomplete_results"))}
+    return {"count": total_count, "incomplete": bool(data.get("incomplete_results"))}
 
 
 def fetch_pr_backlog_counts(

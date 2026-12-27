@@ -708,6 +708,39 @@ class MaironWatchdogTests(unittest.TestCase):
         alerts, _ = wd.check_gemini_config(cfg, now)
         self.assertEqual(alerts, ["gemini_config_stale_instruction:G1"])
 
+    def test_cycle_quota_five_failed_runs_single_incident_and_authorized_recovery(self) -> None:
+        self._seed_healthy()
+        cycle_dir = self.root / "mairon-cycle"
+        quota_line = "You've hit your weekly limit · resets Dec 28 at 7pm (America/Los_Angeles)\n"
+        def mk_run(win: str, slot: str, *, out: str, completed: str | None = None, failed: str | None = None) -> None:
+            d = cycle_dir / win / slot
+            d.mkdir(parents=True)
+            (d / "started").write_text("2026-12-26T00:00:00Z\n", encoding="utf-8")
+            (d / "cycle.out").write_text(out, encoding="utf-8")
+            if completed: (d / "completed").write_text(completed + "\n", encoding="utf-8")
+            if failed: (d / "failed").write_text(failed + "\n", encoding="utf-8")
+        mk_run("4h", "20261226T0210", out="CYCLE_DONE /r/1810.md https://github.com/jleechanorg/roadmap/commit/61f5f109\n", completed="2026-12-26T02:28:07Z")
+        runner, fps = FakeRunner(), set()
+        for idx, (win, slot) in enumerate([("4h", "20261226T0610"), ("4h", "20261226T1010"), ("4h", "20261226T1410"), ("12h", "20261226T1520"), ("4h", "20261226T1810")]):
+            mk_run(win, slot, out=quota_line, failed=f"2026-12-26T{6+idx*3:02d}:10:49Z")
+            snap, payload, msg = wd.run_watchdog(orch_dir=self.orch_dir, gemini_dir=self.gemini_dir, cycle_dir=cycle_dir, now=self.now, notify_on_change=True, runner=runner)
+            self.assertEqual(snap["alerts"], ["cycle_analyst_quota_exhausted"])
+            self.assertLess(len(payload), 1024)
+            fps.add(snap["fingerprint"])
+            self.assertEqual(msg is not None, idx == 0, "must emit one consolidated alert, not duplicates")
+        inc = json.loads((self.orch_dir / "cycle_quota_incident.json").read_text(encoding="utf-8"))
+        self.assertEqual((len(fps), inc["state"], inc["failed_stage"], inc["consecutive_failures"], inc["overdue_scores"]), (1, "open", "analysis", 5, 5))
+        self.assertEqual((inc["last_verified_report"]["run"], inc["reset_at"], inc["steering_replayed"], inc["provider_switched"]), ("4h/20261226T0210", "2026-12-29T03:00:00Z", False, False))
+        mk_run("4h", "20261229T0410", out="CYCLE_DONE /r/rec.md https://github.com/jleechanorg/roadmap/commit/abc123\n", completed="2026-12-29T04:20:00Z")
+        snap_unauth, _, _ = wd.run_watchdog(orch_dir=self.orch_dir, gemini_dir=self.gemini_dir, cycle_dir=cycle_dir, now=self.now, runner=runner)
+        self.assertIn("cycle_recovery_unauthorized", snap_unauth["alerts"])
+        self.assertEqual(json.loads((self.orch_dir / "cycle_quota_incident.json").read_text())["state"], "open")
+        (self.orch_dir / "p0.json").write_text(json.dumps({"updated_at": wd.format_iso_utc(self.now), "autonomy_timebox": {"approved_until": wd.format_iso_utc(self.now + timedelta(hours=6)), "state": "ACTIVE"}}))
+        snap_ok, _, msg_ok = wd.run_watchdog(orch_dir=self.orch_dir, gemini_dir=self.gemini_dir, cycle_dir=cycle_dir, now=self.now, notify_on_change=True, runner=runner)
+        rec = json.loads((self.orch_dir / "cycle_quota_incident.json").read_text(encoding="utf-8"))
+        self.assertTrue(snap_ok["ok"] and "RECOVERED" in (msg_ok or ""))
+        self.assertEqual((rec["state"], rec["backfill_scores_allowed"], rec["overdue_scores_to_backfill"], rec["steering_replayed"], rec["provider_switched"]), ("cleared", True, 5, False, False))
+
 
 if __name__ == "__main__":
     unittest.main()

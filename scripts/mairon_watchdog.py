@@ -22,9 +22,26 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_ORCH_DIR = Path.home() / ".local" / "state" / "mairon-orch"
 DEFAULT_GEMINI_DIR = Path.home() / ".local" / "state" / "gemini-agent"
+DEFAULT_CYCLE_DIR = Path.home() / ".local" / "state" / "mairon-cycle"
+CYCLE_WINDOWS = ("4h", "12h")
+_QUOTA_RE = re.compile(
+    r"(?:hit your (?:weekly|daily|usage|rate) limit|weekly limit|quota exceeded|rate limit reached)",
+    re.I,
+)
+_RESET_RE = re.compile(
+    r"resets\s+([A-Z][a-z]{2,8}\s+\d{1,2}(?:,?\s+\d{4})?\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*\([^)]+\))",
+    re.I,
+)
+_RESET_PARTS_RE = re.compile(
+    r"^([A-Z][a-z]{2,8})\s+(\d{1,2})(?:,?\s+(\d{4}))?\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*\(([^)]+)\)$",
+    re.I,
+)
+_CYCLE_DONE_RE = re.compile(r"CYCLE_DONE\s+(\S+)\s+(\S+)")
+_PAUSED_PREFIXES = ("PAUSED", "EXPIRED", "STOPPED", "HALTED", "REVOKED")
 DEFAULT_ORCH_NAMES = ("p0", "p1", "cloud")
 GEMINI_SEATS = ("G1", "G2", "G3")
 DEFAULT_LAUNCHD_LABELS = (
@@ -321,6 +338,314 @@ def check_cloud_healthy_unverified(
     return alerts, detail
 
 
+def _parse_reset_time(raw: str, ref: datetime) -> str | None:
+    m = _RESET_PARTS_RE.match(raw.strip())
+    if not m:
+        return None
+    mon_s, day_s, year_s, hr_s, min_s, ampm, tz_name = m.groups()
+    try:
+        tz = ZoneInfo(tz_name.strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    try:
+        month = datetime.strptime(mon_s[:3].title(), "%b").month
+    except ValueError:
+        return None
+    hour = int(hr_s)
+    minute = int(min_s or "0")
+    if ampm:
+        ap = ampm.lower()
+        if ap == "pm" and hour < 12:
+            hour += 12
+        elif ap == "am" and hour == 12:
+            hour = 0
+    year = int(year_s) if year_s else ref.astimezone(tz).year
+    try:
+        local_dt = datetime(year, month, int(day_s), hour, minute, tzinfo=tz)
+    except ValueError:
+        return None
+    if not year_s:
+        ref_utc = ref.astimezone(timezone.utc)
+        delta_days = (local_dt.astimezone(timezone.utc) - ref_utc).days
+        if delta_days < -180:
+            local_dt = local_dt.replace(year=year + 1)
+        elif delta_days > 180:
+            local_dt = local_dt.replace(year=year - 1)
+    return format_iso_utc(local_dt)
+
+
+def parse_quota_error(
+    text: str, reference_utc: datetime | None = None
+) -> dict[str, Any] | None:
+    """Detect analyst quota exhaustion text and parse any provider reset time."""
+    if not text or not _QUOTA_RE.search(text):
+        return None
+    ref = (reference_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    first_line = next((ln.strip() for ln in text.splitlines() if _QUOTA_RE.search(ln)), "")
+    rm = _RESET_RE.search(text)
+    reset_raw = rm.group(1).strip() if rm else None
+    reset_at = _parse_reset_time(reset_raw, ref) if reset_raw else None
+    return {
+        "quota_exhausted": True,
+        "error": first_line[:240],
+        "reset_raw": reset_raw,
+        "reset_at": reset_at,
+    }
+
+
+def _read_cycle_time(run_dir: Path, filename: str) -> datetime | None:
+    p = run_dir / filename
+    if not p.is_file():
+        return None
+    raw = p.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw:
+        return None
+    dt = parse_iso_utc(raw)
+    if dt is not None:
+        return dt
+    for fmt in ("%a %b %d %H:%M:%S %Z %Y", "%a %b %d %H:%M:%S %Y"):
+        try:
+            return datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _autonomy_authorized(orch_dir: Path | None, now: datetime) -> bool:
+    if orch_dir is None:
+        return False
+    p0_path = orch_dir / "p0.json"
+    try:
+        p0 = json.loads(p0_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    tb = p0.get("autonomy_timebox") if isinstance(p0, dict) else None
+    if not isinstance(tb, dict):
+        return False
+    state_val = str(tb.get("state") or "").strip().upper()
+    if any(state_val.startswith(p) for p in _PAUSED_PREFIXES):
+        return False
+    raw_until = tb.get("approved_until")
+    if not isinstance(raw_until, str) or not raw_until.strip():
+        return False
+    try:
+        until = datetime.fromisoformat(raw_until.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return until.tzinfo is not None and now < until.astimezone(timezone.utc)
+
+
+def _iter_cycle_runs(cycle_dir: Path) -> list[tuple[str, Path]]:
+    if not cycle_dir.is_dir():
+        return []
+    candidates: list[tuple[str, Path]] = []
+    if any((cycle_dir / w).is_dir() for w in CYCLE_WINDOWS):
+        for w in CYCLE_WINDOWS:
+            wdir = cycle_dir / w
+            if wdir.is_dir():
+                for child in wdir.iterdir():
+                    if child.is_dir() and re.match(r"^\d{8}T\d{4}$", child.name):
+                        candidates.append((w, child))
+    else:
+        window = cycle_dir.name if cycle_dir.name in CYCLE_WINDOWS else "cycle"
+        for child in cycle_dir.iterdir():
+            if child.is_dir() and re.match(r"^\d{8}T\d{4}$", child.name):
+                candidates.append((window, child))
+    candidates.sort(key=lambda item: (item[1].name, item[0]))
+    return candidates
+
+
+def _inspect_cycle_run(window: str, run_dir: Path, ref_now: datetime) -> dict[str, Any]:
+    stages_data: dict[str, Any] = {}
+    sp = run_dir / "stages.json"
+    if sp.is_file():
+        try:
+            loaded = json.loads(sp.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                stages_data = loaded
+        except (OSError, ValueError):
+            pass
+    started = _read_cycle_time(run_dir, "started")
+    failed = _read_cycle_time(run_dir, "failed")
+    completed = _read_cycle_time(run_dir, "completed")
+    skipped = (run_dir / "skipped").is_file()
+    out_path = run_dir / "cycle.out"
+    out_text = out_path.read_text(encoding="utf-8", errors="replace") if out_path.is_file() else ""
+    done_m = _CYCLE_DONE_RE.search(out_text)
+    analysis = (stages_data.get("stages") or {}).get("analysis") or {}
+    pub = (stages_data.get("stages") or {}).get("publication") or {}
+    quota = parse_quota_error(out_text, failed or started or ref_now)
+    if quota is None and analysis.get("status") == "quota_exhausted":
+        quota = {
+            "quota_exhausted": True,
+            "error": str(analysis.get("error") or "quota_exhausted"),
+            "reset_raw": analysis.get("reset_raw"),
+            "reset_at": analysis.get("reset_at"),
+        }
+    report_path = done_m.group(1) if done_m else pub.get("report_path")
+    commit_url = done_m.group(2) if done_m else pub.get("commit_url")
+    verified_report = bool(completed and not skipped and report_path and commit_url)
+    return {
+        "window": window,
+        "run": run_dir.name,
+        "started_at": format_iso_utc(started) if started else None,
+        "completed_at": format_iso_utc(completed) if completed else None,
+        "failed_at": format_iso_utc(failed) if failed else None,
+        "skipped": skipped,
+        "quota": quota,
+        "report_path": report_path,
+        "commit_url": commit_url,
+        "verified_report": verified_report,
+        "stages": stages_data.get("stages") if stages_data else None,
+    }
+
+
+def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".incident.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def check_cycle_quota(
+    cycle_dir: Path | None,
+    *,
+    orch_dir: Path | None = None,
+    incident_path: Path | None = None,
+    authorized: bool | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+) -> tuple[list[str], dict[str, Any] | None]:
+    """Detect analyst quota exhaustion across cycle runs and emit one consolidated incident."""
+    if cycle_dir is None or not cycle_dir.is_dir():
+        return [], None
+    ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    runs = [_inspect_cycle_run(w, d, ts) for w, d in _iter_cycle_runs(cycle_dir)]
+    if not runs:
+        return [], None
+    inc_path = incident_path or (orch_dir / "cycle_quota_incident.json" if orch_dir else None)
+    prev_inc: dict[str, Any] = {}
+    if inc_path and inc_path.is_file():
+        try:
+            loaded = json.loads(inc_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                prev_inc = loaded
+        except (OSError, ValueError):
+            pass
+
+    last_verified: dict[str, Any] | None = None
+    quota_streak: list[dict[str, Any]] = []
+    recovery_run: dict[str, Any] | None = None
+    for run in runs:
+        if run["skipped"]:
+            continue
+        if run["verified_report"]:
+            if quota_streak:
+                recovery_run = run
+            else:
+                last_verified = run
+            continue
+        if run["quota"] is not None:
+            if recovery_run is not None:
+                last_verified = recovery_run
+                recovery_run = None
+                quota_streak = []
+            quota_streak.append(run)
+
+    if not quota_streak:
+        return [], None
+
+    last_report_info = (
+        {
+            "run": f"{last_verified['window']}/{last_verified['run']}",
+            "report_path": last_verified["report_path"],
+            "commit_url": last_verified["commit_url"],
+            "completed_at": last_verified["completed_at"],
+        }
+        if last_verified
+        else None
+    )
+    first_q = quota_streak[0]
+    latest_q = quota_streak[-1]
+    qinfo = latest_q["quota"]
+    incident: dict[str, Any] = {
+        "incident_id": f"cycle-quota:{first_q['window']}/{first_q['run']}",
+        "state": "open",
+        "failed_stage": "analysis",
+        "provider": "claude",
+        "reason": "quota_exhausted",
+        "first_failed_run": f"{first_q['window']}/{first_q['run']}",
+        "latest_failed_run": f"{latest_q['window']}/{latest_q['run']}",
+        "consecutive_failures": len(quota_streak),
+        "overdue_scores": len(quota_streak),
+        "last_verified_report": last_report_info,
+        "reset_raw": qinfo.get("reset_raw"),
+        "reset_at": qinfo.get("reset_at"),
+        "error": qinfo.get("error"),
+        "steering_replayed": False,
+        "provider_switched": False,
+        "backfill_scores_allowed": False,
+    }
+    if recovery_run is not None:
+        is_auth = authorized if authorized is not None else _autonomy_authorized(orch_dir, ts)
+        if is_auth:
+            incident.update(
+                state="cleared",
+                cleared_at=format_iso_utc(ts),
+                recovery_run=f"{recovery_run['window']}/{recovery_run['run']}",
+                recovery_report_path=recovery_run["report_path"],
+                recovery_commit_url=recovery_run["commit_url"],
+                backfill_scores_allowed=True,
+                overdue_scores_to_backfill=len(quota_streak),
+                overdue_scores=0,
+            )
+            if inc_path and not dry_run:
+                _write_json_atomic(inc_path, incident)
+            return [], {
+                "state": "cleared",
+                "stage": "analysis",
+                "backfill": len(quota_streak),
+                "recovery": incident["recovery_run"],
+            }
+        incident["state"] = "open"
+        incident["recovery_blocked_reason"] = "unauthorized"
+        if inc_path and not dry_run:
+            _write_json_atomic(inc_path, incident)
+        return ["cycle_analyst_quota_exhausted", "cycle_recovery_unauthorized"], {
+            "stage": "analysis",
+            "runs": len(quota_streak),
+            "overdue": len(quota_streak),
+            "reset_at": qinfo.get("reset_at"),
+            "last_report": last_report_info["run"] if last_report_info else None,
+            "recovery": "unauthorized",
+        }
+
+    if prev_inc.get("incident_id") == incident["incident_id"] and prev_inc.get("opened_at"):
+        incident["opened_at"] = prev_inc["opened_at"]
+    else:
+        incident["opened_at"] = format_iso_utc(ts)
+    if inc_path and not dry_run:
+        _write_json_atomic(inc_path, incident)
+    return ["cycle_analyst_quota_exhausted"], {
+        "stage": "analysis",
+        "runs": len(quota_streak),
+        "overdue": len(quota_streak),
+        "reset_at": qinfo.get("reset_at"),
+        "last_report": last_report_info["run"] if last_report_info else None,
+    }
+
+
 def check_orch_file(
     name: str, path: Path, now: datetime, max_age_minutes: int = ORCH_MAX_AGE_MINUTES
 ) -> tuple[list[str], int | None]:
@@ -546,6 +871,9 @@ def run_watchdog(
     receipts_path: Path | None = None,
     cloud_path: Path | None = None,
     snapshot_path: Path | None = None,
+    cycle_dir: Path | None = None,
+    cycle_incident_path: Path | None = None,
+    cycle_authorized: bool | None = None,
     launchd_labels: Sequence[str] = DEFAULT_LAUNCHD_LABELS,
     cmux_targets: Sequence[str] = DEFAULT_CMUX_TARGETS,
     now: datetime | None = None,
@@ -589,25 +917,38 @@ def run_watchdog(
     ld_alerts, ld_status = check_launchd(launchd_labels, runner=runner)
     alerts.extend(ld_alerts)
 
+    cycle_alerts, cycle_quota = check_cycle_quota(
+        cycle_dir,
+        orch_dir=orch_dir,
+        incident_path=cycle_incident_path,
+        authorized=cycle_authorized,
+        now=ts,
+        dry_run=dry_run,
+    )
+    alerts.extend(cycle_alerts)
+
     sorted_alerts = sorted(set(alerts))
     fingerprint = compute_fingerprint(sorted_alerts)
     prev_fp = load_previous_fingerprint(snap_path)
 
+    checks: dict[str, Any] = {
+        "approved_until_min": approved_min,
+        "receipt_age_min": receipt_age_min,
+        "needs_approval_stuck": stuck_detail,
+        "gemini_flatline": flatline_detail,
+        "cloud_unverified": cloud_unverified_detail,
+        "orch_age_min": orch_age_min,
+        "tailscale": ts_status,
+        "launchd": ld_status,
+    }
+    if cycle_quota is not None:
+        checks["cycle_quota"] = cycle_quota
     snapshot: dict[str, Any] = {
         "checked_at": format_iso_utc(ts),
         "ok": len(sorted_alerts) == 0,
         "alerts": sorted_alerts,
         "fingerprint": fingerprint,
-        "checks": {
-            "approved_until_min": approved_min,
-            "receipt_age_min": receipt_age_min,
-            "needs_approval_stuck": stuck_detail,
-            "gemini_flatline": flatline_detail,
-            "cloud_unverified": cloud_unverified_detail,
-            "orch_age_min": orch_age_min,
-            "tailscale": ts_status,
-            "launchd": ld_status,
-        },
+        "checks": checks,
     }
     payload = encode_snapshot(snapshot)
 
@@ -669,6 +1010,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override snapshot output path (default: <orch-dir>/watchdog.json).",
     )
     parser.add_argument(
+        "--cycle-dir",
+        type=Path,
+        default=DEFAULT_CYCLE_DIR,
+        help="Directory holding Mairon cycle run dirs (4h/12h) for quota incident checks.",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Print snapshot JSON to stdout without writing watchdog.json or calling cmux.",
@@ -702,6 +1049,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         receipts_path=args.receipts_path,
         cloud_path=args.cloud_path,
         snapshot_path=args.snapshot,
+        cycle_dir=args.cycle_dir,
         cmux_targets=targets,
         dry_run=args.dry_run,
         notify_on_change=args.notify_on_change,

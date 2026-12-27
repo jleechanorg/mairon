@@ -32,6 +32,7 @@ def _setup_home(home: Path, p0_raw=None, p1_raw=None, *, on_audit=None) -> tuple
     )
     git_log = home / "git.called"
     _write_exec(bin_dir / "git", f"#!/bin/bash\necho \"$@\" >> {git_log}\nexit 0\n")
+    _write_exec(bin_dir / "gh", "#!/bin/bash\necho '{\"total_count\":0,\"incomplete_results\":false}'\n")
     (home / ".local/share/mairon-main/.git").mkdir(parents=True, exist_ok=True)
     audit = home / ".claude/skills/mairon-audit/scripts/mairon_audit.py"
     audit.parent.mkdir(parents=True, exist_ok=True)
@@ -150,6 +151,43 @@ class CycleScriptTests(unittest.TestCase):
         for h in (4, 12):
             with open(SCRIPT.parent.parent / "launchd" / f"org.mairon.cycle-{h}h.plist", "rb") as f:
                 self.assertEqual(plistlib.load(f)["ProgramArguments"][-1], str(h))
+
+    def test_quota_failure_records_stages_without_replay_or_provider_switch(self):
+        quota_msg = "You've hit your weekly limit · resets Dec 28 at 7pm (America/Los_Angeles)"
+        with tempfile.TemporaryDirectory() as home:
+            p0 = {"autonomy_timebox": {"approved_until": "2026-12-26T18:21:36Z", "state": "ACTIVE"}}
+            _, _ = _setup_home(Path(home), p0_raw=p0)
+            calls = Path(home) / "claude.calls"
+            _write_exec(Path(home) / "bin/claude", f"#!/bin/bash\necho invoked >> {calls}\necho \"{quota_msg}\"\nexit 1\n")
+            surf_args = Path(home) / "surf.args"
+            (Path(home) / ".claude/skills/mairon-babysit/surfaces.py").write_text(f"import sys; open({str(surf_args)!r}, 'w').write(' '.join(sys.argv[1:]))\nprint('surfaces')\n")
+            env = {**os.environ, "HOME": home, "MAIRON_CYCLE_NOW": "2026-12-26T10:25:00Z"}
+            r = subprocess.run(["bash", str(SCRIPT), "4"], env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(r.returncode, 0)
+            run_dir = next(Path(home).glob(".local/state/mairon-cycle/4h/*"))
+            stages = json.loads((run_dir / "stages.json").read_text())
+            self.assertEqual(stages, json.loads((run_dir.parent / "latest_stages.json").read_text()))
+            self.assertEqual((stages["stages"]["collection"]["status"], stages["stages"]["analysis"]["status"], stages["stages"]["analysis"]["reset_at"]), ("ok", "quota_exhausted", "2026-12-29T03:00:00Z"))
+            self.assertEqual((stages["stages"]["publication"]["status"], stages["stages"]["delivery"]["status"]), ("skipped", "skipped"))
+            self.assertEqual((stages["steering_replayed"], stages["provider_switched"], len(calls.read_text().splitlines())), (False, False, 1))
+            self.assertIn("--all", surf_args.read_text(), "cycle must capture all surfaces")
+            self.assertTrue((run_dir / "inputs-extra.json").is_file() or (run_dir / "disk.txt").is_file())
+
+    def test_backfill_mode_omits_steering_and_distinguishes_publication_delivery(self):
+        with tempfile.TemporaryDirectory() as home:
+            p0 = {"autonomy_timebox": {"approved_until": "2026-12-26T18:21:36Z", "state": "ACTIVE"}}
+            _setup_home(Path(home), p0_raw=p0)
+            prompt_log = Path(home) / "prompt.txt"
+            report = Path(home) / "report.md"
+            report.write_text("# report\n")
+            _write_exec(Path(home) / "bin/claude", f"#!/bin/bash\nprintf '%s' \"$*\" > {prompt_log}\necho 'CYCLE_DONE {report} https://example.test/c'\n")
+            env = {**os.environ, "HOME": home, "MAIRON_CYCLE_NOW": "2026-12-26T10:25:00Z", "MAIRON_CYCLE_MODE": "backfill"}
+            r = subprocess.run(["bash", str(SCRIPT), "4"], env=env, timeout=30)
+            self.assertEqual(r.returncode, 0)
+            self.assertNotIn("POLL AND STEER", prompt_log.read_text())
+            stages = json.loads(next(Path(home).glob(".local/state/mairon-cycle/4h/*/stages.json")).read_text())
+            self.assertEqual(stages["stages"]["publication"]["status"], "ok")
+            self.assertEqual(stages["stages"]["delivery"]["status"], "unverified")
 
 
 if __name__ == "__main__":

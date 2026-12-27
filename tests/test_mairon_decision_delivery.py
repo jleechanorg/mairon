@@ -504,6 +504,17 @@ class DecisionDeliveryTests(unittest.TestCase):
                     pending_decisions(self.state)
 
 
+    def test_invalid_journal_version_fails_closed(self):
+        journal_path = self.state / "decision-deliveries.json"
+        for bad_version in (True, False, 1.0, "1", None, 0, 2):
+            with self.subTest(version=bad_version):
+                journal_path.write_text(
+                    json.dumps({"version": bad_version, "decisions": {}}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(DecisionDeliveryError):
+                    pending_decisions(self.state)
+
 class ChannelStatusTests(unittest.TestCase):
     def test_unset_transports_are_reported_unconfigured(self):
         self.assertEqual(

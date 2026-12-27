@@ -78,7 +78,7 @@ var approveConfirm=()=>tab.evaluate((payRe)=>{
  const hold=payRe?new RegExp(payRe.source,payRe.flags):/billing|credit card|stripe|prod deploy|force.push|delete branch|rotate secret|2fa|payment/i;
  const inline=[...document.querySelectorAll('button')].filter(x=>x.offsetParent!==null&&/^(approve|allow once|allow)$/i.test(x.innerText.trim()));
  let paymentHold=false;
- for(const b of inline){let n=b.parentElement;for(let k=0;k<1&&n&&n.parentElement&&n.parentElement.innerText.length<220;k++)n=n.parentElement;const ctx=(n?n.innerText:'').replace(/\s+/g,' ').slice(0,220);if(!hold.test(ctx)){const label=b.innerText.trim();b.click();return {dialog:false,inline:true,head:ctx.slice(0,80),confirmed:label};}paymentHold=true;}
+ for(const b of inline){let n=b.closest('section');if(!n){n=b.parentElement;for(let k=0;k<1&&n&&n.parentElement&&n.parentElement.innerText.length<220;k++)n=n.parentElement;}const ctx=(n?n.innerText:'').replace(/\s+/g,' ').slice(0,220);if(!hold.test(ctx)){const label=b.innerText.trim();if(typeof b.scrollIntoView==='function')b.scrollIntoView({block:'center'});b.click();return {dialog:false,inline:true,head:ctx.slice(0,80),confirmed:label};}paymentHold=true;}
  return {dialog:!!dlg,head,confirmed:null,...(paymentHold?{paymentHold:true}:{})};
 },cfg.payRe);
 var approveCards=async(r)=>{
@@ -108,7 +108,7 @@ var approveCards=async(r)=>{
   if(cf.paymentHold){remaining=pre.n;why='payment_hold';break;}
   let post;
   if(cf.confirmed){
-   for(let k=0;k<6;k++){
+   for(let k=0;k<10;k++){
     await sleep(1500);
     post=await approveScan();
     if(post.err||post.n<pre.n)break;

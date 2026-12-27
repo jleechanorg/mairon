@@ -57,6 +57,7 @@ class FakeElement {
   matches(selector) {
     if (selector === "button") return this.tagName === "BUTTON";
     if (selector === "h3") return this.tagName === "H3";
+    if (selector === "section") return this.tagName === "SECTION";
     if (selector === 'aside[aria-label="Activity"]') {
       return this.tagName === "ASIDE" && this.ariaLabel === "Activity";
     }
@@ -89,6 +90,15 @@ class FakeElement {
       return this.tagName === "BUTTON" && this.ariaLabel === "Send message";
     }
     return false;
+  }
+
+  closest(selector) {
+    let cur = this;
+    while (cur) {
+      if (cur.matches(selector)) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
   }
 
   _hasAncestor(pred) {
@@ -714,8 +724,8 @@ test("genuine stuck button after confirm reports button_not_cleared with approve
   });
 
   assert.equal(allowBtn.clicked, 1);
-  assert.equal(pollSleeps, 6);
-  assert.equal(elapsedAfterConfirm, 9000);
+  assert.equal(pollSleeps, 10);
+  assert.equal(elapsedAfterConfirm, 15000);
   assert.equal(receipt.approvedCount, 0);
   assert.equal(receipt.needsApprovalRemaining, 1);
   assert.equal(receipt.approvalAction, "partial");
@@ -769,4 +779,146 @@ test("genuine stuck button without confirm card reports button_not_cleared with 
   assert.equal(receipt.needsApprovalRemaining, 1);
   assert.equal(receipt.approvalAction, "partial");
   assert.equal(receipt.approvalReason, "button_not_cleared");
+});
+
+function buildSectionConsentDom({ commandText, email = "agent-two@example.com" }) {
+  const allowBtn = new FakeElement("button", { text: "Allow" });
+  const scrollCalls = [];
+  allowBtn.scrollIntoView = (opts) => {
+    scrollCalls.push(opts ? { ...opts } : opts);
+  };
+  const denyBtn = new FakeElement("button", { text: "Don't allow" });
+  const btnRow = new FakeElement("div", { children: [denyBtn, allowBtn] });
+  const btnRowWrap = new FakeElement("div", { children: [btnRow] });
+  const commandBlock = new FakeElement("div", { text: commandText });
+  const section = new FakeElement("section", {
+    text: "Agent wants to run a command",
+    children: [commandBlock, btnRowWrap],
+  });
+
+  const dom = buildSyntheticDom({
+    email,
+    liveCards: [{ title: "Run command", needsApproval: true }],
+  });
+  let cardPresent = true;
+  dom.document.body.appendChild(section);
+
+  const origClick = allowBtn.click.bind(allowBtn);
+  allowBtn.click = () => {
+    origClick();
+    cardPresent = false;
+    const pill = dom.document
+      .querySelectorAll("button")
+      .find((b) => b.innerText.trim() === "Needs approval");
+    if (pill) pill._ownText = "Running";
+  };
+
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => cardPresent || (el !== allowBtn && el !== denyBtn));
+
+  return { dom, allowBtn, scrollCalls };
+}
+
+test("inline <section> consent card holds on payment_hold when keyword is in section command text", async () => {
+  const { dom, allowBtn, scrollCalls } = buildSectionConsentDom({
+    commandText: "stripe billing charge --credit-card payment " + "x".repeat(220),
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G1",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/1/agent",
+      marker: "G1-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked || 0, 0);
+  assert.equal(scrollCalls.length, 0);
+  assert.equal(receipt.approvedCount, 0);
+  assert.equal(receipt.needsApprovalRemaining, 1);
+  assert.equal(receipt.approvalReason, "payment_hold");
+});
+
+test("inline <section> consent card approves routine command after scrolling Allow into view", async () => {
+  const { dom, allowBtn, scrollCalls } = buildSectionConsentDom({
+    commandText: "git status && gh pr view 13016",
+  });
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G1",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/1/agent",
+      marker: "G1-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.deepEqual(scrollCalls, [{ block: "center" }]);
+  assert.equal(receipt.approvedCount, 1);
+  assert.equal(receipt.needsApprovalRemaining, 0);
+  assert.equal(receipt.approvalAction, "approved");
+});
+
+test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)", async () => {
+  const { dom, allowBtn } = buildInlineConsentDom({
+    cardText: "Allow reading GitHub PR status?",
+    ancestorText: "Normal wrapper",
+  });
+
+  let confirmed = false;
+  let elapsedAfterConfirm = 0;
+  let pollSleeps = 0;
+  allowBtn.click = () => {
+    allowBtn.clicked = (allowBtn.clicked || 0) + 1;
+    confirmed = true;
+  };
+  const origQueryAll = dom.document.querySelectorAll.bind(dom.document);
+  dom.document.querySelectorAll = (sel) =>
+    origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
+
+  const receipt = await runActivityScript({
+    cfg: {
+      alias: "G1",
+      email: "agent-two@example.com",
+      url: "https://gemini.google.com/u/1/agent",
+      marker: "G1-REFILL-1",
+      fill: false,
+      approve: true,
+      approveDryRun: false,
+      until: Math.floor(Date.now() / 1000) + 3600,
+    },
+    dom,
+    onSleep(ms) {
+      if (confirmed) {
+        elapsedAfterConfirm += ms;
+        pollSleeps += 1;
+        if (elapsedAfterConfirm >= 10500) {
+          const pill = dom.document
+            .querySelectorAll("button")
+            .find((b) => b.innerText.trim() === "Needs approval");
+          if (pill) pill._ownText = "Running";
+        }
+      }
+    },
+  });
+
+  assert.equal(allowBtn.clicked, 1);
+  assert.equal(pollSleeps, 7);
+  assert.equal(elapsedAfterConfirm, 10500);
+  assert.equal(receipt.approvedCount, 1);
+  assert.equal(receipt.needsApprovalRemaining, 0);
+  assert.equal(receipt.approvalAction, "approved");
 });

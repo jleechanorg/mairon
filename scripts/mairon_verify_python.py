@@ -16,6 +16,40 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+def _extract_tar_data(snapshot, root):
+    """Extract a tar archive safely using PEP 706 filter='data' when available."""
+    if hasattr(tarfile, "data_filter"):
+        snapshot.extractall(root, filter="data")
+        return
+    dest = Path(root).resolve()
+    members = snapshot.getmembers()
+    safe_members = []
+    for member in members:
+        if os.path.isabs(member.name):
+            raise ValueError(f"unsafe absolute tar member: {member.name!r}")
+        if member.isdev() or member.isfifo() or member.ischr() or member.isblk():
+            raise ValueError(f"unsafe special tar member: {member.name!r}")
+        target_path = (dest / member.name).resolve()
+        if target_path != dest and not target_path.is_relative_to(dest):
+            raise ValueError(f"tar member escapes destination: {member.name!r}")
+        if member.issym():
+            if os.path.isabs(member.linkname):
+                raise ValueError(f"unsafe absolute symlink target: {member.linkname!r}")
+            link_target = (target_path.parent / member.linkname).resolve()
+            if link_target != dest and not link_target.is_relative_to(dest):
+                raise ValueError(f"symlink escapes destination: {member.name!r}")
+        elif member.islnk():
+            if os.path.isabs(member.linkname):
+                raise ValueError(f"unsafe absolute hardlink target: {member.linkname!r}")
+            link_target = (dest / member.linkname).resolve()
+            if link_target != dest and not link_target.is_relative_to(dest):
+                raise ValueError(f"hardlink escapes destination: {member.name!r}")
+        member = member.replace(deep=False) if hasattr(member, "replace") else member
+        member.mode &= ~0o7000
+        safe_members.append(member)
+    snapshot.extractall(dest, members=safe_members)
+
+
 OUTPUT_PREFIX = "Proposed edit for review (local inference, no provider charge):\n"
 
 RUN_TESTS = """
@@ -310,7 +344,7 @@ def verify(args):
             root.mkdir(parents=True)
             archive.seek(0)
             with tarfile.open(fileobj=archive) as snapshot:
-                snapshot.extractall(root, filter="data")
+                _extract_tar_data(snapshot, root)
 
         def regular(root, name):
             path = root / name

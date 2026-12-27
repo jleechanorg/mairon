@@ -520,3 +520,81 @@ class T(unittest.TestCase):
             self.assertEqual(result["failures"], [])
             self.assertEqual(result["errors"], [])
             self.assertEqual(list(package.rglob("*.pyc")), [])
+
+
+class TarDataFallbackTest(unittest.TestCase):
+    def _build_tar(self, members):
+        import io
+        import tarfile
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for info, data in members:
+                if data is not None:
+                    tf.addfile(info, io.BytesIO(data))
+                else:
+                    tf.addfile(info)
+        buf.seek(0)
+        return buf
+
+    def _run_fallback(self, buf, dest):
+        import tarfile
+        from scripts.mairon_verify_python import _extract_tar_data
+
+        with (
+            patch.object(tarfile, "data_filter", create=True),
+            patch("scripts.mairon_verify_python.hasattr", side_effect=lambda obj, name: False if name == "data_filter" else hasattr(obj, name)),
+            tarfile.open(fileobj=buf, mode="r") as tf,
+        ):
+            _extract_tar_data(tf, dest)
+
+    def test_extracts_regular_file_and_strips_setuid(self):
+        import tarfile
+
+        info = tarfile.TarInfo("pkg/mod.py")
+        data = b"value = 1\n"
+        info.size = len(data)
+        info.mode = 0o4755
+        buf = self._build_tar([(info, data)])
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "out"
+            dest.mkdir()
+            self._run_fallback(buf, dest)
+            out = dest / "pkg/mod.py"
+            self.assertEqual(out.read_bytes(), data)
+            self.assertEqual(out.stat().st_mode & 0o7000, 0)
+
+    def test_rejects_traversal_absolute_symlink_escape_and_fifo(self):
+        import tarfile
+
+        cases = []
+        trav = tarfile.TarInfo("../escape.txt")
+        trav.size = 1
+        cases.append(("traversal", [(trav, b"x")]))
+
+        absp = tarfile.TarInfo("/tmp/escape.txt")
+        absp.size = 1
+        cases.append(("absolute", [(absp, b"x")]))
+
+        sym = tarfile.TarInfo("badlink")
+        sym.type = tarfile.SYMTYPE
+        sym.linkname = "../../outside"
+        cases.append(("symlink_escape", [(sym, None)]))
+
+        abs_sym = tarfile.TarInfo("abslink")
+        abs_sym.type = tarfile.SYMTYPE
+        abs_sym.linkname = "/etc/passwd"
+        cases.append(("symlink_abs", [(abs_sym, None)]))
+
+        fifo = tarfile.TarInfo("pipe")
+        fifo.type = tarfile.FIFOTYPE
+        cases.append(("fifo", [(fifo, None)]))
+
+        for label, members in cases:
+            with self.subTest(case=label):
+                buf = self._build_tar(members)
+                with tempfile.TemporaryDirectory() as tmp:
+                    dest = Path(tmp) / "out"
+                    dest.mkdir()
+                    with self.assertRaises(ValueError):
+                        self._run_fallback(buf, dest)

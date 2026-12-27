@@ -33,92 +33,44 @@ class MaironDispatchReceiptTests(unittest.TestCase):
     def test_write_creates_expected_receipt_and_enforces_window_end(self) -> None:
         out_buf = io.StringIO()
         with redirect_stdout(out_buf):
-            rc = dr.main(
-                [
-                    "write",
-                    "--seat",
-                    "G1",
-                    "--task",
-                    "Drive wa#13040",
-                    "--expected-artifact",
-                    "pr:wa#13040",
-                    "--deadline",
-                    "2026-12-24T22:30:00Z",
-                    "--backlog-id",
-                    "orch-101",
-                    "--class",
-                    "gemini",
-                    "--dispatches-dir",
-                    str(self.dispatches_dir),
-                    "--now",
-                    "2026-12-24T19:30:00Z",
-                ]
-            )
+            rc = dr.main([
+                "write", "--seat", "G1", "--task", "Drive wa#13040",
+                "--expected-artifact", "pr:wa#13040", "--deadline", "2026-12-24T22:30:00Z",
+                "--backlog-id", "orch-101", "--class", "gemini",
+                "--dispatches-dir", str(self.dispatches_dir), "--now", "2026-12-24T19:30:00Z",
+            ])
         self.assertEqual(rc, 0)
         written_path = Path(out_buf.getvalue().strip())
         self.assertTrue(written_path.is_file())
         self.assertEqual(written_path.name, "G1-20261224T193000Z.json")
 
         payload = json.loads(written_path.read_text(encoding="utf-8"))
-        self.assertEqual(
-            payload,
-            {
-                "seat": "G1",
-                "task": "Drive wa#13040",
-                "backlog_id": "orch-101",
-                "expected_artifact": "pr:wa#13040",
-                "dispatched_at": "2026-12-24T19:30:00Z",
-                "deadline": "2026-12-24T22:30:00Z",
-                "class": "gemini",
-                "owner": "p1-orch",
-            },
-        )
+        self.assertEqual(payload, {
+            "seat": "G1", "task": "Drive wa#13040", "backlog_id": "orch-101",
+            "expected_artifact": "pr:wa#13040", "dispatched_at": "2026-12-24T19:30:00Z",
+            "deadline": "2026-12-24T22:30:00Z", "class": "gemini", "owner": "p1-orch",
+        })
 
         # Deadline later than 2026-12-24T23:06:11Z must be refused
         err_buf = io.StringIO()
         with redirect_stderr(err_buf):
-            rc_late = dr.main(
-                [
-                    "write",
-                    "--seat",
-                    "G2",
-                    "--task",
-                    "Too late",
-                    "--expected-artifact",
-                    "pr:wa#13041",
-                    "--deadline",
-                    "2026-12-24T23:06:12Z",
-                    "--dispatches-dir",
-                    str(self.dispatches_dir),
-                    "--now",
-                    "2026-12-24T19:30:00Z",
-                ]
-            )
+            rc_late = dr.main([
+                "write", "--seat", "G2", "--task", "Too late",
+                "--expected-artifact", "pr:wa#13041", "--deadline", "2026-12-24T23:06:12Z",
+                "--dispatches-dir", str(self.dispatches_dir), "--now", "2026-12-24T19:30:00Z",
+            ])
         self.assertEqual(rc_late, 1)
         self.assertIn("window end", err_buf.getvalue())
 
         # --window-end override allows later deadline
         out_buf2 = io.StringIO()
         with redirect_stdout(out_buf2):
-            rc_override = dr.main(
-                [
-                    "write",
-                    "--seat",
-                    "G2",
-                    "--task",
-                    "Extended window",
-                    "--expected-artifact",
-                    "pr:wa#13041",
-                    "--deadline",
-                    "2026-12-25T01:00:00Z",
-                    "--window-end",
-                    "2026-12-25T02:00:00Z",
-                    "--dispatches-dir",
-                    str(self.dispatches_dir),
-                    "--now",
-                    "2026-12-24T19:30:00Z",
-                ]
-            )
+            rc_override = dr.main([
+                "write", "--seat", "G2", "--task", "Extended window",
+                "--expected-artifact", "pr:wa#13041", "--deadline", "2026-12-25T01:00:00Z",
+                "--window-end", "2026-12-25T02:00:00Z",
+                "--dispatches-dir", str(self.dispatches_dir), "--now", "2026-12-24T19:30:00Z",
+            ])
         self.assertEqual(rc_override, 0)
 
     def test_write_refuses_duplicate_open_backlog_id_but_allows_expired_or_completed(self) -> None:
@@ -209,24 +161,16 @@ class MaironDispatchReceiptTests(unittest.TestCase):
 
         out_buf = io.StringIO()
         with redirect_stdout(out_buf):
-            rc = dr.main(
-                [
-                    "list-overdue",
-                    "--dispatches-dir",
-                    str(self.dispatches_dir),
-                    "--seats-path",
-                    str(self.seats_path),
-                    "--now",
-                    self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                ]
-            )
+            rc = dr.main([
+                "list-overdue", "--dispatches-dir", str(self.dispatches_dir),
+                "--seats-path", str(self.seats_path),
+                "--now", self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            ])
         self.assertEqual(rc, 0)
         text = out_buf.getvalue()
         self.assertIn("OVERDUE jlc-wa [dot]", text)
         self.assertNotIn("jlc-mini", text)
         self.assertNotIn("G1", text)
-
-
 
     def test_list_overdue_rejects_stale_float_negative_and_missing_artifact_age(self) -> None:
         # All three dispatches are dot (90m timeout) dispatched 95m ago.
@@ -293,7 +237,6 @@ class MaironDispatchReceiptTests(unittest.TestCase):
         )
         self.assertEqual(overdue, [])
 
-
     def test_list_overdue_rejects_blank_or_non_string_artifact_kind_or_ref(self) -> None:
         cases = (
             ("jlc-blank-kind", "bd-bk", {"kind": "   ", "ref": "abc", "age_min": 10}),
@@ -343,7 +286,6 @@ class MaironDispatchReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"expected ValueError for blank {field}"):
                 dr.write_dispatch_receipt(**kwargs)
 
-
     def test_is_completed_rejects_blank_or_non_string_completed_at_and_non_string_status(self) -> None:
         self.assertFalse(dr._is_completed({"completed_at": "   "}))
         self.assertFalse(dr._is_completed({"completed_at": True}))
@@ -385,52 +327,31 @@ class MaironDispatchReceiptTests(unittest.TestCase):
     def test_list_overdue_skips_non_string_seat_and_falls_back_for_bad_class(self) -> None:
         dispatched_at = (self.now - timedelta(minutes=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
         deadline = (self.now + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        bad_seats = [
+        for fname, seat_val in (
             ("bad-int.json", 123),
             ("bad-bool.json", True),
             ("bad-list.json", ["jlc-wa"]),
             ("bad-blank.json", "   "),
-        ]
-        for fname, seat_val in bad_seats:
-            (self.dispatches_dir / fname).write_text(
-                json.dumps(
-                    {
-                        "seat": seat_val,
-                        "task": "Malformed seat",
-                        "expected_artifact": "commit:x",
-                        "dispatched_at": dispatched_at,
-                        "deadline": deadline,
-                        "class": "dot",
-                    }
-                ),
-                encoding="utf-8",
-            )
+        ):
+            (self.dispatches_dir / fname).write_text(json.dumps({
+                "seat": seat_val, "task": "Malformed seat", "expected_artifact": "commit:x",
+                "dispatched_at": dispatched_at, "deadline": deadline, "class": "dot",
+            }), encoding="utf-8")
         # Valid gemini seat (240m timeout) with malformed non-string/blank class
-        # must fall back to seat_class_for("G1") == "gemini" (not overdue at 100m),
-        # whereas valid dot seat with malformed class falls back to "dot" (overdue at 100m).
+        # falls back to seat_class_for("G1") == "gemini" (not overdue at 100m);
+        # valid dot seats fall back to "dot" (overdue at 100m).
         for fname, seat_val, cls_val in (
             ("cls-list-gemini.json", "G1", ["dot"]),
             ("cls-blank-dot.json", "jlc-wa", "   "),
             ("cls-int-dot.json", "jlc-mini", 42),
         ):
-            (self.dispatches_dir / fname).write_text(
-                json.dumps(
-                    {
-                        "seat": seat_val,
-                        "task": "Malformed class",
-                        "expected_artifact": "commit:y",
-                        "dispatched_at": dispatched_at,
-                        "deadline": deadline,
-                        "class": cls_val,
-                    }
-                ),
-                encoding="utf-8",
-            )
+            (self.dispatches_dir / fname).write_text(json.dumps({
+                "seat": seat_val, "task": "Malformed class", "expected_artifact": "commit:y",
+                "dispatched_at": dispatched_at, "deadline": deadline, "class": cls_val,
+            }), encoding="utf-8")
 
         overdue = dr.list_overdue_dispatches(
-            dispatches_dir=self.dispatches_dir,
-            seats_path=self.seats_path,
-            now=self.now,
+            dispatches_dir=self.dispatches_dir, seats_path=self.seats_path, now=self.now,
         )
         self.assertEqual(
             {item["seat"]: item["class"] for item in overdue},

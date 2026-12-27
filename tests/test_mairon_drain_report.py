@@ -357,5 +357,70 @@ class MaironDrainReportTests(unittest.TestCase):
         self.assertEqual(owner_info["owner_status"], "UNOWNED")
 
 
+    def test_live_mode_missing_or_non_dict_repository_payload_raises(self) -> None:
+        cases = [
+            ("non-dict payload", "[]"),
+            ("non-dict data", json.dumps({"data": "bad"})),
+            ("null repository", json.dumps({"data": {"repository": None}})),
+            ("missing repository", json.dumps({"data": {}})),
+            ("non-dict repository", json.dumps({"data": {"repository": []}})),
+            (
+                "non-rate-limit graphql error",
+                json.dumps(
+                    {
+                        "data": {"repository": None},
+                        "errors": [{"type": "NOT_FOUND", "message": "Could not resolve"}],
+                    }
+                ),
+            ),
+        ]
+        for label, raw_stdout in cases:
+            with self.subTest(case=label):
+                def fake_runner(cmd, _out=raw_stdout, **kwargs):
+                    return subprocess.CompletedProcess(
+                        args=cmd, returncode=0, stdout=_out, stderr=""
+                    )
+
+                with self.assertRaises(RuntimeError):
+                    dr.fetch_live_repo_stats(["jleechanorg/missing"], runner=fake_runner)
+
+    def test_live_mode_skips_non_dict_pr_nodes(self) -> None:
+        def fake_runner(cmd, **kwargs):
+            payload = {
+                "data": {
+                    "repository": {
+                        "defaultBranchRef": {
+                            "name": "main",
+                            "target": {"history": {"totalCount": 10}},
+                        },
+                        "pullRequests": {
+                            "nodes": [
+                                None,
+                                "bad",
+                                {
+                                    "number": 12995,
+                                    "title": "Valid PR",
+                                    "state": "OPEN",
+                                    "updatedAt": "2026-12-24T10:00:00Z",
+                                    "commits": {"totalCount": 2},
+                                },
+                            ]
+                        },
+                    }
+                }
+            }
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout=json.dumps(payload), stderr=""
+            )
+
+        data, rate_limited = dr.fetch_live_repo_stats(
+            ["jleechanorg/worldai"], runner=fake_runner
+        )
+        self.assertFalse(rate_limited)
+        assert data is not None
+        self.assertEqual(data["repos"][0]["main_commits"], 10)
+        self.assertEqual(data["repos"][0]["remote_branch_only_commits"], 2)
+        self.assertEqual(len(data["repos"][0]["prs"]), 1)
+
 if __name__ == "__main__":
     unittest.main()

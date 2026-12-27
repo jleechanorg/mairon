@@ -486,7 +486,12 @@ def fetch_live_repo_stats(
             )
 
         payload = json.loads(proc.stdout)
+        if not isinstance(payload, dict):
+            raise RuntimeError(
+                f"gh api graphql returned non-object payload for {repo}"
+            )
         errors = payload.get("errors")
+        first_err_msg = ""
         if isinstance(errors, list):
             for err in errors:
                 if isinstance(err, dict):
@@ -497,13 +502,26 @@ def fetch_live_repo_stats(
                     err_msg = str(err)
                 if err_type == "RATE_LIMITED" or _is_rate_limited_error(err_msg):
                     return None, True
-        repo_node = ((payload.get("data") or {}).get("repository")) or {}
+                if not first_err_msg and err_msg:
+                    first_err_msg = err_msg
+        data = payload.get("data")
+        repo_node = data.get("repository") if isinstance(data, dict) else None
+        if not isinstance(repo_node, dict):
+            detail = f": {first_err_msg}" if first_err_msg else ""
+            raise RuntimeError(
+                f"gh api graphql returned missing or non-object repository payload for {repo}{detail}"
+            )
         default_ref = repo_node.get("defaultBranchRef") or {}
         main_commits = (
             ((default_ref.get("target") or {}).get("history") or {}).get("totalCount")
             or 0
         )
-        pr_nodes = ((repo_node.get("pullRequests") or {}).get("nodes")) or []
+        raw_pr_nodes = (repo_node.get("pullRequests") or {}).get("nodes")
+        pr_nodes = (
+            [pr for pr in raw_pr_nodes if isinstance(pr, dict)]
+            if isinstance(raw_pr_nodes, list)
+            else []
+        )
         branch_only_commits = sum(
             int(((pr.get("commits") or {}).get("totalCount")) or 0) for pr in pr_nodes
         )

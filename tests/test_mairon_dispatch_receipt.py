@@ -358,5 +358,12 @@ class MaironDispatchReceiptTests(unittest.TestCase):
             {"jlc-wa": "dot", "jlc-mini": "dot"},
         )
 
+    def test_cli_list_overdue_invalid_now_returns_error(self) -> None:
+        err_buf = io.StringIO()
+        with redirect_stderr(err_buf):
+            rc = dr.main(["list-overdue", "--dispatches-dir", str(self.dispatches_dir), "--seats-path", str(self.seats_path), "--now", "not-a-timestamp"])
+        self.assertEqual(rc, 1)
+        self.assertIn("ERROR: Invalid --now timestamp", err_buf.getvalue())
+
 if __name__ == "__main__":
     unittest.main()

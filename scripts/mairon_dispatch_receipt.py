@@ -294,11 +294,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "list-overdue":
-        overdue = list_overdue_dispatches(
-            dispatches_dir=args.dispatches_dir,
-            seats_path=args.seats_path,
-            now=args.now,
-        )
+        try:
+            overdue = list_overdue_dispatches(
+                dispatches_dir=args.dispatches_dir,
+                seats_path=args.seats_path,
+                now=args.now,
+            )
+        except ValueError as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 1
         if args.json:
             sys.stdout.write(json.dumps(overdue, indent=2) + "\n")
         else:

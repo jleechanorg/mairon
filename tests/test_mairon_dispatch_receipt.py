@@ -293,5 +293,55 @@ class MaironDispatchReceiptTests(unittest.TestCase):
         )
         self.assertEqual(overdue, [])
 
+
+    def test_list_overdue_rejects_blank_or_non_string_artifact_kind_or_ref(self) -> None:
+        cases = (
+            ("jlc-blank-kind", "bd-bk", {"kind": "   ", "ref": "abc", "age_min": 10}),
+            ("jlc-blank-ref", "bd-br", {"kind": "commit", "ref": "   ", "age_min": 10}),
+            ("jlc-bool-kind", "bd-boolk", {"kind": True, "ref": "abc", "age_min": 10}),
+            ("jlc-int-ref", "bd-intr", {"kind": "pr", "ref": 123, "age_min": 10}),
+        )
+        for seat, backlog, _ in cases:
+            dr.write_dispatch_receipt(
+                seat=seat,
+                task=f"Task for {seat}",
+                expected_artifact=f"commit:{backlog}",
+                deadline="2026-12-24T22:00:00Z",
+                backlog_id=backlog,
+                seat_class="dot",
+                dispatches_dir=self.dispatches_dir,
+                now=self.now - timedelta(minutes=95),
+            )
+        self.seats_path.write_text(
+            json.dumps(
+                {
+                    "updated_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "seats": {seat: {"last_artifact": art} for seat, _, art in cases},
+                }
+            ),
+            encoding="utf-8",
+        )
+        overdue = dr.list_overdue_dispatches(
+            dispatches_dir=self.dispatches_dir,
+            seats_path=self.seats_path,
+            now=self.now,
+        )
+        self.assertEqual({item["seat"] for item in overdue}, {seat for seat, _, _ in cases})
+
+    def test_write_rejects_blank_seat_task_or_expected_artifact(self) -> None:
+        base = dict(
+            seat="G1",
+            task="Valid task",
+            expected_artifact="pr:wa#1",
+            deadline="2026-12-24T22:00:00Z",
+            dispatches_dir=self.dispatches_dir,
+            now=self.now,
+        )
+        for field in ("seat", "task", "expected_artifact"):
+            kwargs = dict(base)
+            kwargs[field] = "   "
+            with self.assertRaises(ValueError, msg=f"expected ValueError for blank {field}"):
+                dr.write_dispatch_receipt(**kwargs)
+
 if __name__ == "__main__":
     unittest.main()

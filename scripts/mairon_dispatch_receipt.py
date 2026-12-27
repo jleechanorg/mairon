@@ -47,6 +47,10 @@ DEFAULT_OWNER = "p1-orch"
 COMPLETED_STATUSES = frozenset({"completed", "closed", "done"})
 
 
+def _is_non_empty_str(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
 def _safe_filename_part(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", value.strip()) or "seat"
 
@@ -106,6 +110,13 @@ def write_dispatch_receipt(
     owner: str = DEFAULT_OWNER,
 ) -> Path:
     """Validate and atomically write a dispatch receipt JSON file."""
+    if not _is_non_empty_str(seat):
+        raise ValueError("Invalid --seat: must be a non-empty string")
+    if not _is_non_empty_str(task):
+        raise ValueError("Invalid --task: must be a non-empty string")
+    if not _is_non_empty_str(expected_artifact):
+        raise ValueError("Invalid --expected-artifact: must be a non-empty string")
+
     now_dt = parse_iso_utc(now) if now is not None else datetime.now(timezone.utc)
     if now_dt is None:
         raise ValueError(f"Invalid --now timestamp: {now!r}")
@@ -202,7 +213,11 @@ def list_overdue_dispatches(
         seat_record = seats_map.get(seat) if isinstance(seats_map, dict) else None
         last_art = seat_record.get("last_artifact") if isinstance(seat_record, dict) else None
         has_recent_artifact = False
-        if isinstance(last_art, dict) and last_art.get("kind") and last_art.get("ref"):
+        if (
+            isinstance(last_art, dict)
+            and _is_non_empty_str(last_art.get("kind"))
+            and _is_non_empty_str(last_art.get("ref"))
+        ):
             art_age = last_art.get("age_min")
             if isinstance(art_age, (int, float)) and not isinstance(art_age, bool):
                 has_recent_artifact = math.isfinite(art_age) and 0 <= art_age <= elapsed_min

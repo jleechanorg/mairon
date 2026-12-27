@@ -422,5 +422,87 @@ class MaironDrainReportTests(unittest.TestCase):
         self.assertEqual(data["repos"][0]["remote_branch_only_commits"], 2)
         self.assertEqual(len(data["repos"][0]["prs"]), 1)
 
+
+    def test_live_mode_handles_malformed_branch_and_commit_counts(self) -> None:
+        cases = [
+            (
+                "non-dict defaultBranchRef and pullRequests",
+                {
+                    "defaultBranchRef": ["bad"],
+                    "pullRequests": "bad",
+                },
+                0,
+                0,
+                0,
+            ),
+            (
+                "non-dict target and non-dict commits",
+                {
+                    "defaultBranchRef": {"name": "main", "target": "bad"},
+                    "pullRequests": {
+                        "nodes": [
+                            {"number": 1, "state": "OPEN", "commits": "bad"},
+                            {"number": 2, "state": "OPEN", "commits": []},
+                            {"number": 3, "state": "OPEN", "commits": {"totalCount": 4}},
+                        ]
+                    },
+                },
+                0,
+                4,
+                3,
+            ),
+            (
+                "non-dict history and malformed totalCount values",
+                {
+                    "defaultBranchRef": {
+                        "name": "main",
+                        "target": {"history": {"totalCount": "oops"}},
+                    },
+                    "pullRequests": {
+                        "nodes": [
+                            {"number": 1, "state": "OPEN", "commits": {"totalCount": True}},
+                            {"number": 2, "state": "OPEN", "commits": {"totalCount": -3}},
+                            {"number": 3, "state": "OPEN", "commits": {"totalCount": "bad"}},
+                            {"number": 4, "state": "OPEN", "commits": {"totalCount": 5}},
+                        ]
+                    },
+                },
+                0,
+                5,
+                4,
+            ),
+            (
+                "bool and negative main totalCount",
+                {
+                    "defaultBranchRef": {
+                        "name": "main",
+                        "target": {"history": {"totalCount": True}},
+                    },
+                    "pullRequests": {"nodes": []},
+                },
+                0,
+                0,
+                0,
+            ),
+        ]
+        for label, repo_node, expected_main, expected_branch, expected_pr_count in cases:
+            with self.subTest(case=label):
+                payload = {"data": {"repository": repo_node}}
+
+                def fake_runner(cmd, _out=json.dumps(payload), **kwargs):
+                    return subprocess.CompletedProcess(
+                        args=cmd, returncode=0, stdout=_out, stderr=""
+                    )
+
+                data, rate_limited = dr.fetch_live_repo_stats(
+                    ["jleechanorg/mairon"], runner=fake_runner
+                )
+                self.assertFalse(rate_limited)
+                assert data is not None
+                entry = data["repos"][0]
+                self.assertEqual(entry["main_commits"], expected_main)
+                self.assertEqual(entry["remote_branch_only_commits"], expected_branch)
+                self.assertEqual(len(entry["prs"]), expected_pr_count)
+
 if __name__ == "__main__":
     unittest.main()

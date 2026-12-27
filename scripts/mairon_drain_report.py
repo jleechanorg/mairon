@@ -441,6 +441,12 @@ def _is_rate_limited_error(stderr: str, stdout: str = "") -> bool:
     )
 
 
+def _safe_nonneg_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if value >= 0 else 0
+
+
 def fetch_live_repo_stats(
     repos: Sequence[str],
     *,
@@ -511,25 +517,31 @@ def fetch_live_repo_stats(
             raise RuntimeError(
                 f"gh api graphql returned missing or non-object repository payload for {repo}{detail}"
             )
-        default_ref = repo_node.get("defaultBranchRef") or {}
-        main_commits = (
-            ((default_ref.get("target") or {}).get("history") or {}).get("totalCount")
-            or 0
-        )
-        raw_pr_nodes = (repo_node.get("pullRequests") or {}).get("nodes")
+        default_ref = repo_node.get("defaultBranchRef")
+        default_ref = default_ref if isinstance(default_ref, dict) else {}
+        target = default_ref.get("target")
+        target = target if isinstance(target, dict) else {}
+        history = target.get("history")
+        history = history if isinstance(history, dict) else {}
+        main_commits = _safe_nonneg_int(history.get("totalCount"))
+        pull_requests = repo_node.get("pullRequests")
+        raw_pr_nodes = pull_requests.get("nodes") if isinstance(pull_requests, dict) else None
         pr_nodes = (
             [pr for pr in raw_pr_nodes if isinstance(pr, dict)]
             if isinstance(raw_pr_nodes, list)
             else []
         )
         branch_only_commits = sum(
-            int(((pr.get("commits") or {}).get("totalCount")) or 0) for pr in pr_nodes
+            _safe_nonneg_int(
+                pr["commits"].get("totalCount") if isinstance(pr.get("commits"), dict) else None
+            )
+            for pr in pr_nodes
         )
         results.append(
             {
                 "repo": repo,
-                "main_commits": int(main_commits),
-                "remote_branch_only_commits": int(branch_only_commits),
+                "main_commits": main_commits,
+                "remote_branch_only_commits": branch_only_commits,
                 "prs": pr_nodes,
             }
         )

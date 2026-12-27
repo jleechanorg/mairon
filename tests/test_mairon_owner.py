@@ -23,6 +23,17 @@ class OwnerMapTests(unittest.TestCase):
     def test_check_flags_missing_fields(self):
         self.assertEqual(mo.check({"x": {"surface": "", "workspace": "w", "scope": "s"}}), ["x: missing surface"])
 
+    def test_check_flags_non_string_and_none_fields(self):
+        self.assertEqual(
+            mo.check({"x": {"surface": None, "workspace": True, "scope": 123}}),
+            ["x: missing surface", "x: missing workspace", "x: missing scope"],
+        )
+        self.assertEqual(
+            mo.check({"y": {"surface": ["a"], "workspace": {"b": 1}, "scope": "   "}}),
+            ["y: missing surface", "y: missing workspace", "y: missing scope"],
+        )
+        self.assertEqual(mo.check({"z": None}), ["z: invalid entry"])
+
 
 if __name__ == "__main__":
     unittest.main()

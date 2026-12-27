@@ -25,8 +25,12 @@ def check(areas=None):
     areas = areas if areas is not None else load()
     errors = []
     for name, v in areas.items():
+        if not isinstance(v, dict):
+            errors.append(f"{name}: invalid entry")
+            continue
         for key in ("surface", "workspace", "scope"):
-            if not str(v.get(key, "")).strip():
+            val = v.get(key)
+            if not isinstance(val, str) or not val.strip():
                 errors.append(f"{name}: missing {key}")
     return errors
 

@@ -350,7 +350,7 @@ def check_orch_file(
 def check_tailscale(runner: Runner = subprocess.run) -> tuple[list[str], str]:
     """Inspect only BackendState, Self.Online, and Health count from tailscale."""
     proc = None
-    for timeout_s in (SUBPROCESS_TIMEOUT_S, max(SUBPROCESS_TIMEOUT_S, 15)):
+    for timeout_s in (max(SUBPROCESS_TIMEOUT_S, 15), max(SUBPROCESS_TIMEOUT_S, 25)):
         try:
             proc = runner(
                 ["tailscale", "status", "--json"],
@@ -394,15 +394,22 @@ def check_launchd(
 ) -> tuple[list[str], dict[str, str]]:
     """Verify presence and exit status of required launchd labels."""
     short_map = {label: label.rsplit(".", 1)[-1] for label in labels}
-    try:
-        proc = runner(
-            ["launchctl", "list"],
-            capture_output=True,
-            text=True,
-            timeout=SUBPROCESS_TIMEOUT_S,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    proc = None
+    for timeout_s in (SUBPROCESS_TIMEOUT_S, max(SUBPROCESS_TIMEOUT_S, 15)):
+        try:
+            proc = runner(
+                ["launchctl", "list"],
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            proc = None
+            continue
+        if proc.returncode == 0:
+            break
+    if proc is None:
         return ["launchd_unavailable"], {short_map[lbl]: "unavailable" for lbl in labels}
     if proc.returncode != 0:
         return ["launchd_unavailable"], {short_map[lbl]: "error" for lbl in labels}

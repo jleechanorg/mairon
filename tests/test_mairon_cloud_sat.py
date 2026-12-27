@@ -163,6 +163,47 @@ class RunOnceTests(unittest.TestCase):
             self.assertLess(len(payload), 1024)
             self.assertEqual(json.loads(payload)["gemini_approved_until"], "2026-12-25T07:15:58Z")
 
+    def test_helper_timeout_does_not_crash_and_writes_cloud_json(self):
+        helper_calls: list[str] = []
+
+        def runner(cmd, **kwargs):
+            if cmd and len(cmd) > 1 and (
+                str(cmd[1]).endswith("mairon_watchdog.py")
+                or str(cmd[1]).endswith("mairon_seats_collector.py")
+            ):
+                helper_calls.append(Path(str(cmd[1])).name)
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 90))
+            if cmd[:2] == ["tailscale", "status"]:
+                return _proc(json.dumps({"BackendState": "Running", "Self": {"Online": True}, "Health": []}))
+            if cmd[:2] == ["launchctl", "list"]:
+                return _proc(
+                    "14543\t0\tcom.jleechanorg.dot-door\n"
+                    "-\t0\torg.jleechan.gemini-activity\n"
+                    "-\t0\torg.prw.pr-stage5-scanner\n"
+                )
+            return _proc("")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            orch = root / "orch"
+            gem = root / "gemini"
+            orch.mkdir()
+            gem.mkdir()
+            (gem / "config.json").write_text(json.dumps({"approved_until": "2026-12-25T07:15:58Z"}))
+            (orch / "seats.json").write_text(json.dumps({"seats": {"G1": {"state": "IDLE"}}}))
+            snap, payload, _ = cs.run_once(
+                orch_dir=orch,
+                gemini_dir=gem,
+                now=datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc),
+                run_helpers=True,
+                runner=runner,
+            )
+            self.assertEqual(helper_calls, ["mairon_watchdog.py", "mairon_seats_collector.py"])
+            self.assertTrue((orch / "cloud.json").is_file())
+            self.assertTrue((orch / "cloud-sat-status.json").is_file())
+            self.assertTrue(snap["tailscale_ok"])
+            self.assertEqual(json.loads(payload)["updated_at"], "2026-12-25T02:00:00Z")
+
 
 class PlistTemplateTests(unittest.TestCase):
     def test_plist_template(self):
@@ -343,7 +384,7 @@ class TailscaleProbeTests(unittest.TestCase):
                 runner=runner,
             )
 
-        self.assertEqual(timeouts, [10, 15])
+        self.assertEqual(timeouts, [15, 25])
         self.assertTrue(snap["tailscale_ok"])
         self.assertNotIn("tailscale_unavailable", snap["alerts"])
 
@@ -378,7 +419,7 @@ class TailscaleProbeTests(unittest.TestCase):
                 runner=runner,
             )
 
-        self.assertEqual(timeouts, [10, 15])
+        self.assertEqual(timeouts, [15, 25])
         self.assertFalse(snap["tailscale_ok"])
         self.assertIn("tailscale_unavailable", snap["alerts"])
 

@@ -579,22 +579,24 @@ def run_once(
     watchdog = scripts_dir / "mairon_watchdog.py"
     collector = scripts_dir / "mairon_seats_collector.py"
 
-    if run_helpers and not dry_run and watchdog.is_file():
-        runner(
-            [sys.executable, str(watchdog), "--notify-on-change"],
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
-    if run_helpers and not dry_run and collector.is_file():
-        runner(
-            [sys.executable, str(collector)],
-            capture_output=True,
-            text=True,
-            timeout=90,
-            check=False,
-        )
+    for helper, args in (
+        (watchdog, ["--notify-on-change"]),
+        (collector, []),
+    ):
+        if run_helpers and not dry_run and helper.is_file():
+            try:
+                runner(
+                    [sys.executable, str(helper), *args],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(
+                    f"[cloud-sat] warning: helper {helper.name} failed: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                )
 
     cloud_path = orch_dir / "cloud.json"
     previous_alerts = load_previous_alerts(cloud_path)

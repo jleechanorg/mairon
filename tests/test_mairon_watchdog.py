@@ -262,6 +262,28 @@ class MaironWatchdogTests(unittest.TestCase):
         )
         self.assertEqual(set(snap["alerts"]), {"launchd_unavailable", "tailscale_unavailable"})
 
+    def test_check_launchd_retries_once_on_transient_timeout(self) -> None:
+        timeouts: list[int | None] = []
+
+        def runner(cmd, **kwargs):
+            self.assertEqual(cmd, ["launchctl", "list"])
+            timeouts.append(kwargs.get("timeout"))
+            if len(timeouts) == 1:
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 10))
+            return _make_proc(
+                "14543\t0\tcom.jleechanorg.dot-door\n"
+                "-\t0\torg.jleechan.gemini-activity\n"
+                "-\t0\torg.prw.pr-stage5-scanner\n"
+            )
+
+        alerts, statuses = wd.check_launchd(wd.DEFAULT_LAUNCHD_LABELS, runner=runner)
+        self.assertEqual(timeouts, [10, 15])
+        self.assertEqual(alerts, [])
+        self.assertEqual(
+            statuses,
+            {"dot-door": "ok", "gemini-activity": "ok", "pr-stage5-scanner": "ok"},
+        )
+
     def _write_receipts(self, lines: list[str | dict], path: Path | None = None) -> Path:
         target = path or (self.gemini_dir / "receipts.jsonl")
         encoded = [ln if isinstance(ln, str) else json.dumps(ln) for ln in lines]

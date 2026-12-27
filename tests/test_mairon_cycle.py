@@ -164,7 +164,7 @@ class CycleScriptTests(unittest.TestCase):
             env = {**os.environ, "HOME": home, "MAIRON_CYCLE_NOW": "2026-12-26T10:25:00Z"}
             r = subprocess.run(["bash", str(SCRIPT), "4"], env=env, capture_output=True, text=True, timeout=30)
             self.assertNotEqual(r.returncode, 0)
-            run_dir = next(Path(home).glob(".local/state/mairon-cycle/4h/*"))
+            run_dir = next(p for p in Path(home).glob(".local/state/mairon-cycle/4h/*") if p.is_dir())
             stages = json.loads((run_dir / "stages.json").read_text())
             self.assertEqual(stages, json.loads((run_dir.parent / "latest_stages.json").read_text()))
             self.assertEqual((stages["stages"]["collection"]["status"], stages["stages"]["analysis"]["status"], stages["stages"]["analysis"]["reset_at"]), ("ok", "quota_exhausted", "2026-12-29T03:00:00Z"))

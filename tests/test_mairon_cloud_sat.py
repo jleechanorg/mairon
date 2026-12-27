@@ -288,10 +288,23 @@ class LiveSeatsTests(unittest.TestCase):
             runner = FakeRunner(launchctl_out="83922\t0\torg.mairon.chat-relay\n")
             seats = {"jlc-wa": "UNVERIFIED", "TestDot": "UNVERIFIED", "jlc-mini": "DEGRADED", "Instinct": "UNVERIFIED"}
             derived = cs.derive_seat_liveness(log, relay, seats, now, runner=runner)
-            self.assertEqual(derived, {"jlc-wa": "HEALTHY", "Instinct": "HEALTHY"})
+            # Zero-match relay tick proves local daemon liveness only, never Instinct ack.
+            self.assertEqual(derived, {"jlc-wa": "HEALTHY"})
+            # Un-superseded 404 blocks promotion even with matched=1 until newer verified ack arrives.
+            babysit = root / "babysit"
+            s20 = babysit / "20261226T20"
+            s20.mkdir(parents=True)
+            (s20 / "follow").write_text('MB-20261226T20-Instinct\n{"id":"x","http":404,"delivery":"unverified"}\n', encoding="utf-8")
+            relay.write_text("mairon_poll: tick matched=1 next=5\n", encoding="utf-8")
+            os.utime(relay, (now.timestamp() - 60, now.timestamp() - 60))
+            self.assertNotIn("Instinct", cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner, babysit_dir=babysit))
+            s21 = babysit / "20261226T21"
+            s21.mkdir(parents=True)
+            (s21 / "follow").write_text("MB-20261226T21-Instinct\nVERIFIED relay=reachable delivery=confirmed ack=replied\n", encoding="utf-8")
+            self.assertEqual(cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner, babysit_dir=babysit), {"jlc-wa": "HEALTHY", "Instinct": "HEALTHY"})
             # Stale relay log must not promote Instinct.
             os.utime(relay, (now.timestamp() - 3600, now.timestamp() - 3600))
-            self.assertNotIn("Instinct", cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner))
+            self.assertNotIn("Instinct", cs.derive_seat_liveness(log, relay, {"Instinct": "UNVERIFIED"}, now, runner=runner, babysit_dir=babysit))
 
     def test_derive_seat_liveness_grokmain_fresh_and_stale(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

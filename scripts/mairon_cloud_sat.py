@@ -15,7 +15,7 @@ import argparse
 import hashlib
 import json
 import os
-import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,6 +48,7 @@ DOT_SEAT_KEYS = (
 CHAT_RELAY_LABEL = "org.mairon.chat-relay"
 CHAT_RELAY_LOG = "chat-relay.err.log"
 CHAT_RELAY_MAX_AGE_MIN = 15
+CHAT_RELAY_TICK_RE = re.compile(r"tick matched=(\d+)")
 ALLOWED_ASKS = ("scan", "recheck")
 DENIED_ASKS = ("extend_approved_until", "approve_held", "merge", "deploy", "credential")
 RECHECK_SEATS = ("G1", "G2", "G3")
@@ -265,6 +266,37 @@ def dot_door_stale_alerts(
     return alerts
 
 
+def latest_instinct_route_error(babysit_dir: Path | None) -> str | None:
+    """Return latest un-superseded Instinct route error from hourly babysit slots."""
+    if babysit_dir is None or not babysit_dir.is_dir():
+        return None
+    slots = sorted(
+        (p for p in babysit_dir.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}T\d{2}", p.name)),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    for slot in slots:
+        for name in ("follow", "receipts"):
+            path = slot / name
+            if not path.is_file():
+                continue
+            try:
+                lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+            for idx, line in enumerate(lines):
+                if not re.match(r"MB-\d{8}T\d{2}-Instinct\b", line):
+                    continue
+                block = "\n".join(lines[idx:idx + 3])
+                if re.search(r"http=404|\"http\"\s*:\s*404", block):
+                    return "http_404"
+                if re.search(r"^VERIFIED\b.*\back=replied\b", block, re.M):
+                    return None
+                if re.search(r"\bUNVERIFIED\b|\"delivery\"\s*:\s*\"unverified\"", block):
+                    return "unverified"
+    return None
+
+
 def derive_seat_liveness(
     audit_log: Path,
     chat_relay_log: Path,
@@ -274,6 +306,7 @@ def derive_seat_liveness(
     runner: Runner = subprocess.run,
     max_age_hours: int = 6,
     relay_max_age_min: int = CHAT_RELAY_MAX_AGE_MIN,
+    babysit_dir: Path | None = None,
 ) -> dict[str, str]:
     """Promote only missing/UNVERIFIED non-Gemini seats backed by live local logs."""
     derived: dict[str, str] = {}
@@ -291,7 +324,11 @@ def derive_seat_liveness(
             tail = chat_relay_log.read_text(encoding="utf-8", errors="ignore")[-4096:]
         except OSError:
             age_min, tail = relay_max_age_min + 1, ""
-        if age_min <= relay_max_age_min and "tick matched=" in tail:
+        matches = CHAT_RELAY_TICK_RE.findall(tail)
+        last_matched = int(matches[-1]) if matches else 0
+        # Zero-match ticks prove relay daemon liveness only, never destination ack.
+        if (age_min <= relay_max_age_min and last_matched > 0
+                and latest_instinct_route_error(babysit_dir) is None):
             try:
                 proc = runner(
                     ["launchctl", "list"],
@@ -608,7 +645,10 @@ def run_once(
     for name, state in live.items():
         seats[name] = state
     audit_log = Path.home() / ".local" / "state" / "dot-door" / "audit.log"
-    for name, state in derive_seat_liveness(audit_log, orch_dir / CHAT_RELAY_LOG, seats, ts, runner=runner).items():
+    babysit_dir = Path.home() / ".local" / "state" / "mairon-babysit"
+    for name, state in derive_seat_liveness(
+        audit_log, orch_dir / CHAT_RELAY_LOG, seats, ts, runner=runner, babysit_dir=babysit_dir
+    ).items():
         seats[name] = state
     ts_alerts, _ = _watchdog_check_tailscale(runner=runner)
     tailscale_ok = not ts_alerts

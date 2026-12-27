@@ -115,18 +115,107 @@ def dot(account, expected, tag, path):
     return context or "UNVERIFIED request context missing"
 
 
+def _instinct_route_label(text):
+    if re.search(r"http=404|\"http\"\s*:\s*404", text):
+        return "http_404"
+    if re.search(r"^VERIFIED\b.*\back=replied\b", text, re.M):
+        return "verified"
+    if re.search(r"\bUNVERIFIED\b|\"delivery\"\s*:\s*\"unverified\"", text):
+        return "unverified"
+    return None
+
+
+def classify_instinct_receipt(reply, rc, ident, *, send_error=None):
+    """Separate relay HTTP liveness from Instinct destination acknowledgment."""
+    suffix = f" send_error={clean(str(send_error), 200)}" if send_error else ""
+    try:
+        data = json.loads(reply)
+    except (TypeError, ValueError):
+        return f"UNVERIFIED relay=unknown delivery=unverified rc={rc}{suffix}"
+    if not isinstance(data, dict):
+        return f"UNVERIFIED relay=unknown delivery=unverified rc={rc}{suffix}"
+    if data.get("id") != ident or data.get("lane") != "instinct":
+        return f"UNVERIFIED relay=reachable delivery=unverified reason=mismatched_receipt{suffix}"
+    http = data.get("http")
+    err = clean(str(data.get("error") or ""), 200).replace("\n", " ").strip()
+    delivery = str(data.get("delivery") or "unverified")
+    state = str(data.get("state") or "unknown")
+    replies = data.get("replies") if isinstance(data.get("replies"), list) else []
+    if http == 404:
+        return f"UNVERIFIED relay=reachable_404 delivery=unverified http=404 error={err or 'message not found'}{suffix}"
+    if rc or err:
+        relay = f"http_{http}" if isinstance(http, int) else "unreachable"
+        return f"UNVERIFIED relay={relay} delivery=unverified error={err or f'exit_{rc}'}{suffix}"
+    valid_replies = [str(item) for item in replies if isinstance(item, str) and item.strip()]
+    if valid_replies:
+        return f"VERIFIED relay=reachable delivery={delivery} ack=replied{suffix}\n" + clean("\n".join(valid_replies))
+    if delivery == "confirmed":
+        return f"UNVERIFIED relay=reachable delivery=confirmed ack=pending state={state}{suffix}"
+    return f"UNVERIFIED relay=reachable delivery=unverified state={state}{suffix}"
+
+
+def _slot_instinct_route(slot_dir):
+    for name in ("follow", "receipts"):
+        path = slot_dir / name
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        for idx, line in enumerate(lines):
+            if re.match(r"MB-\d{8}T\d{2}-Instinct\b", line):
+                block = "\n".join(lines[idx:idx + 3])
+                label = _instinct_route_label(block)
+                if label:
+                    return label
+    return None
+
+
+def account_hourly_slots(state_dir, expected_hours):
+    """Classify each expected UTC slot using job marker files only."""
+    state = Path(state_dir)
+    slots, counts = [], {"completed": 0, "absent": 0, "failed": 0, "unresolved": 0}
+    by_status = {"absent": [], "failed": [], "unresolved": []}
+    for hour in expected_hours:
+        slot = state / hour
+        if not slot.is_dir():
+            status, route = "absent", None
+        elif ((slot / "completed").is_file() and (slot / "completed").stat().st_size > 0
+              and (slot / "report.md").is_file() and (slot / "report.md").stat().st_size > 0):
+            status, route = "completed", _slot_instinct_route(slot)
+        elif (slot / "failed").is_file() and (slot / "failed").stat().st_size > 0:
+            status, route = "failed", _slot_instinct_route(slot)
+        else:
+            status, route = "unresolved", _slot_instinct_route(slot)
+        counts[status] += 1
+        if status in by_status:
+            by_status[status].append(hour)
+        slots.append({"hour": hour, "status": status, "instinct_route": route})
+    return {
+        "expected": len(expected_hours), **counts,
+        "absent_hours": by_status["absent"], "failed_hours": by_status["failed"],
+        "unresolved_hours": by_status["unresolved"], "slots": slots,
+    }
+
+
 def instinct(tag, path):
     relay = ["--relay-dir", HOME / ".local/share/mairon/chat"]
     if STATUS and not path.exists():
         return "UNVERIFIED no request ID"
+    send_error = None
     if not path.exists():
         with path.open("x") as f:
             ident = str(uuid.uuid4())
             f.write(ident)
-        call(sys.executable, CHAT, "send", ident, *relay, message=request(tag))
+        send_reply, send_rc = call(sys.executable, CHAT, "send", ident, *relay, message=request(tag))
+        if send_rc:
+            try:
+                sdata = json.loads(send_reply)
+                parts = [f"http={sdata['http']}" if "http" in sdata else "", str(sdata.get("error") or "")]
+                send_error = " ".join(p for p in parts if p) or f"exit_{send_rc}"
+            except (TypeError, ValueError):
+                send_error = f"exit_{send_rc}"
     ident = str(uuid.UUID(path.read_text()))
-    reply, _ = call(sys.executable, CHAT, "status", ident, "--wait", *relay)
-    return clean(reply)
+    reply, rc = call(sys.executable, CHAT, "status", ident, "--wait", *relay)
+    return classify_instinct_receipt(reply, rc, ident, send_error=send_error)
 
 
 def main():

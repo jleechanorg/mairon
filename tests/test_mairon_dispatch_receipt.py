@@ -343,5 +343,44 @@ class MaironDispatchReceiptTests(unittest.TestCase):
             with self.assertRaises(ValueError, msg=f"expected ValueError for blank {field}"):
                 dr.write_dispatch_receipt(**kwargs)
 
+
+    def test_is_completed_rejects_blank_or_non_string_completed_at_and_non_string_status(self) -> None:
+        self.assertFalse(dr._is_completed({"completed_at": "   "}))
+        self.assertFalse(dr._is_completed({"completed_at": True}))
+        self.assertFalse(dr._is_completed({"completed_at": 123}))
+        self.assertFalse(dr._is_completed({"status": ["done"]}))
+        self.assertTrue(dr._is_completed({"completed_at": "2026-12-24T20:00:00Z"}))
+        self.assertTrue(dr._is_completed({"status": " DONE "}))
+
+    def test_write_refuses_duplicate_with_blank_completed_at_or_padded_backlog_id(self) -> None:
+        existing = self.dispatches_dir / "existing.json"
+        existing.write_text(
+            json.dumps(
+                {
+                    "seat": "jlc-wa",
+                    "task": "Open with whitespace",
+                    "backlog_id": "  bd-pad  ",
+                    "expected_artifact": "commit:abc",
+                    "dispatched_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "deadline": "2026-12-24T22:00:00Z",
+                    "completed_at": "   ",
+                    "class": "dot",
+                    "owner": "p1-orch",
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(ValueError):
+            dr.write_dispatch_receipt(
+                seat="jlc-mini",
+                task="Duplicate",
+                expected_artifact="commit:def",
+                deadline="2026-12-24T22:30:00Z",
+                backlog_id="bd-pad",
+                seat_class="dot",
+                dispatches_dir=self.dispatches_dir,
+                now=self.now + timedelta(minutes=5),
+            )
+
 if __name__ == "__main__":
     unittest.main()

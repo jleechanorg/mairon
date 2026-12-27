@@ -56,10 +56,10 @@ def _safe_filename_part(value: str) -> str:
 
 
 def _is_completed(receipt: dict[str, Any]) -> bool:
-    if receipt.get("completed") is True or receipt.get("completed_at"):
+    if receipt.get("completed") is True or _is_non_empty_str(receipt.get("completed_at")):
         return True
-    status = str(receipt.get("status") or "").strip().lower()
-    return status in COMPLETED_STATUSES
+    status = receipt.get("status")
+    return isinstance(status, str) and status.strip().lower() in COMPLETED_STATUSES
 
 
 def _iter_dispatches(dispatches_dir: Path) -> list[tuple[Path, dict[str, Any]]]:
@@ -138,7 +138,8 @@ def write_dispatch_receipt(
     cleaned_backlog = backlog_id.strip() if isinstance(backlog_id, str) and backlog_id.strip() else None
     if cleaned_backlog is not None:
         for existing_path, existing in _iter_dispatches(dispatches_dir):
-            if existing.get("backlog_id") != cleaned_backlog:
+            existing_backlog = existing.get("backlog_id")
+            if not isinstance(existing_backlog, str) or existing_backlog.strip() != cleaned_backlog:
                 continue
             if _is_completed(existing):
                 continue

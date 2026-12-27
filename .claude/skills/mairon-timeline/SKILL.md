@@ -1,11 +1,19 @@
 ---
 name: mairon-timeline
-description: Mairon adaptation of /timeline for hourly fleet forecasts. Always runs a mandatory Pre-Mortem (and handles actionable risks in advance), always targets double time (0.5× the requested horizon, e.g., 6h max for a 12h timeline) via maximum /parallel fan-out before drawing the Gantt. Groups every tracked PR and active workstream into plain-English user milestones, pins live SHAs/CI/owners across Mac, Linux, cmux Cloud, and cloud assistants, adds quota expiry markers, and uses 100% target + 50% flex estimates.
+description: Mairon project and area focused timeline for a requested window (for example $mairon-timeline payments 2h). Filters to the requested project and area, plus shared dependencies. Without a scope, forecasts the whole fleet. Pins live owners, PRs and CI, runs a failure pre-mortem, and schedules parallel work with a Gantt.
 ---
 
 # /mairon-timeline
 
 Mairon's fleet-aware adaptation of `/timeline`. Built for the hourly coordinator loop (`mairon-hourly-loop`) and operator check-ins: plain-English user outcomes first, honest stage placement second, Gantt and critical-path estimates third.
+
+## 0. Focus the forecast when requested
+
+- Accept a natural-language project, area, or both, along with the requested window. Examples include `payments for 2h`, `WorldAI billing until 3 PM`, or `Mairon only for the next hour`.
+- Resolve the project and area from live repository, PR, owner, task, and workstream evidence. If the name could refer to multiple projects or areas and the difference changes the forecast, ask one concise clarification before assigning work.
+- When a project is named, include work owned by that project. When an area is named, include only matching work. When both are named, use their intersection. Always include a cross-project item only when it is a dependency or decision that directly affects an included item. Label such a row as a shared dependency and explain the link.
+- Without an explicit project or area, retain the full-fleet forecast. A requested time window limits forecast and coordination to that window. It does not renew, extend, or otherwise change any worker's autonomy deadline or approval window.
+- Scope filtering applies to milestones, the pre-mortem, lanes, Gantt rows, quota markers, and follow-up checks. Do not steer, reprioritize, or change owners of unrelated work. Never turn a shared dependency into permission to coordinate its unrelated project.
 
 ## 1. Zero-Context Plain-English Milestones First (Mandatory)
 Assume the operator forgot every PR number and bead ID. **A bare PR #, branch name, bead ID, SHA, or file name is NEVER an explanation** — put identifiers only in parentheses at the end for lookup.

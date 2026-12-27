@@ -59,7 +59,7 @@ def area_of(path):
     if top == "mairon":
         if len(parts) > 2 and parts[1] in ("runtime", "bus"):
             return "rust-runtime"
-        if parts[1] == "desktop":
+        if len(parts) > 1 and parts[1] == "desktop":
             return "desktop"
         if len(parts) > 2 and parts[1] in ("Sources", "Tests", "UITests", "Mairon.xcodeproj", "Assets.xcassets"):
             return "apple-app"

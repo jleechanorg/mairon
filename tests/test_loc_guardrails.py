@@ -65,6 +65,10 @@ class LocGuardrailTests(unittest.TestCase):
         self.assertEqual(guard.area_of("mairon/desktop/src/Chat.tsx"), "desktop")
         self.assertEqual(guard.area_of("mairon/Sources/Mairon/LaneThreads.swift"), "apple-app")
 
+    def test_bare_mairon_path_does_not_raise_index_error(self):
+        self.assertEqual(guard.area_of("mairon"), "mairon-docs-config")
+        self.assertEqual(guard.area_of("mairon/desktop"), "desktop")
+
 
 if __name__ == "__main__":
     unittest.main()

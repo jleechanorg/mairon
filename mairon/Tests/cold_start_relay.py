@@ -65,9 +65,9 @@ def make_handler(root, bearer, replacement):
             return True
 
         def do_POST(self):
-            auth = self.headers.get("Authorization", "")
-            original = secrets.compare_digest(auth, f"Bearer {bearer}")
-            repaired = secrets.compare_digest(auth, f"Bearer {replacement}")
+            auth = self.headers.get("Authorization", "").encode("utf-8")
+            original = secrets.compare_digest(auth, f"Bearer {bearer}".encode("utf-8"))
+            repaired = secrets.compare_digest(auth, f"Bearer {replacement}".encode("utf-8"))
             if self.path != "/v1/chat" or not (original or repaired):
                 self.send_json(403, {"error": "not a fixture request"})
                 return

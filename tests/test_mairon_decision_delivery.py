@@ -460,6 +460,50 @@ class DecisionDeliveryTests(unittest.TestCase):
         )
 
 
+
+    def test_synchronize_rejects_blank_repository_and_non_hex_head(self):
+        invalid_requests = [
+            {**REQUEST, "repository": ""},
+            {**REQUEST, "repository": "   "},
+            {**REQUEST, "head": "g" * 40},
+            {**REQUEST, "head": " " * 40},
+            {**REQUEST, "head": "z" * 64},
+        ]
+        for bad in invalid_requests:
+            with self.subTest(request=bad):
+                with self.assertRaises(ValueError):
+                    synchronize(self.state, [bad])
+
+    def test_invalid_journal_identity_fails_closed(self):
+        base_item = {
+            "state": "pending",
+            "repository": "example-org/mairon",
+            "number": 12,
+            "head": HEAD,
+            "channels": {ch: {"state": "not_attempted"} for ch in CHANNELS},
+        }
+        mutations = [
+            {"repository": ""},
+            {"repository": "   "},
+            {"number": 0},
+            {"number": -5},
+            {"head": "not-a-sha"},
+            {"head": "g" * 40},
+        ]
+        journal_path = self.state / "decision-deliveries.json"
+        for patch_fields in mutations:
+            with self.subTest(patch=patch_fields):
+                item = {**base_item, **patch_fields}
+                key = decision_id(item["repository"], item["number"], item["head"])
+                item["id"] = key
+                journal_path.write_text(
+                    json.dumps({"version": 1, "decisions": {key: item}}),
+                    encoding="utf-8",
+                )
+                with self.assertRaises(DecisionDeliveryError):
+                    pending_decisions(self.state)
+
+
 class ChannelStatusTests(unittest.TestCase):
     def test_unset_transports_are_reported_unconfigured(self):
         self.assertEqual(

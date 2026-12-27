@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -40,6 +41,22 @@ def channel_status(transports: dict[str, Transport] | None = None) -> dict[str, 
         channel: "configured" if channel in transports else "unconfigured"
         for channel in CHANNELS
     }
+
+
+_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
+
+
+def _is_valid_identity(repository: Any, number: Any, head: Any) -> bool:
+    return (
+        isinstance(repository, str)
+        and bool(repository.strip())
+        and isinstance(number, int)
+        and not isinstance(number, bool)
+        and number > 0
+        and isinstance(head, str)
+        and len(head) in (40, 64)
+        and bool(_HEX_RE.fullmatch(head))
+    )
 
 
 def decision_id(repository: str, number: int, head: str) -> str:
@@ -81,10 +98,9 @@ def _read(path: Path) -> dict[str, Any]:
             or not isinstance(item, dict)
             or item.get("id") != key
             or item.get("state") not in ("pending", "resolved", "cancelled")
-            or not isinstance(item.get("repository"), str)
-            or isinstance(item.get("number"), bool)
-            or not isinstance(item.get("number"), int)
-            or not isinstance(item.get("head"), str)
+            or not _is_valid_identity(
+                item.get("repository"), item.get("number"), item.get("head")
+            )
             or not isinstance(item.get("channels"), dict)
             or set(item["channels"]) != set(CHANNELS)
             or any(
@@ -164,14 +180,8 @@ def synchronize(
 
     current: dict[str, dict[str, Any]] = {}
     for request in requests:
-        if (
-            not isinstance(request, dict)
-            or not isinstance(request.get("repository"), str)
-            or not isinstance(request.get("number"), int)
-            or isinstance(request.get("number"), bool)
-            or request["number"] <= 0
-            or not isinstance(request.get("head"), str)
-            or len(request["head"]) not in (40, 64)
+        if not isinstance(request, dict) or not _is_valid_identity(
+            request.get("repository"), request.get("number"), request.get("head")
         ):
             raise ValueError("Invalid active decision identity")
         key = decision_id(request["repository"], request["number"], request["head"])

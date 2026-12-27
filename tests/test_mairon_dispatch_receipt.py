@@ -382,5 +382,60 @@ class MaironDispatchReceiptTests(unittest.TestCase):
                 now=self.now + timedelta(minutes=5),
             )
 
+    def test_list_overdue_skips_non_string_seat_and_falls_back_for_bad_class(self) -> None:
+        dispatched_at = (self.now - timedelta(minutes=100)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        deadline = (self.now + timedelta(minutes=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        bad_seats = [
+            ("bad-int.json", 123),
+            ("bad-bool.json", True),
+            ("bad-list.json", ["jlc-wa"]),
+            ("bad-blank.json", "   "),
+        ]
+        for fname, seat_val in bad_seats:
+            (self.dispatches_dir / fname).write_text(
+                json.dumps(
+                    {
+                        "seat": seat_val,
+                        "task": "Malformed seat",
+                        "expected_artifact": "commit:x",
+                        "dispatched_at": dispatched_at,
+                        "deadline": deadline,
+                        "class": "dot",
+                    }
+                ),
+                encoding="utf-8",
+            )
+        # Valid gemini seat (240m timeout) with malformed non-string/blank class
+        # must fall back to seat_class_for("G1") == "gemini" (not overdue at 100m),
+        # whereas valid dot seat with malformed class falls back to "dot" (overdue at 100m).
+        for fname, seat_val, cls_val in (
+            ("cls-list-gemini.json", "G1", ["dot"]),
+            ("cls-blank-dot.json", "jlc-wa", "   "),
+            ("cls-int-dot.json", "jlc-mini", 42),
+        ):
+            (self.dispatches_dir / fname).write_text(
+                json.dumps(
+                    {
+                        "seat": seat_val,
+                        "task": "Malformed class",
+                        "expected_artifact": "commit:y",
+                        "dispatched_at": dispatched_at,
+                        "deadline": deadline,
+                        "class": cls_val,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        overdue = dr.list_overdue_dispatches(
+            dispatches_dir=self.dispatches_dir,
+            seats_path=self.seats_path,
+            now=self.now,
+        )
+        self.assertEqual(
+            {item["seat"]: item["class"] for item in overdue},
+            {"jlc-wa": "dot", "jlc-mini": "dot"},
+        )
+
 if __name__ == "__main__":
     unittest.main()

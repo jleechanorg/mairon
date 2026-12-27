@@ -200,12 +200,14 @@ def list_overdue_dispatches(
     for path, disp in _iter_dispatches(dispatches_dir):
         if _is_completed(disp):
             continue
-        seat = str(disp.get("seat") or "").strip()
+        raw_seat = disp.get("seat")
         dispatched_dt = parse_iso_utc(disp.get("dispatched_at"))
-        if not seat or dispatched_dt is None:
+        if not _is_non_empty_str(raw_seat) or dispatched_dt is None:
             continue
+        seat = raw_seat.strip()
 
-        cls = str(disp.get("class") or seat_class_for(seat)).strip().lower()
+        raw_cls = disp.get("class")
+        cls = raw_cls.strip().lower() if _is_non_empty_str(raw_cls) else seat_class_for(seat)
         timeout_min = CLASS_TIMEOUT_MINUTES.get(cls, 90)
         elapsed_min = (now_dt - dispatched_dt).total_seconds() / 60.0
         if elapsed_min <= timeout_min:

@@ -34,7 +34,6 @@ class OwnerMapTests(unittest.TestCase):
         )
         self.assertEqual(mo.check({"z": None}), ["z: invalid entry"])
 
-
     def test_lookup_skips_malformed_entries_and_non_string_scopes(self):
         areas = {
             "bad-none": None,
@@ -48,6 +47,15 @@ class OwnerMapTests(unittest.TestCase):
         self.assertEqual(mo.lookup("needle", areas), {"good": areas["good"]})
         self.assertEqual(mo.lookup("none-scope", areas), {"none-scope": areas["none-scope"]})
         self.assertEqual(mo.lookup("bad-none", areas), {})
+
+    def test_load_rejects_invalid_json_shape(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "bad.json"
+            for raw in ("[]", "{}", '{"areas": []}', '{"areas": null}'):
+                p.write_text(raw, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    mo.load(p)
 
 if __name__ == "__main__":
     unittest.main()

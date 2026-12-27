@@ -12,7 +12,10 @@ MAP = Path(__file__).resolve().parent.parent / "mairon" / "surface-owners.json"
 
 
 def load(path=MAP):
-    return json.loads(Path(path).read_text(encoding="utf-8"))["areas"]
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("areas"), dict):
+        raise ValueError("owner map must contain an 'areas' object")
+    return data["areas"]
 
 
 def lookup(query, areas=None):

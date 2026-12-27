@@ -103,7 +103,6 @@ class TestHeartbeatInstinct404(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "transport exit 1"):
                     hb.instinct("MB-20261226T22-Instinct", req_path)
 
-    @unittest.expectedFailure
     def test_nonzero_status_with_404_json_body_must_stay_unverified(self):
         """BUG (heartbeat.py:26,128): non-empty stdout suppresses rc!=0 and rc is discarded."""
         hb = _load_heartbeat()
@@ -123,7 +122,6 @@ class TestHeartbeatInstinct404(unittest.TestCase):
                 result = hb.instinct("MB-20261226T22-Instinct", req_path)
         self.assertTrue(result.startswith("UNVERIFIED"), f"expected UNVERIFIED, got: {result!r}")
 
-    @unittest.expectedFailure
     def test_mismatched_ack_id_must_stay_unverified(self):
         """BUG (heartbeat.py:128-129): reply is returned without checking matching id/state/ACK."""
         hb = _load_heartbeat()

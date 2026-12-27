@@ -125,7 +125,15 @@ def instinct(tag, path):
             f.write(ident)
         call(sys.executable, CHAT, "send", ident, *relay, message=request(tag))
     ident = str(uuid.UUID(path.read_text()))
-    reply, _ = call(sys.executable, CHAT, "status", ident, "--wait", *relay)
+    reply, rc = call(sys.executable, CHAT, "status", ident, "--wait", *relay)
+    if rc:
+        return f"UNVERIFIED status exit {rc}"
+    try:
+        payload = json.loads(reply)
+    except ValueError:
+        return "UNVERIFIED invalid status JSON"
+    if not isinstance(payload, dict) or payload.get("id") != ident:
+        return "UNVERIFIED request ID mismatch"
     return clean(reply)
 
 

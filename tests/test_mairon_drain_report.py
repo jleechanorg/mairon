@@ -504,5 +504,13 @@ class MaironDrainReportTests(unittest.TestCase):
                 self.assertEqual(entry["remote_branch_only_commits"], expected_branch)
                 self.assertEqual(len(entry["prs"]), expected_pr_count)
 
+
+    def test_has_no_review_ignores_bool_counts(self) -> None:
+        self.assertTrue(dr._has_no_review({"reviewDecision": "", "reviews": {"totalCount": True}}))
+        self.assertTrue(dr._has_no_review({"reviewDecision": "REVIEW_REQUIRED", "reviewCount": True}))
+        self.assertTrue(dr._has_no_review({"reviewDecision": "", "reviews": {"totalCount": False}}))
+        self.assertFalse(dr._has_no_review({"reviewDecision": "", "reviews": {"totalCount": 1}}))
+        self.assertFalse(dr._has_no_review({"reviewDecision": "", "reviewCount": 2}))
+
 if __name__ == "__main__":
     unittest.main()

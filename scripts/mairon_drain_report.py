@@ -312,10 +312,10 @@ def _has_no_review(pr: dict[str, Any]) -> bool:
         return False
     if isinstance(reviews, dict):
         total = reviews.get("totalCount")
-        if isinstance(total, int) and total > 0:
+        if isinstance(total, int) and not isinstance(total, bool) and total > 0:
             return False
     review_count = pr.get("reviewCount")
-    if isinstance(review_count, int) and review_count > 0:
+    if isinstance(review_count, int) and not isinstance(review_count, bool) and review_count > 0:
         return False
     return True
 

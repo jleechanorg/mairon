@@ -28,7 +28,9 @@ class ForecastInputsTests(unittest.TestCase):
 
     def test_disk_headroom_backlog_and_renewal_assumptions(self):
         df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s5 971350180 800000000 71303168 92% /\n"
-        self.assertEqual(mf.capture_disk_headroom("/", runner=lambda *a, **k: subprocess.CompletedProcess(a[0], 0, df, ""))["free_gib"], 68.0)
+        df_cmds = []
+        self.assertEqual(mf.capture_disk_headroom("/", runner=lambda cmd, **k: (df_cmds.append(cmd), subprocess.CompletedProcess(cmd, 0, df, ""))[1])["free_gib"], 68.0)
+        self.assertEqual(df_cmds, [["df", "-Pk", "/"]])
         def fake_gh(cmd, **k):
             q = cmd[2]
             cnt = 12 if "merged%3A" in q else (43 if "-is%3Adraft" in q else (259 if "is%3Adraft" in q else 302))
@@ -37,7 +39,7 @@ class ForecastInputsTests(unittest.TestCase):
         rates = mf.fetch_recent_merge_rates(runner=fake_gh)
         self.assertEqual((backlog["unverified"], backlog["totals"], rates["sum_allowed"], rates["windows"]["12h"]["rate_per_hour"]), (False, {"open": 302, "ready": 43, "draft": 259}, False, 1.0))
         ra = mf.extract_renewal_assumptions({"autonomy_timebox": {"approved_until": "2026-12-26T07:58:29Z", "state": "ACTIVE"}}, now=datetime(2026, 12, 26, 4, 0, tzinfo=timezone.utc), horizon_end=datetime(2026, 12, 26, 16, 10, tzinfo=timezone.utc))
-        self.assertEqual((ra["covers_full_horizon"], sorted(ra["scenarios"])), (False, ["no_renewal", "renewed"]))
+        self.assertEqual((ra["covers_full_horizon"], sorted(ra["scenarios"]), type(mf.extract_renewal_assumptions(None)["scenarios"]), sorted(mf.extract_renewal_assumptions(None)["scenarios"])), (False, ["no_renewal", "renewed"], dict, ["no_renewal", "renewed"]))
 
     def test_replay_four_overlapping_forecast_windows_without_summing(self):
         windows = [

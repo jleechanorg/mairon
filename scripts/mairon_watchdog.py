@@ -470,21 +470,23 @@ def _inspect_cycle_run(window: str, run_dir: Path, ref_now: datetime) -> dict[st
     completed = _read_cycle_time(run_dir, "completed")
     skipped = (run_dir / "skipped").is_file()
     out_path = run_dir / "cycle.out"
+    err_path = run_dir / "cycle.err"
     out_text = out_path.read_text(encoding="utf-8", errors="replace") if out_path.is_file() else ""
+    err_text = err_path.read_text(encoding="utf-8", errors="replace") if err_path.is_file() else ""
     done_m = _CYCLE_DONE_RE.search(out_text)
     analysis = (stages_data.get("stages") or {}).get("analysis") or {}
     pub = (stages_data.get("stages") or {}).get("publication") or {}
-    quota = parse_quota_error(out_text, failed or started or ref_now)
-    if quota is None and analysis.get("status") == "quota_exhausted":
+    report_path = done_m.group(1) if done_m else pub.get("report_path")
+    commit_url = done_m.group(2) if done_m else pub.get("commit_url")
+    verified_report = bool(completed and not skipped and report_path and commit_url)
+    quota = None if verified_report else parse_quota_error(out_text + "\n" + err_text, failed or started or ref_now)
+    if quota is None and not verified_report and analysis.get("status") == "quota_exhausted":
         quota = {
             "quota_exhausted": True,
             "error": str(analysis.get("error") or "quota_exhausted"),
             "reset_raw": analysis.get("reset_raw"),
             "reset_at": analysis.get("reset_at"),
         }
-    report_path = done_m.group(1) if done_m else pub.get("report_path")
-    commit_url = done_m.group(2) if done_m else pub.get("commit_url")
-    verified_report = bool(completed and not skipped and report_path and commit_url)
     return {
         "window": window,
         "run": run_dir.name,
@@ -597,13 +599,31 @@ def check_cycle_quota(
         "provider_switched": False,
         "backfill_scores_allowed": False,
     }
+    opened_at = (
+        prev_inc["opened_at"]
+        if prev_inc.get("incident_id") == incident["incident_id"] and prev_inc.get("opened_at")
+        else format_iso_utc(ts)
+    )
+    incident["opened_at"] = opened_at
     if recovery_run is not None:
+        rec_id = f"{recovery_run['window']}/{recovery_run['run']}"
+        if (
+            prev_inc.get("incident_id") == incident["incident_id"]
+            and prev_inc.get("state") == "cleared"
+            and prev_inc.get("recovery_run") == rec_id
+        ):
+            return [], {
+                "state": "cleared",
+                "stage": "analysis",
+                "backfill": prev_inc.get("overdue_scores_to_backfill", len(quota_streak)),
+                "recovery": rec_id,
+            }
         is_auth = authorized if authorized is not None else _autonomy_authorized(orch_dir, ts)
         if is_auth:
             incident.update(
                 state="cleared",
                 cleared_at=format_iso_utc(ts),
-                recovery_run=f"{recovery_run['window']}/{recovery_run['run']}",
+                recovery_run=rec_id,
                 recovery_report_path=recovery_run["report_path"],
                 recovery_commit_url=recovery_run["commit_url"],
                 backfill_scores_allowed=True,
@@ -616,7 +636,7 @@ def check_cycle_quota(
                 "state": "cleared",
                 "stage": "analysis",
                 "backfill": len(quota_streak),
-                "recovery": incident["recovery_run"],
+                "recovery": rec_id,
             }
         incident["state"] = "open"
         incident["recovery_blocked_reason"] = "unauthorized"
@@ -631,10 +651,6 @@ def check_cycle_quota(
             "recovery": "unauthorized",
         }
 
-    if prev_inc.get("incident_id") == incident["incident_id"] and prev_inc.get("opened_at"):
-        incident["opened_at"] = prev_inc["opened_at"]
-    else:
-        incident["opened_at"] = format_iso_utc(ts)
     if inc_path and not dry_run:
         _write_json_atomic(inc_path, incident)
     return ["cycle_analyst_quota_exhausted"], {

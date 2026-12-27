@@ -180,14 +180,13 @@ class CycleScriptTests(unittest.TestCase):
             prompt_log = Path(home) / "prompt.txt"
             report = Path(home) / "report.md"
             report.write_text("# report\n")
-            _write_exec(Path(home) / "bin/claude", f"#!/bin/bash\nprintf '%s' \"$*\" > {prompt_log}\necho 'CYCLE_DONE {report} https://example.test/c'\n")
+            _write_exec(Path(home) / "bin/claude", f"#!/bin/bash\nprintf '%s' \"$*\" > {prompt_log}\necho 'Note: previous weekly limit cleared'\necho 'CYCLE_DONE {report} https://example.test/c'\n")
             env = {**os.environ, "HOME": home, "MAIRON_CYCLE_NOW": "2026-12-26T10:25:00Z", "MAIRON_CYCLE_MODE": "backfill"}
             r = subprocess.run(["bash", str(SCRIPT), "4"], env=env, timeout=30)
             self.assertEqual(r.returncode, 0)
             self.assertNotIn("POLL AND STEER", prompt_log.read_text())
             stages = json.loads(next(Path(home).glob(".local/state/mairon-cycle/4h/*/stages.json")).read_text())
-            self.assertEqual(stages["stages"]["publication"]["status"], "ok")
-            self.assertEqual(stages["stages"]["delivery"]["status"], "unverified")
+            self.assertEqual((stages["stages"]["analysis"]["status"], stages["stages"]["publication"]["status"], stages["stages"]["delivery"]["status"]), ("ok", "ok", "unverified"))
 
 
 if __name__ == "__main__":

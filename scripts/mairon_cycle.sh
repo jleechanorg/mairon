@@ -20,78 +20,55 @@ trap 'if [ ! -s completed ]; then date -u > failed; fi' EXIT
 
 # Record four distinct cycle stages (bd-gy2l): collection, analysis, publication, delivery.
 update_stages() {
-  python3 - "$run" "$state" "$N" "$mode" "$@" <<'PY'
+  local sdir repo_dir
+  sdir="$(cd "$(dirname "$0")" && pwd)"
+  repo_dir="${MAIRON_REPO:-$M}"
+  python3 - "$run" "$state" "$N" "$mode" "$sdir" "$repo_dir" "$@" <<'PY'
 import datetime as d, json, os, re, sys
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-run, state, n, mode = sys.argv[1:5]
-args = sys.argv[5:]
+run, state, n, mode, sdir, repo_dir = sys.argv[1:7]
+args = sys.argv[7:]
 path = os.path.join(run, 'stages.json')
 data = json.load(open(path)) if os.path.exists(path) else {
-    'window': f'{n}h',
-    'run': os.path.basename(run),
-    'mode': mode,
-    'provider': 'claude',
-    'steering_replayed': False,
-    'provider_switched': False,
-    'stages': {
-        'collection': {'status': 'pending'},
-        'analysis': {'status': 'pending'},
-        'publication': {'status': 'pending'},
-        'delivery': {'status': 'pending'},
-    },
+    'window': f'{n}h', 'run': os.path.basename(run), 'mode': mode,
+    'provider': 'claude', 'steering_replayed': False, 'provider_switched': False,
+    'stages': {k: {'status': 'pending'} for k in ('collection', 'analysis', 'publication', 'delivery')},
 }
 data['updated_at'] = (os.environ.get('MAIRON_CYCLE_NOW', '').strip()
                       or d.datetime.now(d.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+
+def detect_quota(text, ref_iso):
+    for cand in (sdir, os.path.join(repo_dir, 'scripts')):
+        if os.path.isfile(os.path.join(cand, 'mairon_watchdog.py')):
+            sys.path.insert(0, cand)
+            from mairon_watchdog import parse_quota_error
+            return parse_quota_error(text, d.datetime.fromisoformat(ref_iso.replace('Z', '+00:00')))
+    m = re.search(r'(?:hit your (?:weekly|daily|usage|rate) limit|weekly limit|quota exceeded|rate limit reached)', text, re.I)
+    return {'error': m.group(0), 'reset_raw': None, 'reset_at': None} if m else None
+
 if args and args[0] == 'finalize_analysis':
+    claude_rc = int(args[1]) if len(args) > 1 else 1
     out_text = open(os.path.join(run, 'cycle.out'), errors='replace').read() if os.path.exists(os.path.join(run, 'cycle.out')) else ''
     err_text = open(os.path.join(run, 'cycle.err'), errors='replace').read() if os.path.exists(os.path.join(run, 'cycle.err')) else ''
-    combined = out_text + '\n' + err_text
-    qmatch = re.search(r'(?:hit your (?:weekly|daily|usage|rate) limit|weekly limit|quota exceeded|rate limit reached)', combined, re.I)
-    if qmatch:
-        line = next((ln.strip() for ln in combined.splitlines() if re.search(qmatch.re.pattern, ln, re.I)), qmatch.group(0))
-        rm = re.search(r'resets\s+([A-Z][a-z]{2,8}\s+\d{1,2}(?:,?\s+\d{4})?\s+at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*\([^)]+\))', combined, re.I)
-        reset_raw = rm.group(1).strip() if rm else None
-        reset_at = None
-        if reset_raw:
-            pm = re.match(r'^([A-Z][a-z]{2,8})\s+(\d{1,2})(?:,?\s+(\d{4}))?\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*\(([^)]+)\)$', reset_raw, re.I)
-            if pm:
-                mon_s, day_s, year_s, hr_s, min_s, ap, tz_name = pm.groups()
-                try:
-                    tz = ZoneInfo(tz_name.strip())
-                    ref = d.datetime.fromisoformat(data['updated_at'].replace('Z', '+00:00'))
-                    hr = int(hr_s)
-                    if ap:
-                        if ap.lower() == 'pm' and hr < 12: hr += 12
-                        elif ap.lower() == 'am' and hr == 12: hr = 0
-                    yr = int(year_s) if year_s else ref.astimezone(tz).year
-                    ldt = d.datetime(yr, d.datetime.strptime(mon_s[:3].title(), '%b').month, int(day_s), hr, int(min_s or '0'), tzinfo=tz)
-                    if not year_s:
-                        dd = (ldt.astimezone(d.timezone.utc) - ref.astimezone(d.timezone.utc)).days
-                        if dd < -180: ldt = ldt.replace(year=yr + 1)
-                        elif dd > 180: ldt = ldt.replace(year=yr - 1)
-                    reset_at = ldt.astimezone(d.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-                except (ZoneInfoNotFoundError, ValueError):
-                    pass
-        data['stages']['analysis'] = {'status': 'quota_exhausted', 'provider': 'claude', 'error': line[:240], 'reset_raw': reset_raw, 'reset_at': reset_at}
-        data['stages']['publication'] = {'status': 'skipped', 'reason': 'analysis_quota_exhausted'}
-        data['stages']['delivery'] = {'status': 'skipped', 'reason': 'publication_skipped'}
+    dm = re.search(r'CYCLE_DONE\s+(\S+)\s+(\S+)', out_text)
+    if claude_rc == 0 and dm:
+        rpath, curl = dm.groups()
+        data['stages']['analysis'] = {'status': 'ok', 'provider': 'claude'}
+        pub_ok = os.path.isfile(rpath) and os.path.getsize(rpath) > 0 and bool(curl)
+        data['stages']['publication'] = {'status': 'ok' if pub_ok else 'unverified', 'report_path': rpath, 'commit_url': curl}
+        data['stages']['delivery'] = {'status': 'unverified', 'reason': 'commit_url_not_read_back' if not pub_ok else 'no_delivery_receipt'}
     else:
-        dm = re.search(r'CYCLE_DONE\s+(\S+)\s+(\S+)', out_text)
-        if dm:
-            rpath, curl = dm.groups()
-            data['stages']['analysis'] = {'status': 'ok', 'provider': 'claude'}
-            pub_ok = os.path.isfile(rpath) and os.path.getsize(rpath) > 0 and bool(curl)
-            data['stages']['publication'] = {'status': 'ok' if pub_ok else 'unverified', 'report_path': rpath, 'commit_url': curl}
-            data['stages']['delivery'] = {'status': 'unverified', 'reason': 'commit_url_not_read_back' if not pub_ok else 'no_delivery_receipt'}
+        qinfo = detect_quota(out_text + '\n' + err_text, data['updated_at'])
+        if qinfo:
+            data['stages']['analysis'] = {'status': 'quota_exhausted', 'provider': 'claude', 'error': qinfo['error'], 'reset_raw': qinfo['reset_raw'], 'reset_at': qinfo['reset_at']}
+            data['stages']['publication'] = {'status': 'skipped', 'reason': 'analysis_quota_exhausted'}
         else:
             data['stages']['analysis'] = {'status': 'failed', 'provider': 'claude', 'error': (out_text.strip()[:200] or 'no CYCLE_DONE')}
             data['stages']['publication'] = {'status': 'skipped', 'reason': 'analysis_failed'}
-            data['stages']['delivery'] = {'status': 'skipped', 'reason': 'publication_skipped'}
+        data['stages']['delivery'] = {'status': 'skipped', 'reason': 'publication_skipped'}
 elif len(args) >= 2:
     stage, status = args[0], args[1]
-    extra = json.loads(args[2]) if len(args) > 2 else {}
-    data['stages'][stage] = {'status': status, **extra}
+    data['stages'][stage] = {'status': status, **(json.loads(args[2]) if len(args) > 2 else {})}
 for target in (path, os.path.join(state, 'latest_stages.json')):
     tmp = target + '.tmp'
     with open(tmp, 'w') as fh:
@@ -213,11 +190,7 @@ check_autonomy_timebox "pre-steering"
 # Never silently switch provider and never replay steering on failure/quota exhaustion.
 claude_rc=0
 claude -p --model sonnet --dangerously-skip-permissions "$prompt" > cycle.out 2> cycle.err || claude_rc=$?
-update_stages finalize_analysis
-if grep -qiE 'hit your (weekly|daily|usage|rate) limit|weekly limit|quota exceeded|rate limit reached' cycle.out cycle.err 2>/dev/null; then
-  echo "analyst quota exhausted; no steering replay, no provider switch" >&2
-  exit 1
-fi
+update_stages finalize_analysis "$claude_rc"
 [ "$claude_rc" -eq 0 ] && grep -q CYCLE_DONE cycle.out && date -u > completed || { echo "no CYCLE_DONE" >&2; exit 1; }
 
 # Install: cp scripts/mairon_cycle.sh ~/.local/bin/ ; for h in 4 12; do sed s#@HOME@#$HOME#g launchd/org.mairon.cycle-${h}h.plist > ~/Library/LaunchAgents/org.mairon.cycle-${h}h.plist; done ; launchctl bootstrap gui/$(id -u) <plist>

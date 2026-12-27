@@ -61,7 +61,7 @@ def parse_df_k(output: str, mount: str = "/") -> dict[str, Any]:
 def capture_disk_headroom(path: str = "/", runner: Runner = subprocess.run) -> dict[str, Any]:
     """Collect free disk headroom for `path` via `df -k`."""
     try:
-        proc = runner(["df", "-k", path], capture_output=True, text=True, timeout=10, check=False)
+        proc = runner(["df", "-Pk", path], capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         return {"unverified": True, "error": str(exc), "mount": path}
     if proc.returncode != 0:
@@ -131,7 +131,12 @@ def extract_renewal_assumptions(
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     tb = (p0 or {}).get("autonomy_timebox") if isinstance(p0, dict) else None
     if not isinstance(tb, dict):
-        return {"state": "MISSING", "approved_until": None, "covers_full_horizon": False, "scenarios": ["no_renewal", "renewed"]}
+        return {
+            "state": "MISSING",
+            "approved_until": None,
+            "covers_full_horizon": False,
+            "scenarios": {"no_renewal": {"stops_at": None}, "renewed": {"assumes_extension_past": None}},
+        }
     until = _parse_iso(tb.get("approved_until"))
     state = str(tb.get("state") or "UNKNOWN")
     active = until is not None and ts < until and not state.upper().startswith(("PAUSED", "EXPIRED", "STOPPED", "HALTED", "REVOKED"))

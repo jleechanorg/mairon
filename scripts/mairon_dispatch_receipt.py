@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -203,10 +204,8 @@ def list_overdue_dispatches(
         has_recent_artifact = False
         if isinstance(last_art, dict) and last_art.get("kind") and last_art.get("ref"):
             art_age = last_art.get("age_min")
-            if isinstance(art_age, int) and not isinstance(art_age, bool):
-                has_recent_artifact = art_age <= elapsed_min
-            else:
-                has_recent_artifact = True
+            if isinstance(art_age, (int, float)) and not isinstance(art_age, bool):
+                has_recent_artifact = math.isfinite(art_age) and 0 <= art_age <= elapsed_min
 
         if has_recent_artifact:
             continue

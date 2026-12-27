@@ -227,5 +227,71 @@ class MaironDispatchReceiptTests(unittest.TestCase):
         self.assertNotIn("G1", text)
 
 
+
+    def test_list_overdue_rejects_stale_float_negative_and_missing_artifact_age(self) -> None:
+        # All three dispatches are dot (90m timeout) dispatched 95m ago.
+        for seat, backlog in (("jlc-float", "bd-f"), ("jlc-neg", "bd-n"), ("jlc-missing", "bd-m")):
+            dr.write_dispatch_receipt(
+                seat=seat,
+                task=f"Task for {seat}",
+                expected_artifact=f"commit:{backlog}",
+                deadline="2026-12-24T22:00:00Z",
+                backlog_id=backlog,
+                seat_class="dot",
+                dispatches_dir=self.dispatches_dir,
+                now=self.now - timedelta(minutes=95),
+            )
+
+        self.seats_path.write_text(
+            json.dumps(
+                {
+                    "updated_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "seats": {
+                        "jlc-float": {"last_artifact": {"kind": "commit", "ref": "abc", "age_min": 150.5}},
+                        "jlc-neg": {"last_artifact": {"kind": "commit", "ref": "def", "age_min": -5}},
+                        "jlc-missing": {"last_artifact": {"kind": "commit", "ref": "ghi"}},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        overdue = dr.list_overdue_dispatches(
+            dispatches_dir=self.dispatches_dir,
+            seats_path=self.seats_path,
+            now=self.now,
+        )
+        seats = {item["seat"] for item in overdue}
+        self.assertEqual(seats, {"jlc-float", "jlc-neg", "jlc-missing"})
+
+    def test_list_overdue_accepts_non_negative_float_artifact_age_within_window(self) -> None:
+        dr.write_dispatch_receipt(
+            seat="jlc-fresh-float",
+            task="Fresh float artifact",
+            expected_artifact="commit:fresh",
+            deadline="2026-12-24T22:00:00Z",
+            backlog_id="bd-ff",
+            seat_class="dot",
+            dispatches_dir=self.dispatches_dir,
+            now=self.now - timedelta(minutes=95),
+        )
+        self.seats_path.write_text(
+            json.dumps(
+                {
+                    "updated_at": self.now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "seats": {
+                        "jlc-fresh-float": {"last_artifact": {"kind": "commit", "ref": "fresh", "age_min": 42.5}},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        overdue = dr.list_overdue_dispatches(
+            dispatches_dir=self.dispatches_dir,
+            seats_path=self.seats_path,
+            now=self.now,
+        )
+        self.assertEqual(overdue, [])
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import concurrent.futures
 import datetime as dt
 import json
@@ -29,32 +30,43 @@ def sanitize(value: str) -> str:
     return re.sub(r'(?i)bearer +\S+|[A-Za-z0-9_/+=-]{42,}', '[omitted]', value)
 
 
-def inventory() -> tuple[int, list[dict], list[dict], int]:
+def inventory(include_all: bool = False) -> tuple[str, int, int, list[dict], list[dict], int]:
     listing = json.loads(command("cmux", "--json", "workspace", "list"))
     tree = json.loads(command("cmux", "--json", "tree"))
-    workspaces = listing.get("workspaces", [])
-    markers = [w for w in workspaces if re.search(r"\bP1\b", str(w.get("custom_title") or w.get("title") or ""), re.I)]
-    if len(markers) != 1:
-        raise RuntimeError(f"expected one live P1 marker, found {len(markers)}")
-    marker_index = markers[0]["index"]
+    workspaces = list(listing.get("workspaces", []))
     tree_workspaces = [w for window in tree.get("windows", []) for w in window.get("workspaces", [])]
-    by_ref = {w.get("ref"): w for w in tree_workspaces}
-    scope = sorted((w for w in workspaces if w.get("index", marker_index) < marker_index), key=lambda w: w["index"])
+    by_ref = {w.get("ref"): w for w in tree_workspaces if w.get("ref")}
+    if include_all:
+        seen = {w.get("ref") for w in workspaces if w.get("ref")}
+        for idx_offset, tw in enumerate(tree_workspaces):
+            ref = tw.get("ref")
+            if ref and ref not in seen:
+                workspaces.append({"ref": ref, "index": len(workspaces) + idx_offset, "title": tw.get("title", "")})
+                seen.add(ref)
+    markers = [w for w in workspaces if re.search(r"\bP1\b", str(w.get("custom_title") or w.get("title") or ""), re.I)]
+    if not include_all and len(markers) != 1:
+        raise RuntimeError(f"expected one live P1 marker, found {len(markers)}")
+    marker_label = f"P1@index:{markers[0]['index']}" if len(markers) == 1 else ("none" if not markers else f"ambiguous:{len(markers)}")
+    if include_all:
+        scope = sorted(workspaces, key=lambda w: w.get("index", 10**9))
+    else:
+        marker_index = markers[0]["index"]
+        scope = sorted((w for w in workspaces if w.get("index", marker_index) < marker_index), key=lambda w: w["index"])
     surfaces = []
     other = 0
     for workspace in scope:
         ref = workspace.get("ref") or f"workspace:{workspace.get('id')}"
         node = by_ref.get(ref)
         if not node:
-            surfaces.append({"index": workspace["index"], "workspace": ref, "error": "tree workspace unreadable"})
+            surfaces.append({"index": workspace.get("index", -1), "workspace": ref, "error": "tree workspace unreadable"})
             continue
         for pane in node.get("panes", []):
             for surface in pane.get("surfaces", []):
                 if surface.get("type") != "terminal":
                     other += 1
                 else:
-                    surfaces.append({"index": workspace["index"], "workspace": ref, "surface": surface.get("ref"), "title": surface.get("title", "")})
-    return marker_index, scope, surfaces, other
+                    surfaces.append({"index": workspace.get("index", -1), "workspace": ref, "surface": surface.get("ref"), "title": surface.get("title", "")})
+    return marker_label, len(workspaces), len(scope), scope, surfaces, other
 
 
 def capture(surface: dict) -> tuple[str, str]:
@@ -88,13 +100,17 @@ def excerpts(text: str) -> tuple[list[str], list[str]]:
     return history[-5:], tail
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Read and compare cmux terminal surfaces.")
+    parser.add_argument("--all", action="store_true", help="Include all workspaces (not only before the P1 marker).")
+    args = parser.parse_args(argv)
     started = dt.datetime.now(dt.timezone.utc)
-    marker, scope, surfaces, other = inventory()
+    marker_label, total_ws, included_ws, scope, surfaces, other = inventory(include_all=args.all)
     first = read_all(surfaces)
     time.sleep(22)
     second = read_all(surfaces)
-    print(f"CMUX_SURFACES utc={started.isoformat()} marker=P1@index:{marker} non_terminal={other} workspaces_before={len(scope)} terminal_surfaces={len(surfaces)} sample_gap_seconds=22")
+    mode = "all" if args.all else "before_p1"
+    print(f"CMUX_SURFACES utc={started.isoformat()} scope={mode} marker={marker_label} non_terminal={other} workspaces_total={total_ws} workspaces_before={included_ws} workspaces_included={included_ws} terminal_surfaces={len(surfaces)} sample_gap_seconds=22")
     for surface in surfaces:
         ref = surface.get("surface", "unresolved")
         a, aerr = first.get(ref, ("", surface.get("error", "unreadable")))

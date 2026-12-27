@@ -72,6 +72,20 @@ class ForecastInputsTests(unittest.TestCase):
         )
         self.assertEqual(ok, {"count": 0, "incomplete": False})
 
+    def test_parse_df_k_rejects_non_string_and_negative_blocks(self):
+        for bad in (None, 123, ["df"]):
+            with self.subTest(output=bad):
+                res = mf.parse_df_k(bad, mount="/")
+                self.assertEqual(res, {"unverified": True, "error": "empty df output", "mount": "/"})
+        for row in (
+            "/dev/disk3s5 -1 100 50 50% /",
+            "/dev/disk3s5 100 -1 50 50% /",
+            "/dev/disk3s5 100 50 -1 50% /",
+        ):
+            with self.subTest(row=row):
+                df = f"Filesystem 1024-blocks Used Available Capacity Mounted on\n{row}\n"
+                res = mf.parse_df_k(df, mount="/")
+                self.assertEqual(res, {"unverified": True, "error": "negative df blocks", "mount": "/"})
 
 if __name__ == "__main__":
     unittest.main()

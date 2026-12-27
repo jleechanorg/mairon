@@ -35,6 +35,8 @@ def _parse_iso(value: str | None) -> datetime | None:
 
 def parse_df_k(output: str, mount: str = "/") -> dict[str, Any]:
     """Parse POSIX `df -k` output into GiB headroom metrics."""
+    if not isinstance(output, str):
+        return {"unverified": True, "error": "empty df output", "mount": mount}
     lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
     if len(lines) < 2:
         return {"unverified": True, "error": "empty df output", "mount": mount}
@@ -45,6 +47,8 @@ def parse_df_k(output: str, mount: str = "/") -> dict[str, Any]:
         total_kb, used_kb, avail_kb = int(parts[1]), int(parts[2]), int(parts[3])
     except ValueError:
         return {"unverified": True, "error": "non-integer df blocks", "mount": mount}
+    if min(total_kb, used_kb, avail_kb) < 0:
+        return {"unverified": True, "error": "negative df blocks", "mount": mount}
     pct_raw = parts[4].rstrip("%")
     used_pct = int(pct_raw) if pct_raw.isdigit() else None
     gib = 1024 * 1024

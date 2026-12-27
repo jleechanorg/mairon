@@ -18,7 +18,14 @@ def load(path=MAP):
 def lookup(query, areas=None):
     areas = areas if areas is not None else load()
     q = query.lower()
-    return {k: v for k, v in areas.items() if q in k.lower() or q in v.get("scope", "").lower()}
+    hits = {}
+    for k, v in areas.items():
+        if not isinstance(k, str) or not isinstance(v, dict):
+            continue
+        scope = v.get("scope")
+        if q in k.lower() or (isinstance(scope, str) and q in scope.lower()):
+            hits[k] = v
+    return hits
 
 
 def check(areas=None):

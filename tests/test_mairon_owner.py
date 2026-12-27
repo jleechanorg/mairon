@@ -35,5 +35,19 @@ class OwnerMapTests(unittest.TestCase):
         self.assertEqual(mo.check({"z": None}), ["z: invalid entry"])
 
 
+    def test_lookup_skips_malformed_entries_and_non_string_scopes(self):
+        areas = {
+            "bad-none": None,
+            "bad-list": ["not-a-dict"],
+            123: {"surface": "s", "workspace": "w", "scope": "needle"},
+            "none-scope": {"surface": "s1", "workspace": "w1", "scope": None},
+            "bool-scope": {"surface": "s2", "workspace": "w2", "scope": True},
+            "int-scope": {"surface": "s3", "workspace": "w3", "scope": 42},
+            "good": {"surface": "s4", "workspace": "w4", "scope": "find needle here"},
+        }
+        self.assertEqual(mo.lookup("needle", areas), {"good": areas["good"]})
+        self.assertEqual(mo.lookup("none-scope", areas), {"none-scope": areas["none-scope"]})
+        self.assertEqual(mo.lookup("bad-none", areas), {})
+
 if __name__ == "__main__":
     unittest.main()

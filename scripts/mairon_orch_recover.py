@@ -31,14 +31,21 @@ def live_surface_names() -> set[str] | None:
     if not shutil.which("cmux"):
         return None
     try:
-        out = subprocess.check_output(["cmux", "tree", "--all"], text=True, stderr=subprocess.STDOUT)
-    except (OSError, subprocess.CalledProcessError):
+        out = subprocess.check_output(
+            ["cmux", "tree", "--all"],
+            text=True,
+            stderr=subprocess.STDOUT,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
         return None
     names = set()
     for line in out.splitlines():
-        if "[terminal]" not in line or '"' not in line:
+        if "[terminal]" not in line:
             continue
-        names.add(line.split('"', 2)[1])
+        parts = line.split('"', 2)
+        if len(parts) == 3 and parts[1]:
+            names.add(parts[1])
     return names
 
 
@@ -52,7 +59,14 @@ def live_launchd_labels() -> set[str] | None:
         return None
     if proc.returncode != 0:
         return None
-    return {line.split("\t")[-1].strip() for line in proc.stdout.splitlines() if "\t" in line}
+    labels = set()
+    for line in proc.stdout.splitlines():
+        if "\t" not in line:
+            continue
+        label = line.split("\t")[-1].strip()
+        if label:
+            labels.add(label)
+    return labels
 
 
 def report(areas: dict | None = None, live: set[str] | None = None,

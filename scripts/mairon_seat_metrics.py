@@ -110,8 +110,12 @@ def _extract_valid_artifacts(receipt: dict[str, Any]) -> list[tuple[str, str]]:
     for item in raw:
         if not isinstance(item, dict):
             continue
-        kind = str(item.get("kind") or "").strip().lower()
-        ref = str(item.get("ref") or "").strip()
+        raw_kind = item.get("kind")
+        raw_ref = item.get("ref")
+        if not isinstance(raw_kind, str) or not isinstance(raw_ref, str):
+            continue
+        kind = raw_kind.strip().lower()
+        ref = raw_ref.strip()
         if kind in VALID_ARTIFACT_KINDS and ref:
             found.append((kind, ref))
     return found
@@ -232,7 +236,7 @@ def output_per_slot_hour(
             else:
                 idle_minutes = 0
 
-            if latest_active == 0 or idle_minutes >= idle_threshold_minutes:
+            if seat_class == "IDLE" or latest_active == 0 or idle_minutes >= idle_threshold_minutes:
                 is_idle = True
                 status = "IDLE"
             else:

@@ -231,5 +231,37 @@ class MaironSeatMetricsTests(unittest.TestCase):
         self.assertEqual(payload["seat_class"], "HEALTHY")
 
 
+    def test_non_string_artifact_fields_ignored_and_do_not_mask_idle(self) -> None:
+        malformed_only = {
+            "time": self._ts(5),
+            "agent": "G1",
+            "active": 2,
+            "action": "observe",
+            "idle_minutes": 25,
+            "artifacts": [
+                {"kind": "pr", "ref": True},
+                {"kind": "commit", "ref": 12345},
+                {"kind": "finding", "ref": ["not-a-string"]},
+                {"kind": "pr", "ref": {"nested": "dict"}},
+                {"kind": ["pr"], "ref": "wa#13001"},
+                {"kind": "pr", "ref": "   "},
+            ],
+        }
+        self.assertEqual(sm.classify_seat(malformed_only, self.now), "IDLE")
+        res = sm.output_per_slot_hour([malformed_only], slot_hours=1.0, now=self.now)
+        self.assertEqual(res["artifacts_count"], 0)
+        self.assertEqual(res["artifacts"], [])
+        self.assertEqual(res["status"], "IDLE")
+        self.assertTrue(res["idle"])
+
+        mixed = {
+            **malformed_only,
+            "artifacts": [*malformed_only["artifacts"], {"kind": "pr", "ref": "wa#13001"}],
+        }
+        mixed_res = sm.output_per_slot_hour([mixed], slot_hours=1.0, now=self.now)
+        self.assertEqual(mixed_res["artifacts_count"], 1)
+        self.assertEqual(mixed_res["artifacts"], [{"kind": "pr", "ref": "wa#13001"}])
+
+
 if __name__ == "__main__":
     unittest.main()

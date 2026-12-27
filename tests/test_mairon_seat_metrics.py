@@ -7,7 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -277,6 +277,18 @@ class MaironSeatMetricsTests(unittest.TestCase):
             with self.subTest(slot_hours=bad):
                 with self.assertRaises(ValueError):
                     sm.output_per_slot_hour(receipts, slot_hours=bad, now=self.now)
+
+
+    def test_main_invalid_now_or_slot_hours_returns_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "receipts.jsonl"
+            path.write_text("", encoding="utf-8")
+            for extra in (["--now", "not-a-timestamp"], ["--slot-hours", "nan"]):
+                err_buf = io.StringIO()
+                with self.subTest(args=extra), redirect_stderr(err_buf):
+                    rc = sm.main(["--receipts", str(path), *extra])
+                self.assertEqual(rc, 1)
+                self.assertIn("ERROR:", err_buf.getvalue())
 
 
 if __name__ == "__main__":

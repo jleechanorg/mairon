@@ -317,9 +317,13 @@ def _latest_receipt(receipts: Sequence[dict[str, Any]]) -> dict[str, Any] | None
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     receipts = load_receipts_jsonl(args.receipts, agent=args.agent)
-    metrics = output_per_slot_hour(receipts, args.slot_hours, now=args.now)
-    last_receipt = _latest_receipt(receipts)
-    metrics["seat_class"] = classify_seat(last_receipt, now=args.now)
+    try:
+        metrics = output_per_slot_hour(receipts, args.slot_hours, now=args.now)
+        last_receipt = _latest_receipt(receipts)
+        metrics["seat_class"] = classify_seat(last_receipt, now=args.now)
+    except ValueError as exc:
+        sys.stderr.write(f"ERROR: {exc}\n")
+        return 1
     if args.json:
         sys.stdout.write(json.dumps(metrics, indent=2) + "\n")
     else:

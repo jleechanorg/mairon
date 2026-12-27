@@ -30,10 +30,9 @@ def metadata(lines):
     """Read only the supported frontmatter keys, not general YAML."""
     if not lines or lines[0].strip() != "---":
         return {}
-    try:
-        end = lines.index("---", 1)
-    except ValueError as exc:
-        raise ValueError("unterminated frontmatter") from exc
+    end = next((i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"), None)
+    if end is None:
+        raise ValueError("unterminated frontmatter")
     result = {}
     current = None
     for line in lines[1:end]:

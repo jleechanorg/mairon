@@ -119,5 +119,28 @@ class SkillLintTests(unittest.TestCase):
         self.assertIn("ERROR ", result.stderr)
 
 
+    def test_closing_frontmatter_delimiter_allows_trailing_whitespace(self):
+        for closing in ("---   \n", "---\t\n"):
+            with self.subTest(closing=closing):
+                self.path.write_text(
+                    "---\nname: demo\n" + MODELS + closing + "# Skill\n",
+                    encoding="utf-8",
+                )
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT), "--strict-metadata", str(self.path)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("unterminated frontmatter", result.stderr)
+
+    def test_unterminated_frontmatter_fails(self):
+        self.path.write_text("---\nname: demo\n" + MODELS, encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--strict-metadata", str(self.path)],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unterminated frontmatter", result.stderr)
+
 if __name__ == "__main__":
     unittest.main()

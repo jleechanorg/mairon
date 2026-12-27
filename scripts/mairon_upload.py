@@ -153,11 +153,11 @@ def attachment_limit(ping_response: object, *, https: bool) -> int:
 
 
 def supports_attachment_kinds(ping_response: object, uploads: list[Upload]) -> bool:
-    if not isinstance(ping_response, dict):
+    if not supports_attachments(ping_response):
         return False
     supported = ping_response.get("attachment_kinds")
     if supported is None:
-        return ping_response.get("attachments") is True
+        return True
     return (
         isinstance(supported, list)
         and all(isinstance(kind, str) for kind in supported)

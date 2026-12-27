@@ -137,6 +137,13 @@ class UploadTests(unittest.TestCase):
                 {**caps, "attachment_kinds": ["image"]}, uploads
             )
         )
+        for disabled in (
+            {"attachment_kinds": ["image"]},
+            {"attachments": False, "attachment_kinds": ["image"]},
+            {"attachments": 1, "attachment_kinds": ["image"]},
+        ):
+            with self.subTest(disabled=disabled):
+                self.assertFalse(supports_attachment_kinds(disabled, [uploads[0]]))
 
     def test_aggregate_size_limit_is_strict(self):
         import mairon_upload

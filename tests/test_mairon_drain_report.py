@@ -278,5 +278,84 @@ class MaironDrainReportTests(unittest.TestCase):
         self.assertEqual(report["idle_prs"][0]["flags"], ["CONFLICTING", "no review"])
 
 
+    def test_live_mode_graphql_200_rate_limited_payload_aborts_cleanly(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_runner(cmd, **kwargs):
+            calls.append(list(cmd))
+            payload = {
+                "data": None,
+                "errors": [
+                    {
+                        "type": "RATE_LIMITED",
+                        "message": "API rate limit already exceeded for user ID 123.",
+                    }
+                ],
+            }
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=0, stdout=json.dumps(payload), stderr=""
+            )
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = dr.main(
+                [
+                    "--live",
+                    "--repo",
+                    "jleechanorg/worldai",
+                    "--repo",
+                    "jleechanorg/worldai_fe",
+                ],
+                runner=fake_runner,
+            )
+        self.assertEqual(rc, 1)
+        self.assertEqual(buf.getvalue().strip(), "RATE_LIMITED")
+        self.assertEqual(len(calls), 1)
+
+    def test_bool_pr_number_ignored_for_owner_and_stale_state_index(self) -> None:
+        owners = {
+            "pr-one": {
+                "surface": "real-owner",
+                "workspace": "ws",
+                "scope": "wa#1 real PR",
+            }
+        }
+        data = {
+            "repos": [
+                {
+                    "repo": "jleechanorg/worldai",
+                    "main_commits": 10,
+                    "remote_branch_only_commits": 1,
+                    "prs": [
+                        {
+                            "number": 1,
+                            "title": "Actual PR 1",
+                            "state": "OPEN",
+                            "updatedAt": (self.now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                            "mergeable": "MERGEABLE",
+                            "reviewDecision": "APPROVED",
+                        },
+                        {
+                            "number": True,
+                            "title": "Boolean PR number",
+                            "state": "CLOSED",
+                            "updatedAt": (self.now - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        },
+                    ],
+                }
+            ]
+        }
+        report = dr.build_drain_report(data, owners=owners, now=self.now)
+        self.assertEqual(report["stale_owners"], [])
+        self.assertEqual(len(report["idle_prs"]), 1)
+        self.assertEqual(report["idle_prs"][0]["owner"], "real-owner")
+        self.assertEqual(report["idle_prs"][0]["owner_status"], "OWNED")
+
+        owner_info = dr.lookup_pr_owner(
+            "jleechanorg/worldai", {"number": True}, owners, {}
+        )
+        self.assertEqual(owner_info["owner_status"], "UNOWNED")
+
+
 if __name__ == "__main__":
     unittest.main()

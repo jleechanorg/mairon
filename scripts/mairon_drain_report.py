@@ -216,7 +216,7 @@ def lookup_pr_owner(
         matched_area = explicit_area
         matched_entry = areas[explicit_area]
 
-    if matched_entry is None and isinstance(number, int):
+    if matched_entry is None and isinstance(number, int) and not isinstance(number, bool):
         # 1. Exact PR ref match via mairon_owner.lookup candidates + strict boundary check
         for area_name, entry in areas.items():
             refs = _entry_pr_refs(entry)
@@ -356,7 +356,7 @@ def build_drain_report(
         aliases = _repo_aliases(repo_name)
         for pr in repo_entry.get("prs") or []:
             num = pr.get("number")
-            if not isinstance(num, int):
+            if not isinstance(num, int) or isinstance(num, bool):
                 continue
             state = str(pr.get("state") or "OPEN").strip().upper()
             for alias in aliases:
@@ -436,6 +436,7 @@ def _is_rate_limited_error(stderr: str, stdout: str = "") -> bool:
         "http 403" in combined
         or "403 forbidden" in combined
         or "rate limit" in combined
+        or "rate_limited" in combined
         or "api rate limit exceeded" in combined
     )
 
@@ -485,6 +486,17 @@ def fetch_live_repo_stats(
             )
 
         payload = json.loads(proc.stdout)
+        errors = payload.get("errors")
+        if isinstance(errors, list):
+            for err in errors:
+                if isinstance(err, dict):
+                    err_type = str(err.get("type") or "").upper()
+                    err_msg = str(err.get("message") or "")
+                else:
+                    err_type = ""
+                    err_msg = str(err)
+                if err_type == "RATE_LIMITED" or _is_rate_limited_error(err_msg):
+                    return None, True
         repo_node = ((payload.get("data") or {}).get("repository")) or {}
         default_ref = repo_node.get("defaultBranchRef") or {}
         main_commits = (

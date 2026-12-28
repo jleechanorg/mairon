@@ -171,7 +171,7 @@ def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
             continue
         seat_raw = rec.get("verified_at") if rec.get("verified_at") is not None else rec.get("updated_at")
         seat_ts = parse_iso_utc(seat_raw) if seat_raw is not None else top_ts
-        if seat_ts is None or (now - seat_ts) > max_age:
+        if seat_ts is None or not timedelta(0) <= now - seat_ts <= max_age:
             continue
         out[name] = state
     return out
@@ -187,6 +187,21 @@ def _watchdog_check_tailscale(runner: Runner = subprocess.run) -> tuple[list[str
             sys.path.insert(0, scripts_dir)
         from mairon_watchdog import check_tailscale as wd_check_tailscale
     return wd_check_tailscale(runner=runner)
+
+
+def cloud_tailscale(path: Path, now: datetime, runner: Runner) -> tuple[list[str], str]:
+    """Share the watchdog sample for one Cloud-Sat interval, including negative results."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        checked = parse_iso_utc(doc["checked_at"])
+        status = doc["checks"]["tailscale"]
+        codes = [a for a in doc["alerts"] if isinstance(a, str) and a.startswith("tailscale_")]
+        if checked and timedelta(0) <= now - checked <= timedelta(minutes=10):
+            if (status == "ok" and not codes) or (codes and status != "ok"):
+                return codes, status
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return _watchdog_check_tailscale(runner=runner)
 
 
 def check_tailscale(runner: Runner = subprocess.run) -> bool:
@@ -442,23 +457,29 @@ def build_snapshot(
     for name in ("G1", "G2", "G3"):
         rec = receipts.get(name)
         ts = parse_iso_utc(rec.get("time")) if isinstance(rec, dict) else None
-        fresh_gemini[name] = ts is not None and (now - ts) <= timedelta(minutes=receipt_max_age_min)
+        fresh_gemini[name] = ts is not None and timedelta(0) <= now - ts <= timedelta(minutes=receipt_max_age_min)
     dot_hbs = dot_hbs or {}
     seats = seats.copy()
+    for alias in fresh_gemini:
+        seats.setdefault(alias, "UNVERIFIED")
     for _, dot_seat in BABYSIT_DOT_ACCOUNTS:
         seats.setdefault(dot_seat, "UNVERIFIED")
     for name, state in sorted(seats.items()):
         rec = receipts.get(name) if name in ("G1", "G2", "G3") else None
-        if isinstance(rec, dict):
-            if not fresh_gemini.get(name, False):
+        if name in fresh_gemini:
+            if not fresh_gemini[name] or rec.get("action") == "unverified" or rec.get("active") is None:
                 state = "UNVERIFIED"
-            elif rec.get("action") != "unverified":
+            else:
                 remaining = rec.get("needsApprovalRemaining") or 0
                 progressing = rec.get("activeProgressing") or 0
                 if isinstance(remaining, int) and remaining > 0:
                     state = "BUSY_BLOCKED"
+                elif rec.get("approvalAction") == "unverified":
+                    state = "UNVERIFIED"
                 elif isinstance(progressing, int) and progressing > 0:
                     state = "HEALTHY"
+                elif rec.get("active") == 0:
+                    state = "IDLE"
         seat_map[name] = {"s": state, "fb": "local"}
         if name in dot_hbs:
             seat_map[name]["hb"] = dot_hbs[name]
@@ -730,6 +751,9 @@ def run_once(
                     file=sys.stderr,
                 )
 
+    # Helper calls can span minutes. Timestamp the actual snapshot.
+    if now is None:
+        ts = datetime.now(timezone.utc)
     cloud_path = orch_dir / "cloud.json"
     previous_alerts = load_previous_alerts(cloud_path)
     approved_until = read_approved_until(gemini_dir / "config.json")
@@ -744,7 +768,7 @@ def run_once(
         audit_log, orch_dir / CHAT_RELAY_LOG, seats, ts, runner=runner, babysit_dir=babysit_dir
     ).items():
         seats[name] = state
-    ts_alerts, _ = _watchdog_check_tailscale(runner=runner)
+    ts_alerts, _ = cloud_tailscale(orch_dir / "watchdog.json", ts, runner)
     tailscale_ok = not ts_alerts
     launchd = check_launchd(runner)
     alerts = receipt_alerts(receipts, ts)
@@ -752,6 +776,9 @@ def run_once(
     for _, dot_seat in BABYSIT_DOT_ACCOUNTS:
         if dot_seat not in dot_hbs:
             alerts.append(f"{dot_seat}:heartbeat_missing")
+    for name, state in live.items():
+        if state == "QUOTA_EXHAUSTED":
+            alerts.append(f"{name}:quota_exhausted")
     alerts.extend(dot_door_stale_alerts(audit_log, ts))
     alerts.extend(ts_alerts)
     for short, status in launchd.items():

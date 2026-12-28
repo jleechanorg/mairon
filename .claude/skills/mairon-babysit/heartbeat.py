@@ -1,4 +1,5 @@
 """Collect one private, seat-bound heartbeat per UTC hour. No task dispatch."""
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime as dt
 import json
 import os
@@ -84,7 +85,7 @@ def tagged_context(text, tag, max_receipts=4, context_before=160, receipt_chars=
     return '\n[receipt context]\n'.join(excerpts)
 
 
-def dot(account, expected, tag, path):
+def dot(account, expected, tag, path, notes):
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', account) or not expected:
         raise RuntimeError("missing private seat binding")
 
@@ -102,12 +103,12 @@ def dot(account, expected, tag, path):
             raise
         time.sleep(15)
         page = read()
-    print("Prior activity:", clean(page)[-420:], flush=True)
+    notes.append("Prior activity: " + clean(page)[-420:])
     if not STATUS and tag not in page and not path.exists():
         with path.open("x") as f:
             f.write(dot_request(tag))
         _, rc = call(DOT, "--account", account, "send-once", path.resolve())
-        print("send-once exit", rc, flush=True)
+        notes.append(f"send-once exit {rc}")
         page = read()
     if tag not in page:
         return "UNVERIFIED request missing, no resend"
@@ -229,6 +230,30 @@ def instinct(tag, path):
     return classify_instinct_receipt(reply, rc, ident, send_error=send_error)
 
 
+def collect_seats(state, hour, accounts, bindings):
+    def collect(account):
+        tag = f"MB-{hour}-{account or 'Instinct'}"
+        notes = [tag]
+        try:
+            path = Path(tag + ".request")
+            if account == "jleechan":
+                # Respect the coordinator's explicit jlc-mini profile hold.
+                ledger = state.parent / "mairon-orch/p1.json"
+                holds = json.loads(ledger.read_text()).get("holds", []) if ledger.exists() else []
+                if "jlc-mini:DOT_STORE_REBUILD" in holds:
+                    raise RuntimeError("DOT_STORE_REBUILD hold")
+            notes.append(dot(account, bindings.get(account), tag, path, notes) if account else
+                         instinct(tag, path))
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
+            notes.append("UNVERIFIED " + (str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__))
+        return "\n".join(notes)
+
+    # One call per independent profile. Publish complete sections in completion order.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for result in as_completed([pool.submit(collect, a) for a in [*accounts, None]]):
+            print(result.result(), flush=True)
+
+
 def main():
     os.umask(0o077)
     state = HOME / ".local/state/mairon-babysit"
@@ -264,17 +289,7 @@ def main():
     except (OSError, ValueError, KeyError):
         print("Dots UNVERIFIED missing account configuration")
         accounts = {}
-    for account in [*accounts, None]:
-        seat = account or "Instinct"
-        tag = f"MB-{hour}-{seat}"
-        print(tag, flush=True)
-        try:
-            path = Path(tag + ".request")
-            print(dot(account, bindings.get(account), tag, path) if account else
-                  instinct(tag, path), flush=True)
-        except (ValueError, OSError, RuntimeError) as exc:
-            print("UNVERIFIED", str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__)
-
+    collect_seats(state, hour, accounts, bindings)
 
     from muse import heartbeat
     tag = f"MB-{hour}-Muse"

@@ -8,7 +8,16 @@ import fs from 'node:fs';
 import {execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
 const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
-const runAside=(args)=>{for(let i=0;;i++){try{return run('aside',args,{encoding:'utf8',timeout:150000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});}catch(e){if(i>0||e?.code!=='ETIMEDOUT')throw e;}}};
+const runAside=(args,cfg,code)=>{
+ const attempt=settings=>run('aside',[...args,'var cfg='+JSON.stringify(settings)+';'+code],
+   {encoding:'utf8',timeout:150000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});
+ try{return attempt(cfg);}
+ catch(e){
+  if(e?.code!=='ETIMEDOUT')throw e;
+  // A timed-out command may already have sent a prompt or confirmed a card.
+  return attempt({...cfg,fill:false,approveDryRun:true,cliProbe:null,recovery:true});
+ }
+};
 const focus=()=>{try{const asn=run('lsappinfo',['front'],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();if(asn){const m=run('lsappinfo',['info','-only','name',asn],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).match(/"([^"]+)"/);if(m&&m[1])return m[1].trim();}}catch{}try{const v=run('osascript',['-e','tell application "System Events" to get name of first application process whose frontmost is true'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();if(v)return v;}catch{}return null;};
 const CLI_PROBES='gh auth status; gcloud auth list; bq ls --max_results=1 --project_id=worldarchitecture-ai; gcloud firestore databases list --project=worldarchitecture-ai; gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai';
 const cliTag=(alias,ms)=>'CLI-HB-'+new Date(ms).toISOString().slice(0,13).replace(/[-:]/g,'')+'-'+alias;
@@ -33,13 +42,13 @@ for(const agent of base.agents){
   const before=focus();
   const marker=agent.alias+'-REFILL-'+slot;
   const last=fs.existsSync(agent.alias+'.sent')?Number(fs.readFileSync(agent.alias+'.sent','utf8')):0;
-  const fill=process.argv.includes('--fill')&&!agent.observe_only&&now-last>=600000;
+  const fill=!process.argv.includes('--observe-only')&&process.argv.includes('--fill')&&!agent.observe_only&&now-last>=600000;
   const lastCliHour=fs.existsSync(agent.alias+'.cli-hb')?Number(fs.readFileSync(agent.alias+'.cli-hb','utf8')):0;
-  const wantCli=!agent.observe_only&&hourSlot>lastCliHour;
+  const wantCli=!process.argv.includes('--observe-only')&&!agent.observe_only&&hourSlot>lastCliHour;
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
-  const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
-  const output=runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile,'var cfg='+JSON.stringify(cfg)+';'+code]);
+  const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:process.argv.includes('--observe-only')||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
+  const output=runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
   r=JSON.parse(row);
   if(r.agent!==agent.alias)throw Error();
@@ -47,7 +56,7 @@ for(const agent of base.agents){
   if(['sent','already sent','uncertain'].includes(r.cliProbeAction)){fs.writeFileSync(agent.alias+'.cli-hb',String(hourSlot));r.cliProbeVerified=false;}
   const after=before?focus():null;
   if(before&&after){if(before!==after||!r.focusPreserved)r.focusPreserved=false;}else{r.osFocus='unavailable';}
- }catch(e){r.action='unverified';r.err=String(e?.message||e).replace(/\s+/g,' ').slice(0,160);}
+ }catch(e){r.action='unverified';r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':'aside_probe_failed';}
  const line=JSON.stringify({time:new Date().toISOString(),...r});
  console.log(line);fs.appendFileSync('receipts.jsonl',line+'\n');
  if(r.focusPreserved===false)break;

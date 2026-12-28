@@ -428,7 +428,7 @@ test("plist template uses @HOME@ placeholders and contains no personal paths or 
 });
 
 test("install.sh idempotently symlinks scripts, backs up existing files, and renders plist without launchctl", () => {
-  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "gemini-activity-install-"));
+  const tmpHome = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "gemini-activity-install-"));
   try {
     const scriptsDir = path.join(tmpHome, ".claude", "skills", "gemini-agent", "scripts");
     fs.mkdirSync(scriptsDir, { recursive: true });
@@ -923,9 +923,9 @@ test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)
   assert.equal(receipt.approvalAction, "approved");
 });
 
-test("check.sh retries aside repl once on ETIMEDOUT with 150s per-attempt timeout", () => {
+test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-attempt timeout", () => {
   const checkSh = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
-  const match = checkSh.match(/^(const runAside=.*?;)$/m);
+  const match = checkSh.match(/(const runAside=[\s\S]*?\n};)/);
   assert.ok(match, "expected runAside helper in check.sh");
   assert.match(checkSh, /const output=runAside\(\['repl',/);
   assert.doesNotMatch(checkSh, /timeout:330000/);
@@ -944,9 +944,12 @@ test("check.sh retries aside repl once on ETIMEDOUT with 150s per-attempt timeou
     }
     return "ACTIVITY_RECEIPT {\"agent\":\"G1\",\"active\":3,\"action\":\"observe\"}\n";
   });
-  const out = runAside1(["repl", "code"]);
+  const out = runAside1(["repl"],{fill:true,approveDryRun:false,cliProbe:{tag:"ping"}},"code");
   assert.match(out, /ACTIVITY_RECEIPT/);
   assert.equal(calls1.length, 2);
+  assert.match(calls1[0].args.at(-1), /"fill":true/);
+  const retry = JSON.parse(calls1[1].args.at(-1).slice(8, -5));
+  assert.deepEqual(retry, {fill:false,approveDryRun:true,cliProbe:null,recovery:true});
   assert.equal(calls1[0].cmd, "aside");
   assert.equal(calls1[0].opts.timeout, 150000);
   assert.equal(calls1[1].opts.timeout, 150000);

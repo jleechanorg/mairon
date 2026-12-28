@@ -160,4 +160,15 @@ var sendCliProbe=async(r)=>{
 };
 var receipt=await inspect();
 if(receipt.action!=='unverified')receipt=await sendCliProbe(receipt);
+if(cfg.recovery)receipt.recovery='read_only_after_timeout';
+if(receipt.action==='sent'&&await same()){
+ const sent=receipt;
+ await tab.reload({waitUntil:'domcontentloaded'});
+ await sleep(6900);
+ cfg={...cfg,fill:false,approveDryRun:true,cliProbe:null};
+ const observed=await inspect();
+ receipt={...observed,marker:sent.marker,refillSent:true,activeBefore:sent.active,
+   action:observed.action==='unverified'?'unverified':'sent',
+   markerVerified:await same()&&await tab.evaluate(m=>document.body.innerText.includes(m),sent.marker)};
+}
 console.log('ACTIVITY_RECEIPT '+JSON.stringify({...receipt,focusPreserved:before===await sel()}));

@@ -21,6 +21,21 @@ class TestHeartbeatCliProbes(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "transport timeout"):
                 hb.call("dot")
 
+    def test_held_profile_skipped_and_slow_peer_does_not_delay_print(self):
+        import tempfile, threading
+        hb, printed = load_heartbeat(), threading.Event()
+        def probe(account, *args):
+            if account == "worldarchitect":
+                self.assertTrue(printed.wait(5))
+            return account
+        with tempfile.TemporaryDirectory() as d, patch.object(hb, "dot", side_effect=probe) as dot, patch.object(hb, "instinct", return_value="ok"):
+            ledger = Path(d) / "mairon-orch/p1.json"
+            ledger.parent.mkdir()
+            ledger.write_text('{"holds":["jlc-mini:DOT_STORE_REBUILD"]}')
+            with patch("builtins.print", side_effect=lambda line, **kw: printed.set() if line.endswith("\ntest") else None):
+                hb.collect_seats(Path(d)/"slots", "20261228T06", ["jleechan", "worldarchitect", "test"], {})
+            self.assertCountEqual([call.args[0] for call in dot.call_args_list], ["worldarchitect", "test"])
+
     EXPECTED_CMDS = (
         "gh auth status",
         "gcloud auth list",

@@ -21,19 +21,32 @@ class TestHeartbeatCliProbes(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "transport timeout"):
                 hb.call("dot")
 
-    def test_held_profile_skipped_and_slow_peer_does_not_delay_print(self):
-        import tempfile, threading
-        hb, printed = load_heartbeat(), threading.Event()
+    def test_dot_profiles_are_serialized_not_concurrent(self):
+        import tempfile, threading, time
+        hb = load_heartbeat()
+        active, max_active, lock = [0], [0], threading.Lock()
         def probe(account, *args):
-            if account == "worldarchitect":
-                self.assertTrue(printed.wait(5))
+            with lock:
+                active[0] += 1
+                max_active[0] = max(max_active[0], active[0])
+            time.sleep(0.05)
+            with lock:
+                active[0] -= 1
+            return account
+        with tempfile.TemporaryDirectory() as d, patch.object(hb, "dot", side_effect=probe), patch.object(hb, "instinct", return_value="ok"):
+            hb.collect_seats(Path(d)/"slots", "20261228T06", ["jleechan", "worldarchitect", "test"], {})
+        self.assertEqual(max_active[0], 1)
+
+    def test_held_profile_skipped(self):
+        import tempfile, threading
+        hb = load_heartbeat()
+        def probe(account, *args):
             return account
         with tempfile.TemporaryDirectory() as d, patch.object(hb, "dot", side_effect=probe) as dot, patch.object(hb, "instinct", return_value="ok"):
             ledger = Path(d) / "mairon-orch/p1.json"
             ledger.parent.mkdir()
             ledger.write_text('{"holds":["jlc-mini:DOT_STORE_REBUILD"]}')
-            with patch("builtins.print", side_effect=lambda line, **kw: printed.set() if line.endswith("\ntest") else None):
-                hb.collect_seats(Path(d)/"slots", "20261228T06", ["jleechan", "worldarchitect", "test"], {})
+            hb.collect_seats(Path(d)/"slots", "20261228T06", ["jleechan", "worldarchitect", "test"], {})
             self.assertCountEqual([call.args[0] for call in dot.call_args_list], ["worldarchitect", "test"])
 
     EXPECTED_CMDS = (

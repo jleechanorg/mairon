@@ -1,5 +1,5 @@
 """Collect one private, seat-bound heartbeat per UTC hour. No task dispatch."""
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import json
 import os
@@ -248,10 +248,15 @@ def collect_seats(state, hour, accounts, bindings):
             notes.append("UNVERIFIED " + (str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__))
         return "\n".join(notes)
 
-    # One call per independent profile. Publish complete sections in completion order.
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        for result in as_completed([pool.submit(collect, a) for a in [*accounts, None]]):
-            print(result.result(), flush=True)
+    # Serialize Dot profiles: concurrent dot.sh Chrome launches collide
+    # (DOT_CHROME_UNAVAILABLE), so run Dot accounts one at a time. Instinct is a
+    # separate relay and can run alongside the serial Dot loop.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        instinct_future = pool.submit(collect, None)
+        for account in accounts:
+            if account:
+                print(collect(account), flush=True)
+        print(instinct_future.result(), flush=True)
 
 
 def main():

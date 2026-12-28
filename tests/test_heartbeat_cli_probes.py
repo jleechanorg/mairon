@@ -1,7 +1,6 @@
 """Unit checks for Dot hourly Tailscale + read-only Google/GH CLI heartbeat probes."""
-import importlib.util
+import contextlib, importlib.util, io, json, tempfile, threading, time, unittest
 from pathlib import Path
-import unittest
 from unittest.mock import patch
 
 
@@ -22,27 +21,19 @@ class TestHeartbeatCliProbes(unittest.TestCase):
                 hb.call("dot")
 
     def test_dot_profiles_are_serialized_not_concurrent(self):
-        import tempfile, threading, time
-        hb = load_heartbeat()
-        active, max_active, lock = [0], [0], threading.Lock()
+        hb, active, max_active, lock = load_heartbeat(), [0], [0], threading.Lock()
         def probe(account, *args):
-            with lock:
-                active[0] += 1
-                max_active[0] = max(max_active[0], active[0])
+            with lock: active[0] += 1; max_active[0] = max(max_active[0], active[0])
             time.sleep(0.05)
-            with lock:
-                active[0] -= 1
+            with lock: active[0] -= 1
             return account
         with tempfile.TemporaryDirectory() as d, patch.object(hb, "dot", side_effect=probe), patch.object(hb, "instinct", return_value="ok"):
             hb.collect_seats(Path(d)/"slots", "20261228T06", ["jleechan", "worldarchitect", "test"], {})
         self.assertEqual(max_active[0], 1)
 
     def test_held_profile_skipped(self):
-        import tempfile, threading
         hb = load_heartbeat()
-        def probe(account, *args):
-            return account
-        with tempfile.TemporaryDirectory() as d, patch.object(hb, "dot", side_effect=probe) as dot, patch.object(hb, "instinct", return_value="ok"):
+        with tempfile.TemporaryDirectory() as d, patch.object(hb, "dot", side_effect=lambda a, *_: a) as dot, patch.object(hb, "instinct", return_value="ok"):
             ledger = Path(d) / "mairon-orch/p1.json"
             ledger.parent.mkdir()
             ledger.write_text('{"holds":["jlc-mini:DOT_STORE_REBUILD"]}')
@@ -60,14 +51,12 @@ class TestHeartbeatCliProbes(unittest.TestCase):
     def test_dot_request_includes_tailscale_and_all_cli_probes(self):
         hb = load_heartbeat()
         msg = hb.dot_request("MB-20261222T23-worldarchitect")
-        self.assertIn("MB-20261222T23-worldarchitect", msg)
-        self.assertIn("Tailscale POST /exec", msg)
-        self.assertIn("Mac then Ubuntu", msg)
-        self.assertIn("NO secrets/tokens", msg)
-        self.assertIn("not inside your container", msg)
-        self.assertIn("via your existing authorized Tailscale POST /exec Mac door", msg)
-        for cmd in self.EXPECTED_CMDS:
-            self.assertIn(cmd, msg)
+        for expected in (
+            "MB-20261222T23-worldarchitect", "Tailscale POST /exec", "Mac then Ubuntu",
+            "NO secrets/tokens", "not inside your container",
+            "via your existing authorized Tailscale POST /exec Mac door", *self.EXPECTED_CMDS,
+        ):
+            self.assertIn(expected, msg)
 
     def test_base_request_remains_tailscale_only(self):
         hb = load_heartbeat()
@@ -79,10 +68,7 @@ class TestHeartbeatCliProbes(unittest.TestCase):
         hb = load_heartbeat()
         sample = (
             "ok ghp_1234567890abcdef gho_abcdef1234567890 ya29.abc-DEF_123 "
-            "https://example.com/secret user@example.com\n"
-            "Bearer abcdef\n"
-            "API_KEY=xyz\n"
-            "exit=0"
+            "https://example.com/secret user@example.com\nBearer abcdef\nAPI_KEY=xyz\nexit=0"
         )
         cleaned = hb.clean(sample)
         for leak in ("ghp_", "gho_", "ya29.", "example.com", "user@example.com", "Bearer", "API_KEY"):
@@ -90,7 +76,6 @@ class TestHeartbeatCliProbes(unittest.TestCase):
         self.assertIn("exit=0", cleaned)
 
     def test_instinct_404_stays_unverified_until_matching_ack(self):
-        import json, tempfile
         hb = load_heartbeat()
         ident = "341d1960-fae2-4ff0-94c1-4fdd3b5176f0"
         miss = json.dumps({"id": ident, "lane": "instinct", "delivery": "unverified", "http": 404, "error": "message not found"})
@@ -115,7 +100,6 @@ class TestHeartbeatCliProbes(unittest.TestCase):
                 self.assertIn("send_error=exit_1", hb.instinct("MB-20261226T22-Instinct", req))
 
     def test_account_hourly_slots_absent_and_unresolved(self):
-        import json, tempfile
         hb = load_heartbeat()
         hours = [f"20261226T{h:02d}" for h in range(24)]
         with tempfile.TemporaryDirectory() as d:
@@ -137,7 +121,6 @@ class TestHeartbeatCliProbes(unittest.TestCase):
                     (slot / "completed").write_text("done\n")
             summary = hb.account_hourly_slots(root, hours)
             with patch.object(hb, "HOME", home), patch.object(hb.sys, "argv", ["heartbeat.py", "slots", *hours[:2]]):
-                import io, contextlib
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
                     hb.main()

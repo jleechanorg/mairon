@@ -30,7 +30,7 @@
 
 ## Steering cmux surfaces
 
-Use `/cmux-steer` for all surfaces, including `coord`. Ask `coord` to parallelize new work with existing assignments. Verify the workspace and surface, wait for an idle composer and preserve drafts. Send the instruction and explicitly press Enter once. Re-read that same surface after 5–15 seconds and verify a task-specific acknowledgment or first action. A transport receipt, queued input or unrelated spinner does not prove pickup.
+Use `/cmux-steer` for all surfaces, including `coord`. Ask `coord` to parallelize new work with existing assignments. Verify the workspace and surface, wait for an idle composer and preserve drafts. Send the instruction and explicitly press Enter once. Re-read that same surface after 5–15 seconds and record an acknowledgment as receipt only. Verify an actual task-specific action before reporting that work started. A transport receipt, queued input or unrelated spinner does not prove pickup.
 If only your exact unsent text remains, account for terminal wrapping and follow the skill’s one-Enter recovery. Check again. If ownership or submission is uncertain, report it without resending. Never press Enter on an unrelated draft, shell or approval prompt.
 
 ## Max-LOC guardrails per area (Jeffrey, 2026-12-25 1:43 PM PT)

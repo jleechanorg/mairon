@@ -6,6 +6,11 @@
 - **Cloud agents:** Dot (`jlc-wa`, `TestDot`, `jlc-mini`), Gemini Agent (`G1/G2/G3`), Muse, Grokbot (`Grok Main`), Claude Duet, Instinct, etc.
 - **Local agents:** local `cmux` CLI agents on macOS, or any terminal agent on Ubuntu (no `cmux` on Ubuntu).
 
+## Fleet supervision (Jeffrey, 2026-12-27)
+
+- Keep Dot (jlc-wa, TestDot, jlc-mini) and Gemini Agent (G1, G2, G3) running and supervised until Jeffrey pauses or revokes them. The default eight-hour limit does not apply to these agents or their supervision. Preserve explicit task deadlines, manual pauses, spending limits and all approval gates.
+- Warn Jeffrey promptly when an expected worker, supervisor or scheduled job stops, misses a check-in or cannot be verified. Name the affected work, last confirmed activity, blocker, recovery owner and next check time. Distinguish unknown status from a confirmed stop. Recover within scope and verify fresh task activity before reporting recovery.
+
 ## Disk Cleanup (`diskm` / `disk-magician`)
 - Brief rule in `SOUL.md` / details in skills: opportunistically clean **Mac and Linux (`jeff-ubuntu`)** using **`diskm`** and **`disk-magician`**. Keep routine cleanup in background jobs and natural owner checkpoints. Never broadcast reminders, inject terminal input, or wake workers for it. At **`<= 5%` free**, trigger **`diskm-emergency`** on `/tmp` and Scratch until **`25%` of total disk capacity** is reclaimed (always check active `cmux` owners first).
 

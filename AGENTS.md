@@ -7,7 +7,7 @@
 - **Local agents:** local `cmux` CLI agents on macOS, or any terminal agent on Ubuntu (no `cmux` on Ubuntu).
 
 ## Disk Cleanup (`diskm` / `disk-magician`)
-- Brief rule in `SOUL.md` / details in skills: opportunistically clean **Mac and Linux (`jeff-ubuntu`)** using **`diskm`** and **`disk-magician`**. At **`<= 5%` free**, trigger **`diskm-emergency`** on `/tmp` and Scratch until **`25%` of total disk capacity** is reclaimed (always check active `cmux` owners first).
+- Brief rule in `SOUL.md` / details in skills: opportunistically clean **Mac and Linux (`jeff-ubuntu`)** using **`diskm`** and **`disk-magician`**. Keep routine cleanup in background jobs and natural owner checkpoints. Never broadcast reminders, inject terminal input, or wake workers for it. At **`<= 5%` free**, trigger **`diskm-emergency`** on `/tmp` and Scratch until **`25%` of total disk capacity** is reclaimed (always check active `cmux` owners first).
 
 ## Skill Hygiene & Size Limits
 - Target **`<= 300` lines** per `SKILL.md` (extract large references/scripts into sibling files; anti-bloat CI guard + model-version metadata tracked in **`bd-mcpp`**).

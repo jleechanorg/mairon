@@ -23,6 +23,7 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 4. **Holds stay intact.** Never auto-approve payment/billing writes, prod deploys, force pushes, destructive deletes, secret/credential changes, or physical 2FA/passkeys.
 5. **Proof over ACKs.** Count a steer as working only when a real artifact appears (branch SHA, PR comment, test output, or `nudgeSentCount` increment + cleared composer). ACKs alone never prove execution.
 6. **Remind cloud agents to push every 5 minutes.** Cloud VM local disk is not stable/persistent — every cloud dispatch and `nudgeAssignments` steer MUST instruct the agent to commit and push in-progress work to its own remote branch every 5 minutes (WIP commits are fine; never force-push).
+7. **Disk cleanup stays quiet and parallel.** Routine `diskm` maintenance uses existing scheduled jobs and owner checkpoints. It must not send inbox prompts, type into terminals, press Enter, wake, restart, or renew a worker. Preserve emergency disk recovery and its existing authority. Workers may check and clean their own eligible outputs at a natural checkpoint without pausing authorized work.
 
 ---
 
@@ -33,7 +34,7 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 2. **Inspect before sending** (2 samples 20–30s apart before calling a seat idle):
    `CMUX_QUIET=1 cmux capture-pane --workspace <ws> --surface <sf> --scrollback --lines 1500`.
    Preserve drafts and unanswered dialogs.
-3. **Send one literal line + Enter** (for briefs >200 chars, write a file under `~/.local/state/mairon-orch/dispatches/` and send a pointer):
+3. **Use one message channel.** Wait for a busy Codex surface to finish. Never queue a follow-up or type into a working terminal. Send a direct terminal line with Enter only after two unchanged samples prove the terminal is idle and no task, draft, dialog, queued follow-up, or goal is active. For briefs >200 chars, write a file under `~/.local/state/mairon-orch/dispatches/` and send a pointer through that same channel:
    - Agent-to-agent queue: `CMUX_QUIET=1 cmux agent message <sf> --from "<role>" "<one-line message>"`
    - Direct terminal steer: `CMUX_QUIET=1 cmux send --workspace <ws> --surface <sf> -- "<one-line>" && CMUX_QUIET=1 cmux send-key --workspace <ws> --surface <sf> enter`
 4. **Verify echo-back** 5–15s later via `cmux read-screen` (distinguish queued vs new turn vs first tool action).

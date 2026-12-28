@@ -744,5 +744,21 @@ class MaironWatchdogTests(unittest.TestCase):
         self.assertEqual(wd._inspect_cycle_run("4h", err_run, self.now)["quota"]["reset_at"], "2026-12-29T03:00:00Z")
 
 
+
+    def test_check_orch_file_parked_skips_stale_alert(self) -> None:
+        p = Path(self.tmp.name) / "p1.json"
+        p.write_text(
+            json.dumps(
+                {
+                    "updated_at": (self.now - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "parked": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        alerts, age = wd.check_orch_file("p1", p, self.now)
+        self.assertEqual(alerts, [])
+        self.assertEqual(age, 180)
+
 if __name__ == "__main__":
     unittest.main()

@@ -683,6 +683,8 @@ def check_orch_file(
         except OSError:
             return [f"orch_invalid:{name}"], None
     age_min = max(0, int((now - ts).total_seconds() // 60))
+    if data.get("parked") is True:
+        return [], age_min
     if now - ts > timedelta(minutes=max_age_minutes):
         return [f"orch_stale:{name}"], age_min
     return [], age_min

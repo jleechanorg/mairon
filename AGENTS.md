@@ -28,8 +28,10 @@
 - **`worldai_2d` Godot runs:** cloud agents run Godot imports, tests, and rendered captures on the operator's Mac or Linux host over the configured Tailscale `POST /exec` gateway, not GitHub Actions CI. Godot CI was turned off and removed from `worldai_2d`. An exact-head Mac/Linux Tailscale Godot pass satisfies verification.
 - **Standing TestFlight approval (Jeffrey, 2026-12-18 5:06 PM PT).** TestFlight builds and uploads for `jleechanorg/ai_pet` and `jleechanorg/mairon` have standing approval and need no per-upload approval. WorldAI App Store/TestFlight distribution remains gated.
 
-## Steering `coord`
-- **Force-submit steers to `coord` and parallelize (Jeffrey, 2026-12-24 1:24 PM PT).** Steering `coord` sometimes sits pending for a long time, especially on Cursor CLI, which holds queued follow-ups. When steering `coord`, always force-submit the steer (send the text and press Enter so it is submitted, not left queued as a pending follow-up), and always tell `coord` explicitly to parallelize the new steer with its existing in-flight work, never to drop or abort what it is already doing. Exception: never clobber a half-typed human line if Jeffrey is actively typing in the prompt box; otherwise force-submit with the explicit "parallelize with existing work" instruction.
+## Steering cmux surfaces
+
+Use `/cmux-steer` for all surfaces, including `coord`. Ask `coord` to parallelize new work with existing assignments. Verify the workspace and surface, wait for an idle composer and preserve drafts. Send the instruction and explicitly press Enter once. Re-read that same surface after 5–15 seconds and verify a task-specific acknowledgment or first action. A transport receipt, queued input or unrelated spinner does not prove pickup.
+If only your exact unsent text remains, account for terminal wrapping and follow the skill’s one-Enter recovery. Check again. If ownership or submission is uncertain, report it without resending. Never press Enter on an unrelated draft, shell or approval prompt.
 
 ## Max-LOC guardrails per area (Jeffrey, 2026-12-25 1:43 PM PT)
 

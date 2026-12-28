@@ -162,13 +162,14 @@ class RunOnceTests(unittest.TestCase):
                 self.assertEqual(first["seats"][seat]["s"], "UNVERIFIED")
                 self.assertIn(f"{seat}:heartbeat_missing", first["alerts"])
             for hour, accounts in [(20, [("worldarchitect", "Seat: jlc-wa"),
-                                         ("test", "Seat: TestDot"), ("jleechan", "jlc-mini — offline")]),
+                                         ("test", "Seat TestDot | BLOCKED")]),
                                    (21, [("test", "seat: TestDot")])]:
                 slot = slots / f"20261227T{hour}"
                 slot.mkdir(parents=True)
                 (slot / "follow").write_text("".join(
                     f"MB-{slot.name}-{a}\nPrior activity: ok\nMB-{slot.name}-{a} | {reply}\n"
                     for a, reply in accounts))
+            (slots / "20261227T20/receipts").write_text("MB-20261227T20-jleechan\nMB-20261227T20-jleechan · jlc-mini | 20:53Z\n")
             for hour, minute in [(20, 55), (21, 5)]:
                 fresh = tick(hour, minute)
                 for seat in ("TestDot", "jlc-wa", "jlc-mini"):
@@ -187,6 +188,7 @@ class RunOnceTests(unittest.TestCase):
                 "MB-20261227T20-test\nFrom Codex health MB-20261227T20-test\n"
                 "MB-20261227T20-worldarchitect | Seat: jlc-wa\n"
                 "MB-20261227T20-test | Seat: jlc-mini\n")
+            (slot / "receipts").write_text("MB-20261227T20-test | Seat TestDot\n")
             now = datetime(2026, 12, 27, 21, 0, tzinfo=timezone.utc)
             self.assertEqual(cs.dot_heartbeats(Path(d), now), {})
 

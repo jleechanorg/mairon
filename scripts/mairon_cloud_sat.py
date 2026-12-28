@@ -320,19 +320,24 @@ def dot_heartbeats(babysit_dir: Path, now: datetime) -> dict[str, str]:
         if now - scheduled > timedelta(minutes=DOT_HEARTBEAT_MAX_AGE_MIN):
             break
         slot = scheduled.strftime("%Y%m%dT%H")
-        try:
-            lines = (babysit_dir / slot / "follow").read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeError):
-            continue
         headers = {f"MB-{slot}-{account}": seat for account, seat in BABYSIT_DOT_ACCOUNTS}
-        header = None
-        for line in lines:
-            if re.fullmatch(r"MB-\d{8}T\d{2}-[A-Za-z0-9_-]+", line.strip()):
-                header = line.strip()
-            seat = headers.get(header)
-            if seat and re.match(rf"^{header}\s*\|\s*(?:Seat:\s*)?{re.escape(seat)}(?=$|\s|[—|])",
-                                 line, re.IGNORECASE):
-                found.setdefault(seat, slot)
+        for filename in ("follow", "receipts"):
+            try:
+                lines = (babysit_dir / slot / filename).read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeError):
+                continue
+            header = None
+            for line in lines:
+                if re.fullmatch(r"MB-\d{8}T\d{2}-[A-Za-z0-9_-]+", line.strip()):
+                    header = line.strip()
+                seat = headers.get(header)
+                if not seat:
+                    continue
+                if re.match(
+                    rf"^{re.escape(header)}\s*[|·]\s*(?:seat(?:\s*:\s*|\s+))?"
+                    rf"{re.escape(seat)}(?=$|\s|[|·—])", line, re.IGNORECASE,
+                ):
+                    found.setdefault(seat, slot)
     return found
 
 

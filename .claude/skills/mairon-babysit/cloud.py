@@ -75,19 +75,37 @@ def health_context() -> dict:
     at, rows = utc(routine.get("at")), routine.get("comparisons")
     comparisons = None
     if at and isinstance(rows, list):
-        proofs, actions, ages = Counter(), Counter(), Counter()
-        for row in rows:
+        proofs, actions, ages, recent = Counter(), Counter(), Counter(), Counter()
+        details = []
+        for index, row in enumerate(rows):
             row = row if isinstance(row, dict) else {}
             proof, action = row.get("proof"), row.get("action")
             if proof not in ("matched", "missing", "conflict", "unbound"):
                 proof = "unknown"
-                sent = utc(row.get("sent_at"))
-                age = (at - sent).total_seconds() if sent and sent <= at else None
+            sent = utc(row.get("sent_at"))
+            age = (at - sent).total_seconds() if sent and sent <= at else None
+            if age is not None and age < 3600:
+                recent[proof] += 1
+            if proof == "unknown":
                 ages["time_unknown" if age is None else "last_60_min" if age < 3600 else "older"] += 1
             proofs[proof] += 1
             if action in ("inspect_now", "inspect_route", "verify_outcome", "respect_hold", "wait_for_check"):
                 actions[action] += 1
-        comparisons = dict(count=len(rows), proof=proofs, actions=actions, unknown_dispatch_age=ages)
+            else:
+                action = None
+            if proof != "unknown" or (age is not None and age < 3600):
+                item = {"index": index, "proof": proof, "action": action}
+                for key in ("id", "owner", "seat"):
+                    value = row.get(key)
+                    if isinstance(value, str) and len(value) <= 96 and re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", value):
+                        item[key] = value
+                if proof == "matched" and row.get("outcome") in ("approved", "withheld", "delivered"):
+                    item["outcome"] = row["outcome"]
+                if type(row.get("check")) is int and row["check"] >= 0:
+                    item["check_unix_minutes"] = row["check"]
+                details.append(item)
+        comparisons = dict(count=len(rows), proof=proofs, actions=actions,
+                           last_60_min_proof=recent, unknown_dispatch_age=ages, details=details[-20:])
     return {
         "cloud_at": utc(cloud.get("updated_at")), "tailscale_ok": flag(cloud.get("tailscale_ok")),
         "dot_door_ok": flag(cloud.get("dot_door_ok")),

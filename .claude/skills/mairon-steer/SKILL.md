@@ -50,7 +50,7 @@ Use `aside repl --account <uN> [--profile <uuid>]` (run `aside account list` fir
 |---|---|---|
 | **G1 / G2 / G3** | `u2` / `u4` via `~/.local/state/gemini-agent/config.json` (`https://gemini.google.com/agent`) | Check `receipts.jsonl` and inline `Allow` cards (never `Always allow`). |
 | **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `dot.sh --account <worldarchitect|jleechan|test>` in the dedicated Dot profile on Mac | One-shot coding / review only. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
-| **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Verify live usage against the current authorized Duet cap and grant. For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
+| **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Verify live usage against the authorized Duet cap ($480 of $500 unless explicitly superseded). For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
 | **Instinct** | `node ~/.claude/skills/instinct/scripts/instinct.mjs` (iMessage primary / WhatsApp fallback) | Always `--dry-run` first; never retarget handles. |
 
 **Direct send sequence (Aside background):**

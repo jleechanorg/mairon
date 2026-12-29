@@ -45,7 +45,8 @@ class HealthReport(unittest.TestCase):
         (self.orch / "watchdog.json").write_text('{"checks":{"tailscale":"ok"}}')
         (self.orch / "cloud-sat-routine.json").write_text(json.dumps({
             "at": "2025-01-01T01:02:00Z", "comparisons": [
-                {"proof": "matched", "action": "verify_outcome"},
+                {"id": "repo/review", "owner": "coord", "outcome": "withheld", "check": 123,
+                 "proof": "matched", "action": "verify_outcome", "sent_at": "2025-01-01T01:00:00Z"},
                 {"sent_at": "2025-01-01T00:45:00Z"}, {"sent_at": "2024-01-01T00:45:00Z"}, {}]}))
         (self.state / "gemini-agent").mkdir()
         (self.state / "gemini-agent/receipts.jsonl").write_text("bad\n" + "\n".join(
@@ -57,6 +58,9 @@ class HealthReport(unittest.TestCase):
         self.assertEqual(data["seats"], {"TestDot": "HEALTHY"})
         self.assertEqual(data["comparisons"]["proof"], {"matched": 1, "unknown": 3})
         self.assertEqual(data["comparisons"]["unknown_dispatch_age"], dict(older=1, last_60_min=1, time_unknown=1))
+        self.assertEqual(data["comparisons"]["last_60_min_proof"], {"matched": 1, "unknown": 1})
+        item = data["comparisons"]["details"][0]
+        self.assertEqual((item["owner"], item["outcome"], item["check_unix_minutes"]), ("coord", "withheld", 123))
         receipt = data["gemini_receipts"]["G1"]
         self.assertEqual(receipt["active"], 0)
         self.assertNotIn("activeProgressing", receipt)

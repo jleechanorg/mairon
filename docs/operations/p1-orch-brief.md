@@ -46,4 +46,6 @@ Do not drive P0 PRs, Prod deploys, force-push, or print secrets. One writer per 
 
 ## Cloud refill board (REFILL-1228)
 
-At each authorized hourly check the P1 owner confirms live backlog and compatibility decisions for the pure board `scripts/mairon_refill.py` (see the [P0 coord brief](p0-coord-brief.md#cloud-refill-board) and roadmap `sq-mairon-refill-design-2026-12-28.md`). Rank P1 jobs behind P0, oldest ready first; report excluded jobs and reasons; never invent IDs; one accountable coordinator serializes the handoff; use `write --track` and `observe-work` for pickup and outcome. Shadow only until a pilot is authorized.
+Coord retains P1 ownership and reports active versus explicitly parked work separately. A parked P1 item is excluded from active coverage, not counted as missing. Cloud Sat owns sending eligible cloud work through the single verified channel. Refresh on completions and newly available seats, alongside the existing hourly check. Only active, owner-confirmed P1 work enters the manifest. Stale queue evidence makes coverage incomplete.
+
+At each authorized check, refresh active P1 compatibility and report parked items separately. Rank eligible active P1 behind P0 and by oldest ready time. Cloud Sat claims and sends through the sole verified channel, with tracked transport and independently verified outcome. See the [P0 coord brief](p0-coord-brief.md#cloud-refill-board).

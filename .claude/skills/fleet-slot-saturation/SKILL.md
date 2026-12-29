@@ -25,6 +25,8 @@ Summary in [SOUL.md](../../../mairon/SOUL.md). Full procedure below.
 - Footer text: `CONTINUOUS REFILL RULE: Whenever any of your 6 internal worker slots finishes, immediately backfill it from your priority backlog BEFORE replying — never batch-and-wait or drop to 0/6.`
 - A dedicated review slot (see [stage5-review-slot](../stage5-review-slot/SKILL.md)) counts as one of the 6 slots and is refilled from the review queue.
 
+For the cross-seat Cloud Sat board, “continuous refill” also applies between hourly ticks: recompute immediately on observed completion or newly free capacity. Coord owns ranked job specs; Cloud Sat is the sole sender. Reconcile existing Activity, receipts, holds, Gemini `--fill` and extension nudges before claiming a seat. Keep active and parked P1 separate. Fill from active owned work, then coord-confirmed unowned WorldAI backend rewrites, bug/bad-code hunts, Slack/Gmail alert fixes and merged PR reviews. Preserve each attempt in the live journal and the actual `mairon_dispatch_receipt.py write --track` receipt. Verify pickup and artifact independently. Uncertain sends remain open through restart and never auto-resend. See the [P0 coord brief](../../../docs/operations/p0-coord-brief.md#cloud-refill-board) for the command contract.
+
 ## Progress and focus
 
 - Require a first verifiable sign of progress (push, PR event, or named blocker) within 30 minutes of dispatch, else nudge or reassign.

@@ -6,10 +6,12 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SCRIPT = ROOT / "scripts" / "mairon_refill_live.py"
 
 
@@ -128,6 +130,56 @@ class LiveRefill(unittest.TestCase):
         self.assertEqual((retried["job"], retried["seat"], retried["attempt"]),
                          (row["job"], row["seat"], row["attempt"] + 1))
         self.assertEqual(retried["target"], row["target"])
+
+    def test_tracked_receipt_can_retry_only_after_matching_undelivered_proof(self):
+        import mairon_dispatch_receipt as dispatch
+
+        sample = self.sample()
+        result = self.claim(sample)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        row = json.loads(result.stdout)
+        dispatch_dir = self.work / "dispatches"
+        sent = datetime.fromtimestamp(row["pass"] * 60, timezone.utc)
+
+        def write_receipt(attempt, minute_offset):
+            return dispatch.write_dispatch_receipt(
+                seat=row["seat"], task=f"review attempt {attempt}",
+                expected_artifact="Independent review", deadline=(sent + timedelta(hours=1)).isoformat(),
+                backlog_id=row["job"], dispatches_dir=dispatch_dir, now=sent + timedelta(minutes=minute_offset),
+                window_end=(sent + timedelta(hours=2)).isoformat(),
+                owner=row["owner"], source_file="manifest.json",
+                tracking={"expected": "finding", "repo": None, "head": None,
+                          "finding_ref": row["target"], "check": row["pass"] + 10, "hold": None},
+            )
+
+        first_receipt = write_receipt(1, 1)
+        unrelated = dispatch.write_dispatch_receipt(
+            seat="G2", task="unrelated", expected_artifact="Review",
+            deadline=(sent + timedelta(hours=1)).isoformat(), backlog_id="other-job",
+            dispatches_dir=dispatch_dir, now=sent + timedelta(minutes=1), owner="coord",
+            window_end=(sent + timedelta(hours=2)).isoformat(),
+        )
+        proof = self.work / "verified-undelivered.json"
+        proof.write_text(json.dumps({
+            **row, "verifier": "coord", "source": str(first_receipt), "disposition": "undelivered",
+        }))
+        finished = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--journal", str(self.journal), "finish",
+             str(row["attempt"]), str(proof), "--undelivered"], capture_output=True, cwd=ROOT,
+        )
+        self.assertEqual(finished.returncode, 0, finished.stderr.decode())
+        original = json.loads(first_receipt.read_text())
+        self.assertTrue(original.get("completed"), original)
+        self.assertIn("undelivered", str(original).lower())
+        self.assertTrue(unrelated.exists())
+
+        retried = self.claim(sample)
+        self.assertEqual(retried.returncode, 0, retried.stderr.decode())
+        next_row = json.loads(retried.stdout)
+        self.assertEqual(next_row["attempt"], row["attempt"] + 1)
+        second_receipt = write_receipt(2, 2)
+        self.assertNotEqual(first_receipt, second_receipt)
+        self.assertEqual(json.loads(second_receipt.read_text())["backlog_id"], row["job"])
 
     def test_retry_with_different_target_requires_new_job_id(self):
         result = self.claim(self.sample())

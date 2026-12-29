@@ -1103,3 +1103,31 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
   assert.equal(receipt.approvalAction, "partial");
   assert.equal(receipt.approvalReason, "button_not_cleared");
 });
+
+test("live refill requires an open matching claim and clips the delivery deadline", () => {
+  const shell = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
+  const source = shell.match(/const liveRoute=[\s\S]*?\n};/);
+  assert.ok(source);
+  const route = new Function(source[0] + "\nreturn liveRoute;")();
+  const claim = {seat:"G3",attempt:7,job:"audit",target:"repo@abc",owner:"coord"};
+  const agent = {alias:"G3",instructions:"[REFILL-LIVE attempt=7 job=audit target=repo@abc expiry=200 owner=coord] review"};
+  assert.deepEqual(route(agent,[claim],100,250),{marker:"G3-LIVE-7",until:200});
+  assert.equal(route(agent,[claim],100,150).until,150);
+  assert.equal(route(agent,[claim],200,250),null);
+  assert.equal(route(agent,[claim,{finish:7}],100,250),null);
+  assert.equal(route(agent,[{...claim,target:"other"}],100,250),null);
+  assert.equal(route({...agent,instructions:"generic"},[claim],100,250),null);
+  assert.equal(route({...agent,instructions:agent.instructions.repeat(2)},[claim],100,250),null);
+});
+
+test("a delayed live fill never opens a composer after expiry or on a newly busy seat", async () => {
+  for (const busy of [false, true]) {
+    const email = "operator@example.com";
+    const dom = buildSyntheticDom({ email, liveCards: busy ? [{title:"New work"}] : [], earlierCards: [] });
+    const receipt = await runActivityScript({dom, cfg:{
+      alias:"G3", email, url:"https://gemini.google.com/u/1/agent?hl=en",
+      marker:"G3-LIVE-7", live:true, fill:true, approve:false, until:busy ? Date.now()/1000+60 : 1
+    }});
+    assert.equal(receipt.action,busy ? "busy" : "expired");
+  }
+});

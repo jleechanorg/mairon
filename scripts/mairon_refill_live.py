@@ -11,6 +11,7 @@ import sys
 import time
 
 import mairon_refill as refill
+import mairon_dispatch_receipt as dispatch
 
 DEFAULT_JOURNAL = Path.home() / ".local/state/mairon-orch/refill-live.jsonl"
 
@@ -108,10 +109,62 @@ def finish(args, active):
         raise ValueError("proof does not match claim")
     if proof["disposition"] != ("undelivered" if args.undelivered else "completed"):
         raise ValueError("proof disposition mismatch")
+    if args.undelivered:
+        reconcile_tracked_receipt(args.journal, original, args.proof)
     row = {"finish": args.attempt, "evidence": str(args.proof.absolute())}
     if args.undelivered:
         row["undelivered"] = True
     return row
+
+
+def reconcile_tracked_receipt(journal: Path, claim: dict, proof_path: Path) -> None:
+    """Close only the tracked receipt whose immutable work exactly matches this intent."""
+    directory = journal.parent / "dispatches"
+    if not directory.is_dir():
+        return
+    matched = []
+    with (directory / ".write.lock").open("a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        mismatched_attempt = False
+        for receipt_path, receipt in dispatch._iter_dispatches(directory):
+            if receipt.get("backlog_id") != claim["job"] or dispatch._is_completed(receipt):
+                continue
+            if receipt_path.is_symlink():
+                raise ValueError("ambiguous receipt")
+            receipt = load(receipt_path.read_text(encoding="utf-8"))
+            comparison = receipt.get("comparison") if isinstance(receipt, dict) else None
+            work = comparison.get("work") if isinstance(comparison, dict) else None
+            if not isinstance(work, dict):
+                raise ValueError("untracked receipt for this job")
+            tracked_target = work.get("finding_ref")
+            if tracked_target is None and work.get("repo") and work.get("head"):
+                repo, head = work["repo"], work["head"]
+                target = claim["target"]
+                if target == f"{repo}@{head}":
+                    tracked_target = target
+                elif target.startswith(f"{repo}#") and target.endswith(f"@{head}"):
+                    tracked_target = target
+            same_dispatch = (receipt.get("backlog_id") == claim["job"]
+                             and receipt.get("owner") == claim["owner"]
+                             and receipt.get("seat") == claim["seat"])
+            if (not same_dispatch or tracked_target != claim["target"] or type(work.get("sent")) is not int
+                    or work["sent"] < claim["pass"] or work.get("id") != claim["job"]
+                    or work.get("owner") != claim["owner"] or work.get("seat") != claim["seat"]
+                    or work.get("attempt_id") != receipt_path.name):
+                mismatched_attempt = True
+                continue
+            matched.append((receipt_path, receipt))
+        if len(matched) > 1:
+            raise ValueError("multiple matching tracked receipts")
+        if mismatched_attempt:
+            raise ValueError("tracked receipt does not match undelivered intent")
+        if matched:
+            receipt_path, receipt = matched[0]
+            receipt["completed"] = True
+            receipt["completed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            receipt["disposition"] = "undelivered"
+            receipt["disposition_evidence"] = str(proof_path.absolute())
+            dispatch._write_json_atomic(receipt_path, receipt)
 
 
 def execute(args):

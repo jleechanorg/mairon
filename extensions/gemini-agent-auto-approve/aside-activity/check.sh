@@ -18,6 +18,25 @@ const runAside=(args,cfg,code)=>{
   return attempt({...cfg,fill:false,approveDryRun:true,cliProbe:null,recovery:true});
  }
 };
+// Jeffrey, Dec 29: LIVE board. Bind the staged transport header to the open claim.
+const liveRoute=(agent,rows,now,until)=>{
+ const blocks=agent.instructions.split('[REFILL-LIVE ');
+ if(blocks.length!==2)return null;
+ const active=new Map();
+ for(const row of rows){
+  if(row.finish)active.delete(row.finish);
+  else active.set(row.attempt,row);
+ }
+ const claims=[...active.values()].filter(r=>r.seat===agent.alias);
+ if(claims.length!==1)return null;
+ const {attempt,job,target,owner}=claims[0];
+ const prefix='attempt='+attempt+' job='+job+' target='+target+' expiry=';
+ if(!blocks[1].startsWith(prefix))return null;
+ const [expiry,...rest]=blocks[1].slice(prefix.length).split(' ');
+ if(!/^\d+$/.test(expiry)||rest[0]!=='owner='+owner+']')return null;
+ const end=Math.min(until,Number(expiry));
+ return now<end?{marker:agent.alias+'-LIVE-'+attempt,until:end}:null;
+};
 const focus=()=>{try{const asn=run('lsappinfo',['front'],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();if(asn){const m=run('lsappinfo',['info','-only','name',asn],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).match(/"([^"]+)"/);if(m&&m[1])return m[1].trim();}}catch{}try{const v=run('osascript',['-e','tell application "System Events" to get name of first application process whose frontmost is true'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();if(v)return v;}catch{}return null;};
 const CLI_PROBES='gh auth status; gcloud auth list; bq ls --max_results=1 --project_id=worldarchitecture-ai; gcloud firestore databases list --project=worldarchitecture-ai; gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai';
 const cliTag=(alias,ms)=>'CLI-HB-'+new Date(ms).toISOString().slice(0,13).replace(/[-:]/g,'')+'-'+alias;
@@ -48,6 +67,24 @@ for(const agent of base.agents){
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
   const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:process.argv.includes('--observe-only')||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
+  const staged=agent.instructions.includes('[REFILL-LIVE ');
+  const windowFile='../mairon-orch/refill-live-window.json';
+  const deadline=fs.existsSync(windowFile)?Date.parse(JSON.parse(fs.readFileSync(windowFile)).until)/1000:0;
+  if(staged||deadline>now/1000){
+   cfg.fill=false;
+   if(staged&&fill){
+    const journal=fs.readFileSync('../mairon-orch/refill-live.jsonl','utf8');
+    if(!journal.endsWith('\n'))throw Error('incomplete journal');
+    const route=liveRoute(agent,journal.trim().split('\n').map(line=>JSON.parse(line)),
+      Date.now()/1000,Math.min(base.until,cfg.until,deadline||Infinity));
+    if(route){
+     // Reserve before browser submission. Reconcile uncertainty via finish, never auto-replay.
+     try{fs.writeFileSync(route.marker+'.intent',String(now),{flag:'wx'});
+     Object.assign(cfg,route,{fill:true,live:true,cliProbe:null});
+     }catch(err){if(err.code!=='EEXIST')throw err;}
+    }
+   }
+  }
   const output=runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
   r=JSON.parse(row);

@@ -150,6 +150,21 @@ def _work_alerts(rows):
     return alerts
 
 
+def _live_idle_seats(cloud: dict, previous: dict, now: dt.datetime) -> list[str]:
+    """Return newly observed idle seats only during an explicit live window."""
+    window = _load(ORCH / "refill-live-window.json")
+    until = dispatch.parse_iso_utc(window.get("until")) if window else None
+    if until is None or now >= until:
+        return []
+    seats = cloud.get("seats")
+    if not isinstance(seats, dict):
+        return []
+    notified = previous.get("idle_notified", [])
+    notified = {seat for seat in notified if isinstance(seat, str)} if isinstance(notified, list) else set()
+    return sorted(seat for seat, record in seats.items()
+                  if isinstance(record, dict) and record.get("s") == "IDLE" and seat not in notified)
+
+
 def main() -> int:
     tick = dt.datetime.now(dt.timezone.utc)
     now = tick.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -165,28 +180,44 @@ def main() -> int:
     health_due = alarms and (changed or prev.get("last_alert") != now[:16])
     rows = list(_comparisons(tick))
     alerts = _work_alerts(rows)
+    idle_pending = _live_idle_seats(cloud, prev, tick)
     notified = prev.get("work_notified")
     delivered = {v for v in notified if isinstance(v, str)} if isinstance(notified, list) else set()
     pending = alerts.keys() - delivered
     # Make the referenced rows readable before notifying. A failed send remains pending.
+    idle_delivered = set(prev.get("idle_notified", [])) if isinstance(prev.get("idle_notified"), list) else set()
+    current_seats = cloud.get("seats")
+    current_seats = current_seats if isinstance(current_seats, dict) else {}
+    idle_delivered.intersection_update(
+        seat for seat, record in current_seats.items()
+        if isinstance(record, dict) and record.get("s") == "IDLE")
     stamp = {"at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
-             "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts))}
+             "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts)),
+             "idle_notified": sorted(idle_delivered)}
     dispatch._write_json_atomic(STAMP, stamp)
-    if health_due or pending:
+    if health_due or pending or idle_pending:
         ok, why = _coord_window(now)
         msg = f"CloudSat routine {now}: alerts={alarms} util={cloud.get('util')} seats={ {k: v.get('s') for k, v in cloud.get('seats', {}).items()} }"
         if pending:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
             msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
+        if idle_pending:
+            msg += (f" Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
+                    "hold and sender checks, then a serialized live claim before any send. "
+                    "Refresh ranked targets and have the sole Cloud Sat operator run the live claim after source verification.")
         if ok:
             sent = _cmux("agent", "message", COORD, "--from", "Cloud Sat routine", msg)
             if sent.returncode == 0 and pending:
                 stamp["work_notified"] = sorted(alerts)
+            if sent.returncode == 0 and idle_pending:
+                stamp["idle_notified"] = sorted(idle_delivered.union(idle_pending))
+            if sent.returncode == 0 and (pending or idle_pending):
                 dispatch._write_json_atomic(STAMP, stamp)
         else:
             print("coord unreadable:", why, msg)
     print(json.dumps({"at": now, "alarms": alarms, "changed": changed, "util": cloud.get("util"),
-                      "comparisons": len(rows), "unknown": sum(r["proof"] == "unknown" for r in rows)}))
+                      "comparisons": len(rows), "unknown": sum(r["proof"] == "unknown" for r in rows),
+                      "idle_notified": stamp["idle_notified"]}))
     return 0
 
 

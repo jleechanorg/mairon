@@ -123,6 +123,35 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.run_once()
         self.sent.assert_not_called()
 
+    def test_live_window_notifies_coord_for_newly_idle_seat_once(self):
+        until = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).isoformat()
+        (self.root / "refill-live-window.json").write_text(json.dumps({"until": until}))
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
+        self.assertEqual(self.run_once()["idle_notified"], ["G1"])
+        self.assertIn("Refresh ranked targets", self.sent.call_args.args[-1])
+        self.assertEqual(self.run_once()["idle_notified"], ["G1"])
+        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        self.assertEqual(len(idle_msgs), 1)
+
+    def test_expired_or_missing_live_window_does_not_notify_idle(self):
+        expired = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).isoformat()
+        (self.root / "refill-live-window.json").write_text(json.dumps({"until": expired}))
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
+        self.assertEqual(self.run_once()["idle_notified"], [])
+        self.assertFalse(any("idle cloud seats" in call.args[-1] for call in self.sent.call_args_list))
+
+    def test_busy_to_idle_transition_notifies_and_busy_clears_dedup(self):
+        until = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).isoformat()
+        (self.root / "refill-live-window.json").write_text(json.dumps({"until": until}))
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
+        self.run_once()
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "BUSY"}}, "alerts": []}))
+        self.assertEqual(self.run_once()["idle_notified"], [])
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
+        self.assertEqual(self.run_once()["idle_notified"], ["G1"])
+        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        self.assertEqual(len(idle_msgs), 2)
+
     def test_p0_scheduled_check_and_recovery_after_invalid_record(self):
         record = json.loads(self.assignment_path.read_text())
         record["comparison"]["work"]["check"] = self.now + 20

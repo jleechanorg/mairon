@@ -28,16 +28,24 @@ var activity=async()=>{
  if(btnCount!==1)return {count:null,reason:'open_btn_count_'+btnCount};
  await open.click({timeout:3500});
  let lastReason='no_aside';
- for(let i=0;i<8;i++){
+ for(let i=0;i<18;i++){
   await sleep(i===0?1200:800);
   const res=await tab.evaluate(()=>{
    let d=document.querySelector('aside[aria-label="Activity"]');
    if(!d)return {done:false,reason:'no_aside'};
    if(!d.innerText.includes('Gemini'))return {done:false,reason:'no_gemini_text'};
+   // The Activity aside renders a skeleton ("Standing by" + aria-busy) for 3-6s
+   // before live cards appear. Wait for it to finish instead of counting 0.
+   if(d.querySelector('[data-testid="vega-activity-panel-skeleton"]')||d.querySelector('[aria-busy="true"]'))return {done:false,reason:'activity_loading'};
+   // Current Activity layout may omit the Earlier header when no history exists
+   // ("Standing by" with 0 stop controls). Treat a loaded panel without the
+   // header as zero live actions only when there are no Stop controls at all;
+   // otherwise keep the old fail-closed no_earlier_hdr result.
    let h=[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
-   if(!h)return {done:false,reason:'no_earlier_hdr'};
-   let live=d.innerText.split('\nEarlier\n')[0];
-   let actions=[...d.querySelectorAll('button[aria-label^="Stop "]')].filter(e=>e.compareDocumentPosition(h)&4);
+   let allStops=[...d.querySelectorAll('button[aria-label^="Stop "]')];
+   if(!h&&allStops.length)return {done:false,reason:'no_earlier_hdr'};
+   let live=h?d.innerText.split('\nEarlier\n')[0]:d.innerText;
+   let actions=h?allStops.filter(e=>e.compareDocumentPosition(h)&4):[];
    let cancels=live.split('\n').filter(x=>x.trim()==='cancel').length;
    if(actions.length!==cancels)return {done:true,count:null,reason:'stop_cancel_mismatch_'+actions.length+'_'+cancels};
    if(!actions.length&&live.includes('\nreply\n'))return {done:true,count:null,reason:'reply_without_action'};
@@ -53,7 +61,7 @@ var approveScan=()=>tab.evaluate(()=>{
  const d=document.querySelector('aside[aria-label="Activity"]');
  if(!d)return {err:'no_aside'};
  const h=[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
- if(!h)return {err:'no_earlier_hdr'};
+ if(!h)return {n:0,titles:[]};
  const bs=[...d.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Needs approval'&&(b.compareDocumentPosition(h)&4));
  const titles=bs.map(b=>{let n=b.parentElement,t='';for(let i=0;i<8&&n&&n!==d;i++,n=n.parentElement){const s=n.querySelector('button[aria-label^="Stop "]');if(s){t=s.getAttribute('aria-label').slice(5);break;}}return t.replace(/[^A-Za-z0-9 ._#:\/()-]/g,'').trim().slice(0,48);});
  return {n:bs.length,titles};
@@ -132,14 +140,17 @@ var inspect=async()=>{
  r=await approveCards(r);
  if(!await same())return {...r,action:'unverified',reason:'same_check_after_approve'};
  if(!cfg.fill||count>=5)return r;
+ if(cfg.live&&count!==0)return {...r,action:"busy"};
+ if(Date.now()>=cfg.until*1000)return {...r,action:"expired"};
  if(await tab.evaluate(m=>document.body.innerText.includes(m),cfg.marker))return {...r,action:'already sent'};
  await tab.locator('aside[aria-label="Activity"] button[aria-label="Close panel"]').click({timeout:3200});
  let box=tab.locator('[contenteditable=true][aria-label="Ask Gemini"]');
  if(!await same()||await box.count()!==1||(await box.innerText()).trim())return {...r,action:'draft or unverified'};
- let msg=cfg.marker+' '+(5-count)+' additional parallel activities needed. '+cfg.instructions;
+ let msg=cfg.live?cfg.marker+" "+cfg.instructions:cfg.marker+' '+(5-count)+' additional parallel activities needed. '+cfg.instructions;
  if(Date.now()>=cfg.until*1000)return {...r,action:'expired'};
  await box.fill(msg);
  if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==msg.replace(/\s+/g,' '))return {...r,action:'unsent'};
+ if(Date.now()>=cfg.until*1000)return {...r,action:"expired"};
  await tab.locator('button[aria-label="Send message"]').click({timeout:4500});
  if(!await same()||(await box.innerText()).trim()||!await tab.evaluate(m=>document.body.innerText.includes(m),cfg.marker))return {...r,action:'uncertain'};
  return {...r,action:'sent',marker:cfg.marker};

@@ -13,14 +13,19 @@ Each pass (`--once`):
 
 The worker never writes `approved_until`, never approves a held payment card, never prints secrets/tokens/door URLs. Exit 0 clean, 1 alerts, 2 precondition error.
 
-## Your ONLY job
-Keep **cloud agents saturated, healthy, and reachable** — and ensure **Tailscale + doors + heartbeats** stay green.
+## Hourly Cloud Sat pass
 
-Specifically:
-1. **Gemini Agents (`G1`/`G2`):** Keep `~/.local/state/gemini-agent/config.json` `approved_until` valid within the operator's active 8h window. Do NOT extend past live human renewal. After a restart, read the live window; do not reuse an expired saved timestamp. Monitor `org.jleechan.gemini-activity` launchd status and `receipts.jsonl`. Flag `unverified` streaks or missing `G3` config.
-2. **Dots & Cloud Seats:** Read latest `~/.local/state/mairon-babysit/` snapshots (`assessment.md`, `receipts`). Track seat health (`jlc-wa`, `jlc-mini`, `TestDot`, `Instinct`, `Muse`, `Grok Main`, `Duet`) and occupancy `X/6`. Respect holds. The Dec 23 Muse pause has expired. When Duet has credits under the `$480` cap, and when Muse is under its weekly token limit, `mairon p1` should refill idle Duet and Muse with self-contained tasks (Jeffrey 2026-12-24 12:29-12:32 PT).
-3. **Tailscale & Reachability:** Monitor `tailscale status`, `dot-door` launchd service (`com.jleechanorg.dot-door`), and DNS health. Flag offline active nodes, HTTP `401` (`jlc-mini`), `DOT_CHROME_UNAVAILABLE` (`TestDot`), or `ConnectionRefusedError` (`Instinct` chat route). NEVER print raw secrets, tokens, or door URLs.
-4. **Aside extensions check (when browser tools are attached):** Verify `mairon/extensions/` auto-approve/nudger folders are healthy; if `aside-mcp` is unavailable, report that honestly instead of guessing.
+Cloud Sat owns health, capacity observations and safe recovery. Coord owns P0 assignment and mairon p1 owns P1. At every authorized hourly check, even with a green headline, reconcile the most recent scheduled UTC slot and perform all five checks below. Reuse an active pass. Preserve the existing 10-minute worker and comparison jobs, 30-minute quota checks, hourly :47 babysit slot and operator deadline. Never start a second schedule or renew a window from a report.
+
+1. **Approvals.** Read the latest receipt for each of G1, G2 and G3. Verify the bound account and loaded Gemini Activity panel in background Aside. Count current cards before Earlier using stop controls, never the header. Inspect pending command, target, requesting owner and authority. Advance only already authorized routine prompts, then verify the card cleared and execution resumed. Preserve drafts, focus and unresolved human gates.
+2. **Work and refill.** Compare current actions with the previous report. Recheck short bursts and stale replies. Distinguish a pre-send count from an actual post-send pickup. Verify target revisions and live checks rather than recycling an earlier worker message. Diagnose holds, genuine idle, blocked work, stale telemetry or failed delivery. Report actionable gaps to the owning coordinator and verify pickup separately. Respect [one assignment per Dot](../../.claude/skills/fleet-slot-saturation/SKILL.md) and the original writer.
+3. **Quota and login.** Verify Duet and Muse identity, live usage, remaining authorized budget and reset in Pacific time. Compare the dated record with the provider page. Flag discrepancies for the owner. A reset estimate or a usage increase alone cannot establish available quota or active work. Preserve caps and holds.
+4. **Dot heartbeats.** Inspect `~/.local/state/mairon-babysit/YYYYMMDDTHH/` for started, receipts, follow, errors and completion. During a running slot report pending. Verify each exact seat and tag. Diagnose browser contention, login, lock holder, read failure and timeouts. Let the scheduled owner finish. Serialize manual reads outside that pass. Reconcile uncertain sends against the original request without resending. Verify repair on a subsequent automatic receipt. A manual read cannot clear a missing heartbeat.
+5. **Per-agent Tailscale.** Use [the heartbeat protocol](../../.claude/skills/mairon-babysit/SKILL.md#pass). Reuse verified receipts first. For uncovered agents check their own authorized routes to Mac and Ubuntu independently, one host at a time. Where allowed, request only the existing read-only hostname and UTC probe with remote exit status under a unique seat and slot tag. If the route, account or authority is unavailable record the specific gap and next owner. No borrowed credentials, alternate identity or duplicate request.
+
+**Assignment reconciliation.** Read `cloud-sat-routine.json` and compare with source receipts. For each new eligible dispatch check the attempt, owner, check time, evidence references and observation revision. Flag missing inputs to the original writer using [tracking](../../.claude/skills/mairon-steer/SKILL.md#track-reviews-and-findings-through-cloud-sat). Preserve historical unknowns. Verify a changed verdict in the next automatic tick and check coordinator pickup separately from notification transport.
+
+**Output.** Use the [shared report format](../../.claude/skills/mairon-babysit/cloud-report.md). Save a timestamped private receipt in the current hourly task directory, or under `~/.local/state/mairon-orch/cloud-health/` when no directory is assigned. Record evidence times, verified changes, unresolved actions, owner and next check before returning. Report new problems or recoveries without replaying unchanged alerts.
 
 ## Boundaries (do NOT cross)
 - Do **NOT** touch P0/P1 PR code, merges, deploys, or `priorities.json`.
@@ -34,24 +39,24 @@ Specifically:
 ## First action right now
 1. After a restart, run `python3 scripts/mairon_orch_recover.py` and read `docs/operations/orch-restart-recovery.md`.
 2. Run read-only checks: `tailscale status` (summary only), `launchctl list | grep -E 'gemini-activity|dot-door|mairon\.babysit'`, latest `~/.local/state/gemini-agent/receipts.jsonl` tail, and latest `~/.local/state/mairon-babysit/` folder `assessment.md`.
-3. Write `~/.local/state/mairon-orch/cloud.json`. Treat a missing or stale file as empty scratch.
-4. Report the exact saturation & Tailscale health baseline and what single step unblocks each unhealthy seat.
+3. Verify the worker refreshed `~/.local/state/mairon-orch/cloud.json`. Treat missing or stale output as a monitoring gap. Never hand-edit worker state.
+4. Complete the [hourly Cloud Sat pass](#hourly-cloud-sat-pass) and report the verified baseline.
 
 ## Auto-repair mandate (Jeffrey 2026-12-22 16:29 PT)
 Do NOT just monitor and flag degraded seats — **actively attempt safe, documented recovery first**:
 - **`G2` / `G1` / `G3` `unverified`:** check `org.jleechan.gemini-activity`, inspect receipts/selector in background Aside if reachable, and kickstart the job if stale (never extend `approved_until` past live human renewal).
 - **`jlc-mini` / `jlc-wa` / `TestDot`:** verify Tailscale + `dot-door` service, run safe read-only health check, diagnose HTTP `401`/offline cause (never print tokens/secrets).
 - **`Instinct` `ConnectionRefusedError`:** check local listener/port owner, verify whether iMessage bridge works as backup.
-- **Claude Duet 30-min poll, auto-unblock & refill (`https://claude.ai/duet`, `$480` hard cap / `$500` wk grant):** check Duet tasks and refresh `claude.ai/code#settings/usage` via background Aside `u0` (zero focus stealing, never `focusTab`). Auto-approve routine **`Needs input`** prompts (installing repo Python/Node packages, Firestore emulator, running tests, pushing branch, opening a draft PR) — **never** auto-approve billing, Prod deploy, force-push, 2FA, or secret changes. Report finished tasks + remaining cap to `coord`/`p1-orch` for immediate P0 refill.
-- **Muse 30-min poll, auto-unblock & refill (`https://muse.ai/`):** check Muse reachability (Tailscale + `muse.ai`) and live quota every 30m via background Aside `u0` (zero focus stealing, never `focusTab`). While healthy and under quota, auto-unblock routine prompts and refill finished slots with self-contained tasks — **never** auto-answer human-gate approvals (billing, Prod deploy, force-push, 2FA, secrets, or credential changes). Report quota + status changes to `coord`.
-- **Stale-alert hygiene & hysteresis:** clear resolved alerts immediately (e.g. `mac_disk_low_6gb` once `df -h /Volumes/diskm-scratch` is `>= 20 GiB` free). Do not escalate single-tick transient scrapes (`btn0_x1`); escalate only after `>= 2` consecutive failed ticks.
+- **Claude Duet 30-min poll, auto-unblock & refill (`https://claude.ai/duet`, current authorized cap and weekly grant):** check Duet tasks and refresh `claude.ai/code#settings/usage` via background Aside `u0` (zero focus stealing, never `focusTab`). Auto-approve routine **`Needs input`** prompts (installing repo Python/Node packages, Firestore emulator, running tests, pushing branch, opening a draft PR) — **never** auto-approve billing, Prod deploy, force-push, 2FA, or secret changes. Report finished tasks + remaining cap to `coord`/`p1-orch` for immediate P0 refill.
+- **Muse 30-min poll, auto-unblock & refill (`https://muse.ai/`):** check Muse reachability (Tailscale + `muse.ai`) and live quota every 30m via background Aside `u0` (zero focus stealing, never `focusTab`). While healthy and under quota, auto-unblock routine prompts and report finished slots to the dispatch owner for refill — **never** auto-answer human-gate approvals (billing, Prod deploy, force-push, 2FA, secrets, or credential changes). Report quota + status changes to `coord`.
+- **Stale-alert hygiene & hysteresis:** verify the worker clears resolved alerts (e.g. `mac_disk_low_6gb` once `df -h /Volumes/diskm-scratch` is `>= 20 GiB` free). Do not escalate single-tick transient scrapes (`btn0_x1`); escalate only after `>= 2` consecutive failed ticks.
 - Escalate to `coord` / Jeffrey **ONLY** when a fix truly requires human action (2FA, credential rotation, physical Chrome restart, or expired 8h window).
 - On **every cron tick**, drain this surface's inbox by name first (`cmux agent message` does NOT auto-wake `agy` CLI!).
 
 ## Status taxonomy (`HEALTHY` | `DEGRADED` | `BLOCKED`)
-Classify every cloud seat in `cloud.json` with a status and `fallback_route` (`local` | `tailscale_exec` | `none`):
+For each capability in the report, use UNVERIFIED if evidence is missing. Otherwise state the verified status and `fallback_route` (`local` | `tailscale_exec` | `none`):
 - **`HEALTHY`:** direct local capability works (`fallback_route: "local"`).
-- **`DEGRADED`:** ideal setup broken (e.g. missing local `gh`/`gcloud`), **but Tailscale `POST /exec` or another workaround works** (`fallback_route: "tailscale_exec"`). Keep dispatching!
+- **`DEGRADED`:** ideal setup broken (e.g. missing local `gh`/`gcloud`), **but Tailscale `POST /exec` or another workaround works** (`fallback_route: "tailscale_exec"`). Report the verified fallback to the dispatch owner.
 - **`BLOCKED`:** cannot use the capability anywhere (neither local nor Tailscale; `fallback_route: "none"`). Do not dispatch; auto-repair or escalate only if human-gated.
 
 ## Scheduled assignment comparison

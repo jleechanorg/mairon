@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
@@ -12,6 +14,92 @@ import sys
 
 ASSISTANTS = ("Grok Main", "Gemini Agent", "Muse", "Duet")
 REPL_MARKER = "MAIRON_CLOUD_INVENTORY="
+
+
+def health_context() -> dict:
+    """Summarize local evidence even when browser reads are suspended."""
+    root = Path.home() / ".local/state"
+    now = datetime.now(timezone.utc)
+
+    def read(name):
+        try:
+            value = json.loads((root / "mairon-orch" / name).read_text())
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def utc(value):
+        try:
+            stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if stamp.tzinfo and stamp <= now:
+                return stamp.astimezone(timezone.utc)
+        except (AttributeError, ValueError, OverflowError):
+            pass
+        return None
+
+    def flag(value):
+        return value if isinstance(value, bool) else None
+
+    latest = {}
+    try:
+        with (root / "gemini-agent/receipts.jsonl").open("rb") as stream:
+            for line in stream:
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict) or item.get("agent") not in ("G1", "G2", "G3"):
+                    continue
+                agent, at = item["agent"], utc(item.get("time"))
+                if at and (agent not in latest or at >= latest[agent]["time"]):
+                    latest[agent] = {"time": at, "age_min": int((now - at).total_seconds() // 60),
+                                     **{k: v for k, v in item.items() if k in
+                                        ("active", "activeProgressing", "needsApprovalRemaining")
+                                        and type(v) is int and v >= 0}}
+                    if item.get("action") in ("sent", "observe", "unverified", "draft or unverified"):
+                        latest[agent]["action"] = item["action"]
+    except OSError:
+        pass
+
+    cloud, watch = read("cloud.json"), read("watchdog.json")
+    status, routine = read("cloud-sat-status.json"), read("cloud-sat-routine.json")
+    dots = ("jlc-wa", "jlc-mini", "TestDot")
+    agents = dots + ("G1", "G2", "G3", "GrokMain", "GrokAlerting", "Instinct", "Muse", "Duet")
+    states = ("HEALTHY", "IDLE", "DEGRADED", "BUSY_BLOCKED", "UNVERIFIED", "QUOTA_EXHAUSTED")
+    seats, alerts = cloud.get("seats"), cloud.get("alerts")
+    checks = watch.get("checks")
+    network = flag(watch.get("tailscale_ok"))
+    if network is None and isinstance(checks, dict) and checks.get("tailscale") == "ok":
+        network = True
+
+    at, rows = utc(routine.get("at")), routine.get("comparisons")
+    comparisons = None
+    if at and isinstance(rows, list):
+        proofs, actions, ages = Counter(), Counter(), Counter()
+        for row in rows:
+            row = row if isinstance(row, dict) else {}
+            proof, action = row.get("proof"), row.get("action")
+            if proof not in ("matched", "missing", "conflict", "unbound"):
+                proof = "unknown"
+                sent = utc(row.get("sent_at"))
+                age = (at - sent).total_seconds() if sent and sent <= at else None
+                ages["time_unknown" if age is None else "last_60_min" if age < 3600 else "older"] += 1
+            proofs[proof] += 1
+            if action in ("inspect_now", "inspect_route", "verify_outcome", "respect_hold", "wait_for_check"):
+                actions[action] += 1
+        comparisons = dict(count=len(rows), proof=proofs, actions=actions, unknown_dispatch_age=ages)
+    return {
+        "cloud_at": utc(cloud.get("updated_at")), "tailscale_ok": flag(cloud.get("tailscale_ok")),
+        "dot_door_ok": flag(cloud.get("dot_door_ok")),
+        "seats": {k: v["s"] for k, v in seats.items() if k in agents and isinstance(v, dict)
+                  and v.get("s") in states} if isinstance(seats, dict) else None,
+        "heartbeat_missing_alerts": [d for d in dots if d + ":heartbeat_missing" in alerts]
+        if isinstance(alerts, list) else None,
+        "watchdog_at": utc(watch.get("checked_at") or watch.get("updated_at")),
+        "watchdog_ok": flag(watch.get("ok")), "watchdog_tailscale_ok": network,
+        "cloud_sat_at": utc(status.get("updated_at")), "cloud_sat_ok": flag(status.get("ok")),
+        "gemini_receipts": latest, "routine_at": at, "comparisons": comparisons,
+    }
 
 
 def frontmost_app() -> str | None:
@@ -86,6 +174,7 @@ def parse_counts(stdout: str) -> dict[str, int] | None:
 
 
 def main() -> int:
+    print("HEALTH_CONTEXT=" + json.dumps(health_context(), default=datetime.isoformat, sort_keys=True), flush=True)
     if (Path.home() / ".local/state/mairon-babysit/aside-focus-changed").exists():
         for name in ASSISTANTS:
             print(f"{name}: UNVERIFIED (prior focus change, browser checks suspended)")

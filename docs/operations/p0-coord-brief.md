@@ -21,7 +21,7 @@ Optional scratch, never source of truth: `~/.local/state/mairon-orch/p0.json`.
 ## First actions after restart
 
 1. Run `python3 scripts/mairon_orch_recover.py`.
-2. Confirm `mairon p1` and `cloud sat` are alive by name.
+2. Confirm `mairon p1` and `cloud sat` by name. Each authorized hour reconcile one [Cloud Sat pass](cloud-sat-orch-brief.md#hourly-cloud-sat-pass) with the scheduled evidence. Verify the receipt and follow through on missing assignment inputs even when the headline is green.
 3. Drive open P0 PRs from live GitHub state, not from a stale local summary.
 4. Do not take P1 cloud dispatch or cloud-sat health work unless those surfaces are missing and the operator asks you to cover them.
 

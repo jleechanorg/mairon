@@ -1133,3 +1133,15 @@ test("a delayed live fill never opens a composer after expiry or on a newly busy
     assert.equal(receipt.action,busy ? "busy" : "expired");
   }
 });
+
+test("a later reservation cannot race a standalone probe during board operation", async () => {
+  const email = "operator@example.com";
+  const dom = buildSyntheticDom({email, liveCards:[], earlierCards:[]});
+  // The browser has a stale probe in hand and still sees an empty Activity panel.
+  const receipt = await runActivityScript({dom, cfg:{
+    alias:"G1",email,url:"https://gemini.google.com/u/1/agent?hl=en",boardWindow:true,
+    cliProbe:{tag:"pending-health",prompt:"probe"},fill:false,approve:false,until:Date.now()/1000+60
+  }});
+  assert.equal(receipt.action,"observe");
+  assert.equal(receipt.cliProbeAction,undefined);
+});

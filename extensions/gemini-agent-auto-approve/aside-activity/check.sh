@@ -80,7 +80,7 @@ for(const agent of base.agents){
    const journal=fs.existsSync(journalPath)?fs.readFileSync(journalPath,"utf8"):"";
    if(journal&&!journal.endsWith("\n"))throw Error("incomplete journal");
    const rows=journal?journal.trim().split("\n").map(line=>JSON.parse(line)):[];
-   if(staged||openClaims(agent,rows).length)cfg.cliProbe=null;
+   cfg.cliProbe=null; // A seat can become reserved while Aside waits for Activity.
    if(staged&&fill){
     const route=liveRoute(agent,rows,
       Date.now()/1000,Math.min(base.until,cfg.until,deadline||Infinity));

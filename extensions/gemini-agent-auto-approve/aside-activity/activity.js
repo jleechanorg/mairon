@@ -156,7 +156,7 @@ var inspect=async()=>{
  return {...r,action:'sent',marker:cfg.marker};
 };
 var sendCliProbe=async(r)=>{
- if(cfg.boardWindow&&r.active!==0)return r;
+ if(cfg.boardWindow)return r;
  if(!cfg.cliProbe||cfg.observe_only||['sent','uncertain'].includes(r.action)||!await same())return r;
  if(Date.now()>=cfg.until*1000)return {...r,cliProbeAction:'expired'};
  if(await tab.evaluate(m=>document.body.innerText.includes(m),cfg.cliProbe.tag))return {...r,cliProbeAction:'already sent',cliProbeTag:cfg.cliProbe.tag};

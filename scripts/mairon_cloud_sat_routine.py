@@ -101,6 +101,13 @@ def _comparisons(now):
             # turn a future-dated event into evidence on a later tick.
             result = dispatch.compare_work(sample)
             work = sample["work"]
+            observation = directory / "observations" / source
+            if source != "p0-review-assignments.json" and observation.exists():
+                latest = json.loads(observation.read_text(), object_pairs_hook=dispatch._unique_json)
+                result = dispatch.compare_work(latest)
+                if latest["work"] != work or latest["now"] < sample["now"] or work["attempt_id"] != source:
+                    raise ValueError("observation binding")
+                sample = latest
             sent = dispatch.parse_iso_utc(sent_at)
             if (not key or key != work["id"] or not record.get("seat")
                     or record["seat"] != work["seat"] or not sent
@@ -115,7 +122,7 @@ def _comparisons(now):
                            probe=probe if probe and probe["at"] <= sample["now"] else None)
             if minute != sample["now"]:
                 result = dispatch.compare_work(current)
-        except (ValueError, OverflowError, TypeError):
+        except (OSError, ValueError, OverflowError, TypeError, RecursionError):
             yield dict(row, missing=["valid, bound comparison"])
             continue
         if legacy is not None and source != "p0-review-assignments.json":

@@ -254,6 +254,7 @@ def write_dispatch_receipt(
     dispatches_dir: Path = DEFAULT_DISPATCHES_DIR,
     now: datetime | str | None = None,
     owner: str = DEFAULT_OWNER,
+    tracking: dict | None = None,
 ) -> Path:
     """Validate and atomically write a dispatch receipt JSON file."""
     if not _is_non_empty_str(seat):
@@ -318,7 +319,59 @@ def write_dispatch_receipt(
         "class": resolved_class,
         "owner": owner,
     }
+    if tracking is not None:
+        if not isinstance(tracking, dict) or tracking.keys() != {
+            "expected", "repo", "head", "finding_ref", "check", "hold"
+        }:
+            raise ValueError("tracking needs expected, repo, head, finding_ref, check and hold")
+        sent = int(now_dt.timestamp() // 60)
+        work = {k: v for k, v in tracking.items() if k != "hold"}
+        work.update(id=cleaned_backlog, attempt_id=target.name, owner=owner, seat=receipt["seat"], sent=sent)
+        sample = dict(work=work, now=sent, hold=tracking["hold"], events=[], probe=None)
+        if compare_work(sample)["proof"] == "unbound":
+            raise ValueError("tracking requires backlog ID and exact artifact identity")
+        receipt["comparison"] = sample
     _write_json_atomic(target, receipt)
+    return target
+
+
+def observe_work(path: Path, update: dict) -> Path:
+    """Append coordinator-verified evidence without rewriting dispatch state."""
+    import fcntl
+
+    if path.suffix != ".json" or path.is_symlink() or not path.is_file():
+        raise ValueError("expected a dispatch receipt JSON file")
+    if not isinstance(update, dict) or update.keys() != {"events", "now", "probe", "hold"}:
+        raise ValueError("expected events, now, probe and hold")
+    target = path.parent / "observations" / path.name
+    with path.open() as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        receipt = json.load(stream, object_pairs_hook=_unique_json)
+        if not isinstance(receipt, dict) or _is_completed(receipt):
+            raise ValueError("expected an open tracked receipt")
+        initial = receipt.get("comparison")
+        compare_work(initial)
+        work = initial["work"]
+        if work["attempt_id"] != path.name:
+            raise ValueError("attempt does not match receipt")
+        prior = json.loads(target.read_text(), object_pairs_hook=_unique_json) if target.exists() else initial
+        compare_work(prior)
+        sample = dict(update, work=work)
+        compare_work(sample)
+        now = int(datetime.now(timezone.utc).timestamp() // 60)
+        if prior["work"] != work or not prior["now"] <= sample["now"] <= now:
+            raise ValueError("mismatched work or out-of-order observation")
+        if sample["probe"] and sample["probe"]["at"] > sample["now"]:
+            raise ValueError("future probe")
+        events = list(prior["events"])
+        for event in update["events"]:
+            if event["at"] > sample["now"] or any(event[k] != work[k] for k in
+                    ("id", "attempt_id", "seat", "repo", "head", "finding_ref")):
+                raise ValueError("future or mismatched event")
+            if event not in events:
+                events.append(event)
+        sample["events"] = events
+        _write_json_atomic(target, sample)
     return target
 
 
@@ -399,6 +452,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_write = sub.add_parser("write", help="Write a new dispatch receipt JSON file.")
+    p_write.add_argument("--track", action="store_true", help="Read comparison metadata from stdin")
+    observe = sub.add_parser("observe-work", help="Record verified assignment observations from stdin")
+    observe.add_argument("receipt", type=Path)
     p_write.add_argument("--seat", required=True)
     p_write.add_argument("--task", required=True)
     p_write.add_argument("--expected-artifact", required=True)
@@ -430,9 +486,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
         return 0
+    if args.command == "observe-work":
+        try:
+            print(observe_work(args.receipt, json.load(sys.stdin, object_pairs_hook=_unique_json)))
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 2
+        return 0
     if args.command == "write":
         try:
+            tracking = json.load(sys.stdin, object_pairs_hook=_unique_json) if args.track else None
+            if args.track and tracking is None:
+                raise ValueError("missing tracking metadata")
             path = write_dispatch_receipt(
+                tracking=tracking,
                 seat=args.seat,
                 task=args.task,
                 expected_artifact=args.expected_artifact,

@@ -156,6 +156,53 @@ class ComparisonRoutineTests(unittest.TestCase):
         row = json.loads(self.stamp.read_text())["comparisons"][0]
         self.assertEqual((row["action"], row["reachability"]), ("inspect_now", "unknown"))
 
+    def test_writer_to_scheduled_result_without_editing_receipt(self):
+        dr = routine.dispatch
+        directory = self.assignment_path.parent
+        sent = dt.datetime.fromtimestamp((self.now - 120) * 60, dt.timezone.utc)
+        deadline = (sent + dt.timedelta(hours=4)).isoformat()
+        meta = {k: self.sample["work"][k] for k in ("expected", "repo", "head", "finding_ref", "check")}
+        args = ["write", "--track", "--seat", "TestDot", "--task", "review", "--expected-artifact",
+                "review", "--backlog-id", "B", "--deadline", deadline, "--window-end", deadline,
+                "--dispatches-dir", str(directory), "--now", sent.isoformat()]
+        with patch("sys.stdin", StringIO(json.dumps(dict(meta, hold=None)))), redirect_stdout(StringIO()) as out:
+            self.assertEqual(dr.main(args), 0)
+        receipt = Path(out.getvalue().strip())
+        before = receipt.read_bytes()
+        work = json.loads(before)["comparison"]["work"]
+        self.assertEqual(work["attempt_id"], receipt.name)
+        event = {k: work[k] for k in ("id", "seat", "attempt_id", "head", "repo", "finding_ref")}
+
+        def tick():
+            self.run_once()
+            return next(r for r in json.loads(self.stamp.read_text())["comparisons"] if r["id"] == "B")
+
+        self.assertEqual(tick()["last_step"], "sent")
+        for kind, issuer, outcome in [("ack", "coordinator", None), ("review", "artifact_verifier", "approved")]:
+            evidence = dict(event, at=self.now-1, kind=kind, ev_ref=kind, verified_by=issuer, outcome=outcome)
+            update = dict(now=self.now, events=[evidence], probe=None, hold=None)
+            with patch("sys.stdin", StringIO(json.dumps(update))), redirect_stdout(StringIO()):
+                self.assertEqual(dr.main(["observe-work", str(receipt)]), 0)
+            row = tick()
+            self.assertEqual(row["last_step"], kind)
+        self.assertEqual(row["action"], "verify_outcome")
+        sidecar = directory / "observations" / receipt.name
+        verified = sidecar.read_bytes()
+        for bad in (dict(update, now=self.now-1),
+                    dict(update, events=[dict(evidence, attempt_id="prior")]),
+                    dict(update, events=[dict(evidence, at=self.now+1)])):
+            with self.assertRaises(ValueError):
+                dr.observe_work(receipt, bad)
+            self.assertEqual(sidecar.read_bytes(), verified)
+        dr.observe_work(receipt, update)
+        self.assertEqual(len(json.loads(sidecar.read_bytes())["events"]), 2)
+        opposed = dict(evidence, ev_ref="independent", outcome="withheld")
+        dr.observe_work(receipt, dict(update, events=[opposed]))
+        self.assertEqual(tick()["proof"], "conflict")
+        dr.observe_work(receipt, dict(update, events=[], hold={"reason": "pause", "release_condition": "owner"}))
+        self.assertEqual(tick()["action"], "respect_hold")
+        self.assertEqual(receipt.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

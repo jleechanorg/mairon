@@ -2,6 +2,9 @@
 """Dispatch receipt CLI for p1-orch seat assignments (stdlib only).
 
 Subcommands:
+  compare-work:
+      Compare a single normalized observation from stdin. This read-only
+      recommendation assumes the caller checked evidence at its source.
   write:
       Write ``~/.local/state/mairon-orch/dispatches/<seat>-<UTC timestamp>.json``
       with ``{seat, task, backlog_id, expected_artifact, dispatched_at, deadline,
@@ -39,12 +42,155 @@ from mairon_seats_collector import (  # noqa: E402
     CLASS_TIMEOUT_MINUTES,
     DEFAULT_DISPATCHES_DIR,
     DEFAULT_SEATS_PATH,
+    PROBE_MAX_AGE_MINUTES,
     seat_class_for,
 )
 
 DEFAULT_WINDOW_END = "2026-12-24T23:06:11Z"
 DEFAULT_OWNER = "p1-orch"
 COMPLETED_STATUSES = frozenset({"completed", "closed", "done"})
+
+
+def compare_work(sample: dict[str, Any]) -> dict[str, Any]:
+    """Compare one frozen assignment with source-verified, normalized events."""
+    def require_keys(value: Any, keys: set[str], field: str) -> dict[str, Any]:
+        if not isinstance(value, dict):
+            raise ValueError(f"{field}: expected object")
+        missing, extra = keys - value.keys(), value.keys() - keys
+        if missing or extra:
+            detail = f"missing {sorted(missing)}" if missing else f"extra {sorted(extra)}"
+            raise ValueError(f"{field}: {detail}")
+        return value
+
+    def require_minute(value: Any, field: str) -> None:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{field}: expected non-negative integer")
+
+    def require_text(value: Any, field: str) -> None:
+        if not _is_non_empty_str(value):
+            raise ValueError(f"{field}: expected non-empty string")
+
+    sample = require_keys(sample, {"now", "work", "probe", "hold", "events"}, "sample")
+    now = sample["now"]
+    require_minute(now, "now")
+    work = sample["work"]
+    identity_keys = ("id", "attempt_id", "seat", "repo", "head", "finding_ref")
+    work = require_keys(work, {*identity_keys, "owner", "sent", "check", "expected"}, "work")
+
+    def identity(record: dict, field: str) -> tuple:
+        for key in identity_keys:
+            if record[key] is not None:
+                require_text(record[key], f"{field}.{key}")
+        if record["repo"] is not None and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", record["repo"]):
+            raise ValueError(f"{field}.repo: expected owner/name")
+        if record["head"] is not None and not re.fullmatch(r"[0-9a-f]{40}", record["head"]):
+            raise ValueError(f"{field}.head: expected full lowercase Git SHA")
+        return tuple(record[key] for key in identity_keys)
+
+    target = identity(work, "work")
+    require_text(work["owner"], "work.owner")
+    require_minute(work["sent"], "work.sent")
+    require_minute(work["check"], "work.check")
+    if work["sent"] > now or work["sent"] > work["check"]:
+        raise ValueError("work.sent: cannot exceed now or work.check")
+    expected = work["expected"]
+    if expected not in ("review", "finding"):
+        raise ValueError("work.expected: expected review or finding")
+    # A code review has no finding reference. A research finding has no Git identity.
+    required = {"id", "attempt_id", "seat"}
+    required.update(("repo", "head") if expected == "review" else ("finding_ref",))
+    complete = {key for key in identity_keys if work[key] is not None} == required
+
+    probe = sample["probe"]
+    if probe is not None:
+        probe = require_keys(probe, {"at", "status"}, "probe")
+        require_minute(probe["at"], "probe.at")
+        if probe["status"] not in ("ok", "failed"):
+            raise ValueError("probe.status: expected ok or failed")
+    hold = sample["hold"]
+    if hold is not None:
+        hold = require_keys(hold, {"reason", "release_condition"}, "hold")
+        require_text(hold["reason"], "hold.reason")
+        require_text(hold["release_condition"], "hold.release_condition")
+    events = sample["events"]
+    if not isinstance(events, list):
+        raise ValueError("events: expected array")
+    eligible_by_ref: dict[str, dict[str, Any]] = {}
+    ambiguous_refs: set[str] = set()
+    for i, event in enumerate(events):
+        field = f"events[{i}]"
+        event = require_keys(event, {*identity_keys, "at", "kind", "ev_ref", "verified_by", "outcome"}, field)
+        require_minute(event["at"], field + ".at")
+        if event["kind"] not in ("ack", "started", "review", "finding"):
+            raise ValueError(field + ".kind: invalid enum")
+        if event["verified_by"] not in (None, "coordinator", "artifact_verifier"):
+            raise ValueError(field + ".verified_by: invalid enum")
+        if event["outcome"] not in (None, "approved", "withheld", "delivered"):
+            raise ValueError(field + ".outcome: invalid enum")
+        if event["ev_ref"] is not None and not _is_non_empty_str(event["ev_ref"]):
+            raise ValueError(field + ".ev_ref: expected string or null")
+        if identity(event, field) != target or not complete:
+            continue
+        if not work["sent"] <= event["at"] <= now:
+            continue
+        if event["ev_ref"] is None:
+            continue
+        if event["kind"] in ("ack", "started"):
+            valid = event["verified_by"] == "coordinator" and event["outcome"] is None
+        else:
+            allowed = ("approved", "withheld") if expected == "review" else ("delivered",)
+            valid = event["kind"] == expected and event["verified_by"] == "artifact_verifier" and event["outcome"] in allowed
+        if not valid:
+            continue
+        previous = eligible_by_ref.get(event["ev_ref"])
+        if previous is not None and previous != event:
+            ambiguous_refs.add(event["ev_ref"])
+        else:
+            eligible_by_ref[event["ev_ref"]] = event
+    eligible = [e for ref, e in eligible_by_ref.items() if ref not in ambiguous_refs]
+    results = {e["outcome"] for e in eligible if e["kind"] == expected}
+    steps = {e["kind"] for e in eligible}
+    last = "started" if "started" in steps else "ack" if "ack" in steps else "sent"
+    outcome = None
+    if not complete:
+        proof = "unbound"
+    elif ambiguous_refs or len(results) > 1:
+        proof = "conflict"
+    elif results:
+        proof, last, outcome = "matched", expected, results.pop()
+    else:
+        proof = "missing"
+
+    reach = "unknown"
+    if probe and probe["at"] <= now:
+        if now - probe["at"] > PROBE_MAX_AGE_MINUTES:
+            reach = "stale"
+        else:
+            reach = "observed" if probe["status"] == "ok" else "failed"
+    if hold:
+        action = "respect_hold"
+    elif proof in ("unbound", "conflict"):
+        action = "inspect_now"
+    elif proof == "matched":
+        action = "verify_outcome"
+    elif now < work["check"]:
+        action = "wait_for_check"
+    elif reach == "failed":
+        action = "inspect_route"
+    else:
+        action = "inspect_now"
+    return {"id": work["id"], "attempt_id": work["attempt_id"], "reachability": reach,
+            "last_step": last, "proof": proof, "outcome": outcome, "owner": work["owner"],
+            "check": work["check"], "hold": hold, "action": action}
+
+
+def _unique_json(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
 
 
 def _is_non_empty_str(value: Any) -> bool:
@@ -269,11 +415,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--now", default=None)
     p_list.add_argument("--json", action="store_true")
 
+    sub.add_parser("compare-work", help="Compare one normalized assignment with verified evidence on stdin.")
+
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.command == "compare-work":
+        try:
+            result = compare_work(json.load(sys.stdin, object_pairs_hook=_unique_json))
+        except ValueError as exc:
+            sys.stderr.write(f"ERROR: invalid compare-work JSON: {exc}\n")
+            return 2
+        sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
+        return 0
     if args.command == "write":
         try:
             path = write_dispatch_receipt(

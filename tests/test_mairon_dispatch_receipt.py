@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -364,6 +365,172 @@ class MaironDispatchReceiptTests(unittest.TestCase):
             rc = dr.main(["list-overdue", "--dispatches-dir", str(self.dispatches_dir), "--seats-path", str(self.seats_path), "--now", "not-a-timestamp"])
         self.assertEqual(rc, 1)
         self.assertIn("ERROR: Invalid --now timestamp", err_buf.getvalue())
+
+
+class WorkCases(unittest.TestCase):
+    def sample(self) -> dict:
+        identity = {
+            "id": "coord/A", "attempt_id": "dispatch/A1", "seat": "TestDot",
+            "repo": "jleechanorg/mairon",
+            "head": "020084732ff7b3881e4e4f22e4ab2986ff2c9b9e", "finding_ref": None,
+        }
+        return {
+            "now": 120,
+            "work": {**identity, "owner": "coord", "sent": 0, "check": 90, "expected": "review"},
+            "probe": {"at": 118, "status": "ok"},
+            "hold": None,
+            "events": [
+                {**identity, "at": 2, "kind": "ack", "ev_ref": "receipt/101",
+                 "verified_by": "coordinator", "outcome": None},
+                {**identity, "id": "coord/B", "attempt_id": "dispatch/B1", "at": 115,
+                 "kind": "review", "ev_ref": "review/201",
+                 "verified_by": "artifact_verifier", "outcome": "withheld"},
+            ],
+        }
+
+    def expected(self) -> dict:
+        return {"id": "coord/A", "attempt_id": "dispatch/A1", "reachability": "observed",
+                "last_step": "ack", "proof": "missing", "outcome": None,
+                "owner": "coord", "check": 90, "hold": None, "action": "inspect_now"}
+
+
+class TestWorkMatch(WorkCases):
+    def test_other_task_artifact_does_not_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dispatches = root / "dispatches"
+            dispatches.mkdir()
+            (dispatches / "A1.json").write_text(json.dumps({
+                "seat": "TestDot", "class": "dot", "task": "Review A", "backlog_id": "coord/A",
+                "owner": "coord", "expected_artifact": "review",
+                "dispatched_at": "2026-12-24T00:00:00Z", "deadline": "2026-12-24T01:30:00Z",
+            }), encoding="utf-8")
+            seats = root / "seats.json"
+            seats.write_text(json.dumps({"seats": {"TestDot": {"last_artifact": {
+                "kind": "review", "ref": "review/201", "age_min": 5,
+            }}}}), encoding="utf-8")
+            kwargs = {"dispatches_dir": dispatches, "seats_path": seats,
+                      "now": "2026-12-24T02:00:00Z"}
+            self.assertEqual(dr.list_overdue_dispatches(**kwargs), [])
+            seats.write_text(json.dumps({"seats": {"TestDot": {"last_artifact": None}}}), encoding="utf-8")
+            overdue = dr.list_overdue_dispatches(**kwargs)
+            self.assertEqual(len(overdue), 1)
+            self.assertEqual(overdue[0]["backlog_id"], "coord/A")
+        self.assertEqual(dr.compare_work(self.sample()), self.expected())
+
+
+class TestWorkEvidence(WorkCases):
+    def test_identity_conflicts_holds_and_probe_boundaries(self) -> None:
+        base = self.sample()
+        result = dict(base["events"][1], id="coord/A", attempt_id="dispatch/A1")
+        expected = {**self.expected(), "last_step": "review", "proof": "matched",
+                    "outcome": "withheld", "action": "verify_outcome"}
+        matched = {**base, "events": [base["events"][0], result]}
+        self.assertEqual(dr.compare_work(matched), expected)
+
+        for field, value in (("repo", "other/repo"), ("repo", None),
+                             ("head", "ffffffffffffffffffffffffffffffffffffffff"),
+                             ("attempt_id", "dispatch/old"), ("seat", "G1"),
+                             ("id", "coord/other"), ("ev_ref", None),
+                             ("verified_by", None), ("verified_by", "coordinator"), ("at", 121)):
+            with self.subTest(field=field, value=value):
+                bad = dict(result, **{field: value})
+                self.assertEqual(dr.compare_work({**matched, "events": [base["events"][0], bad]}),
+                                 self.expected())
+        presend = dict(result, at=0)
+        self.assertEqual(dr.compare_work({**matched, "work": {**base["work"], "sent": 1},
+                                          "events": [base["events"][0], presend]}), self.expected())
+        unbound = {**matched, "work": {**base["work"], "head": None}}
+        self.assertEqual(dr.compare_work(unbound), {**self.expected(), "proof": "unbound", "last_step": "sent"})
+
+        ack = base["events"][0]
+        for events in ([ack, dict(ack, at=3)], [dict(ack, at=3), ack]):
+            self.assertEqual(dr.compare_work({**base, "events": events}),
+                             {**self.expected(), "proof": "conflict", "last_step": "sent"})
+        repeated = {**matched, "events": [*matched["events"], result, dict(result, id="coord/B")]}
+        self.assertEqual(dr.compare_work(repeated), expected)
+        opposing = dict(result, ev_ref="review/202", outcome="approved")
+        conflict_result = {**self.expected(), "proof": "conflict"}
+        for events in ([base["events"][0], result, opposing],
+                       [opposing, result, base["events"][0]],
+                       [base["events"][0], result, dict(opposing, ev_ref="review/201")]):
+            self.assertEqual(dr.compare_work({**matched, "events": events}), conflict_result)
+        hold = {"reason": "quota", "release_condition": "owner confirms restored capacity"}
+        self.assertEqual(dr.compare_work({**matched, "hold": hold}),
+                         {**expected, "hold": hold, "action": "respect_hold"})
+        self.assertEqual(dr.compare_work({**matched, "events": [base["events"][0], result, opposing], "hold": hold}),
+                         {**conflict_result, "hold": hold, "action": "respect_hold"})
+
+        started = dict(base["events"][0], kind="started", ev_ref="receipt/102")
+        self.assertEqual(dr.compare_work({**base, "events": [started]}),
+                         {**self.expected(), "last_step": "started"})
+        approved = dict(result, outcome="approved")
+        self.assertEqual(dr.compare_work({**matched, "events": [approved]}),
+                         {**expected, "outcome": "approved"})
+        finding_work = {**base["work"], "repo": None, "head": None,
+                        "finding_ref": "research/cloud-supervision", "expected": "finding"}
+        finding = {**result, "repo": None, "head": None,
+                   "finding_ref": "research/cloud-supervision", "kind": "finding",
+                   "ev_ref": "finding/301", "outcome": "delivered"}
+        finding_expected = {**expected, "last_step": "finding", "proof": "matched",
+                            "outcome": "delivered", "action": "verify_outcome"}
+        self.assertEqual(dr.compare_work({**base, "work": finding_work, "events": [finding]}), finding_expected)
+        self.assertEqual(dr.compare_work({**base, "work": finding_work,
+                                          "events": [dict(finding, finding_ref="research/other")]}),
+                         {**self.expected(), "last_step": "sent"})
+        self.assertEqual(dr.compare_work({**base, "probe": {"at": 120, "status": "failed"}}),
+                         {**self.expected(), "reachability": "failed", "action": "inspect_route"})
+        self.assertEqual(dr.compare_work({**base, "probe": {"at": 75, "status": "ok"}})["reachability"], "observed")
+        self.assertEqual(dr.compare_work({**base, "probe": {"at": 74, "status": "ok"}})["reachability"], "stale")
+        self.assertEqual(dr.compare_work({**base, "probe": {"at": 121, "status": "ok"}})["reachability"], "unknown")
+        self.assertEqual(dr.compare_work({**base, "probe": None})["reachability"], "unknown")
+        self.assertEqual(dr.compare_work({**base, "work": {**base["work"], "check": 121}})["action"], "wait_for_check")
+
+
+class TestCompareCLI(WorkCases):
+    def test_json_cli_returns_exact_outputs_for_all_acceptance_cases(self) -> None:
+        a = self.sample()
+        a_out = self.expected()
+        result = dict(a["events"][1], id="coord/A", attempt_id="dispatch/A1")
+        b = {**a, "events": [a["events"][0], result]}
+        b_out = {**a_out, "last_step": "review", "proof": "matched",
+                 "outcome": "withheld", "action": "verify_outcome"}
+        opposing = dict(result, ev_ref="review/202", outcome="approved")
+        c = {**b, "events": [*b["events"], opposing]}
+        c_out = {**a_out, "proof": "conflict"}
+        hold = {"reason": "quota", "release_condition": "owner confirms restored capacity"}
+        d = {**c, "hold": hold}
+        d_out = {**c_out, "hold": hold, "action": "respect_hold"}
+        for sample, expected in ((a, a_out), (b, b_out), (c, c_out), (d, d_out)):
+            with self.subTest(expected=expected["proof"]):
+                before = json.dumps(sample, sort_keys=True)
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err), patch("sys.stdin", io.StringIO(before)):
+                    rc = dr.main(["compare-work"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(json.loads(out.getvalue()), expected)
+                self.assertEqual(err.getvalue(), "")
+                self.assertEqual(json.dumps(sample, sort_keys=True), before)
+
+    def test_json_cli_rejects_malformed_inputs(self) -> None:
+        valid = self.sample()
+        malformed = [
+            ('{"now":1,"now":2}', "duplicate"),
+            ("{", "json"),
+            (json.dumps({**valid, "now": True}), "now"),
+            (json.dumps({**valid, "work": {**valid["work"], "head": "h1"}}), "head"),
+            (json.dumps({**valid, "work": {k: v for k, v in valid["work"].items() if k != "owner"}}), "owner"),
+            (json.dumps({**valid, "work": {**valid["work"], "expected": "unknown"}}), "expected"),
+        ]
+        for raw, diagnostic in malformed:
+            with self.subTest(diagnostic=diagnostic):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err), patch("sys.stdin", io.StringIO(raw)):
+                    rc = dr.main(["compare-work"])
+                self.assertEqual(rc, 2)
+                self.assertEqual(out.getvalue(), "")
+                self.assertIn(diagnostic, err.getvalue().lower())
+
 
 if __name__ == "__main__":
     unittest.main()

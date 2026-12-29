@@ -246,6 +246,107 @@ class Matching(unittest.TestCase):
                     self.assertTrue(val == ["no_eligible_work"] or val[0] == "propose")
 
 
+class MatchingLongChain(unittest.TestCase):
+    def test_long_chain_iterative_no_recursion_error(self):
+        seats = {f"S{i:04d}": "free" for i in range(1101)}
+        jobs = [{"id": f"J{i}", "owner": "coord",
+                 "eligible": [f"S{i:04d}", f"S{i+1:04d}"]} for i in range(1100)]
+        jobs.append({"id": "J1100", "owner": "coord", "eligible": ["S0000"]})
+        inp = {"pass": 1, "check": 2, "complete": True, "seats": seats, "jobs": jobs}
+        result = run_cli(inp)
+        self.assertEqual(result.returncode, 0, result.stderr[-300:])
+        out = json.loads(result.stdout)
+        proposed = {v[1] for v in out["seats"].values() if v and v[0] == "propose"}
+        self.assertEqual(len(proposed), 1101)
+        self.assertEqual(out["seats"]["S0000"], ["propose", "J1100"])
+        self.assertEqual(out["waiting"], {})
+
+
+class MatchingLedgerMerge(unittest.TestCase):
+    def test_ledger_merges_evidence_per_attempt_both_orders(self):
+        import mairon_refill as refill
+        first = [{"attempt_id": "A1"}, {"attempt_id": "A1", "transport_receipt": "r/1"}]
+        second = list(reversed(first))
+        for rows in (first, second):
+            out = refill.action_ledger_counts(rows)
+            self.assertEqual(out, {"sent": 1, "starts": 0, "unresolved_intents": 0})
+
+    def test_malformed_or_missing_evidence_is_not_proven(self):
+        import mairon_refill as refill
+        rows = [
+            {"attempt_id": "A1", "transport_receipt": True},
+            {"attempt_id": "A1", "verified_start": 1},
+            {"attempt_id": "A1", "transport_receipt": "   "},
+            {"attempt_id": "A2", "verified_start": {}},
+            {"attempt_id": "A3", "transport_receipt": "r/1"},
+            {"attempt_id": "A3", "verified_start": "s/1"},
+            {"attempt_id": "A4", "transport_receipt": "r/2", "verified_start": None},
+            {"attempt_id": ""}, {"attempt_id": None}, "junk", {"attempt_id": 5},
+            {"attempt_id": "A5", "transport_receipt": "r/3", "verified_start": " "},
+        ]
+        out = refill.action_ledger_counts(rows)
+        # A1 malformed receipt/start only -> unresolved; A2 malformed start -> unresolved
+        # (no receipt so unresolved); A3 both verified -> sent+start; A4 receipt only -> sent;
+        # A5 blank start not proven -> sent. A3 is resolved (not unresolved).
+        self.assertEqual(out, {"sent": 3, "starts": 1, "unresolved_intents": 2})
+
+
+class HandoffProjection(unittest.TestCase):
+    def test_missing_r1_via_actual_projection_to_cli(self):
+        manifest = {"complete": True, "seats": {"G1": "free", "TestDot": "free"},
+                    "jobs": ["F", "R", "W"]}
+        rows = {"F1": {"job": "F"}, "R1": {"job": "R"}, "W1": {"job": "W"}}
+        self.assertTrue(refill_complete(manifest, rows))
+        rows.pop("R1")
+        complete = refill_complete(manifest, rows)
+        inp = {"pass": 100, "check": 110, "complete": complete,
+               "seats": manifest["seats"],
+               "jobs": [{"id": "F", "owner": "coord", "eligible": ["G1", "TestDot"]},
+                        {"id": "R", "owner": "coord", "eligible": ["G1"]},
+                        {"id": "W", "owner": "P1", "eligible": ["G1"]}]}
+        result = run_cli(inp)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        out = json.loads(result.stdout)
+        self.assertEqual(out["waiting"], {"F": "refresh", "R": "refresh", "W": "refresh"})
+        self.assertEqual(out["seats"], {"G1": ["refresh"], "TestDot": ["refresh"]})
+
+    def test_handoff_states_restart_held_unknown_fast_result_overlap(self):
+        import mairon_refill as refill
+        # held + unknown seats stay non-free; no proposal is made to them.
+        inp = {"pass": 100, "check": 110, "complete": True,
+               "seats": {"G1": "held", "G2": "unknown", "TestDot": "free"},
+               "jobs": [{"id": "R", "owner": "coord", "eligible": ["G1", "G2", "TestDot"]}]}
+        out = json.loads(run_cli(inp).stdout)
+        self.assertEqual(out["seats"], {"G1": ["held"], "G2": ["unknown"],
+                                        "TestDot": ["propose", "R"]})
+        self.assertEqual(out["waiting"], {})
+        # overlapping sender: pilot removes G1 edges before recomputing.
+        overlap = {"pass": 100, "check": 110, "complete": True,
+                   "seats": {"G1": "free", "TestDot": "free"},
+                   "jobs": [{"id": "F", "owner": "coord", "eligible": ["TestDot"]},
+                            {"id": "R", "owner": "coord", "eligible": []},
+                            {"id": "W", "owner": "P1", "eligible": []}]}
+        out = json.loads(run_cli(overlap).stdout)
+        self.assertEqual(out["seats"], {"G1": ["no_eligible_work"],
+                                        "TestDot": ["propose", "F"]})
+        self.assertEqual(out["waiting"], {"R": "incompatible", "W": "incompatible"})
+        # restart: unresolved intent survives; later receipt for same attempt resolves it.
+        restart_rows = [{"attempt_id": "A1", "transport_receipt": None},
+                        {"attempt_id": "A2", "transport_receipt": "r/9"}]
+        self.assertEqual(refill.action_ledger_counts(restart_rows),
+                         {"sent": 1, "starts": 0, "unresolved_intents": 1})
+        # fast result: review matched without any started event proves delivery only.
+        h = Handoff()
+        ident = h.identity()
+        review = {**ident, "at": 105, "kind": "review", "ev_ref": "review/fast",
+                  "verified_by": "artifact_verifier", "outcome": "approved"}
+        r = h.compare(h.sample(106, [review]))
+        self.assertEqual((r["last_step"], r["proof"], r["outcome"], r["action"]),
+                         ("review", "matched", "approved", "verify_outcome"))
+        self.assertEqual(refill.action_ledger_counts(
+            [{"attempt_id": "dispatch/A1", "transport_receipt": "receipt/101"}])["starts"], 0)
+
+
 class Handoff(unittest.TestCase):
     def compare(self, sample):
         import mairon_dispatch_receipt as receipt

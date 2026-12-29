@@ -43,3 +43,7 @@ Do not drive P0 PRs, Prod deploys, force-push, or print secrets. One writer per 
 - When `coord`'s regular scan (or your own poll) finds PRs waiting on review, actively assign reviewers. Never wait on Codex GitHub review when Codex quota is exhausted, or on CodeRabbit/Bugbot (optional advisory only; never a gate or a wait).
 - Reviewer order: Dots and Gemini Agents primarily (all 3 Dot accounts `jlc-wa`, `jlc-mini`, `TestDot` at `6/6` slots; all 3 Gemini Agent accounts `G1`, `G2`, `G3` at `6` concurrent Activity cards), then other local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) under `/advice`, and Claude Duet only if its credits allow under the `$480` cap. Leave `agy` Claude/GPT quota untouched.
 - A reviewer never reviews its own work; count only independent exact-head verdicts. Keep one writer per branch and existing merge holds.
+
+## Cloud refill board (REFILL-1228)
+
+At each authorized hourly check the P1 owner confirms live backlog and compatibility decisions for the pure board `scripts/mairon_refill.py` (see the [P0 coord brief](p0-coord-brief.md#cloud-refill-board-refill-1228-design-in-roadmap-sq-mairon-refill-design-2026-12-28md) and roadmap `sq-mairon-refill-design-2026-12-28.md`). Rank P1 jobs behind P0, oldest ready first; report excluded jobs and reasons; never invent IDs; one accountable coordinator serializes the handoff; use `write --track` and `observe-work` for pickup and outcome. Shadow only until a pilot is authorized.

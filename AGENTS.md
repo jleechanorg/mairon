@@ -44,8 +44,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 13,800 | 2,300 |
-| `tests` | `tests/` | 14,080 | 2,600 |
+| `scripts` | `scripts/` | 13,990 | 2,300 |
+| `tests` | `tests/` | 14,405 | 2,600 |
 | `skills` | `.claude/` | 1,500 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,600 | 1,750 |
@@ -56,4 +56,4 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | `mairon-docs-config` | other `mairon/` files (`SOUL.md`, `CLOUD_ASSISTANT_SOUL.md`, `priorities.json`, docs, fixtures, release, deploy) | 3,800 | 770 |
 | `launchd-ci-root` | `launchd/`, `.github/`, root files | 400 | 120 |
 
-On December 28 the test budget grew by 200 lines to cover the 17-line overage on main and the assignment comparison regression matrix. The scheduled Cloud Sat integration adds another 200 lines of test capacity for clock, delivery, receipt and recovery coverage. The hourly health summary and its isolation and evidence tests add 100 skills lines and 80 test lines to the budgets.
+On December 28 the test budget grew by 200 lines to cover the 17-line overage on main and the assignment comparison regression matrix. The scheduled Cloud Sat integration adds another 200 lines of test capacity for clock, delivery, receipt and recovery coverage. The hourly health summary and its isolation and evidence tests add 100 skills lines and 80 test lines to the budgets. The refill board (REFILL-1228, roadmap sq-mairon-refill-design-2026-12-28.md) adds scripts/mairon_refill.py (190 lines), tests/test_mairon_refill.py (326 lines) and the handoff procedure/story docs; the scripts and tests budgets are raised to the measured totals 13,990 and 14,405 for it.

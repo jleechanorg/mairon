@@ -23,6 +23,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -254,6 +255,8 @@ def write_dispatch_receipt(
     dispatches_dir: Path = DEFAULT_DISPATCHES_DIR,
     now: datetime | str | None = None,
     owner: str = DEFAULT_OWNER,
+    tracking: dict | None = None,
+    source_file: str | None = None,
 ) -> Path:
     """Validate and atomically write a dispatch receipt JSON file."""
     if not _is_non_empty_str(seat):
@@ -282,44 +285,117 @@ def write_dispatch_receipt(
         )
 
     cleaned_backlog = backlog_id.strip() if isinstance(backlog_id, str) and backlog_id.strip() else None
-    if cleaned_backlog is not None:
-        for existing_path, existing in _iter_dispatches(dispatches_dir):
-            existing_backlog = existing.get("backlog_id")
-            if not isinstance(existing_backlog, str) or existing_backlog.strip() != cleaned_backlog:
-                continue
-            if _is_completed(existing):
-                continue
-            existing_deadline = parse_iso_utc(existing.get("deadline"))
-            if existing_deadline is not None and now_dt <= existing_deadline:
-                raise ValueError(
-                    f"Backlog ID {cleaned_backlog!r} already has an open dispatch receipt: {existing_path.name}"
-                )
+    # One directory-wide lock protects both backlog uniqueness and attempt IDs.
+    dispatches_dir.mkdir(parents=True, exist_ok=True)
+    with (dispatches_dir / ".write.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if cleaned_backlog is not None:
+            for existing_path, existing in _iter_dispatches(dispatches_dir):
+                existing_backlog = existing.get("backlog_id")
+                if not isinstance(existing_backlog, str) or existing_backlog.strip() != cleaned_backlog:
+                    continue
+                if _is_completed(existing):
+                    continue
+                existing_deadline = parse_iso_utc(existing.get("deadline"))
+                if existing_deadline is not None and now_dt <= existing_deadline:
+                    raise ValueError(
+                        f"Backlog ID {cleaned_backlog!r} already has an open dispatch receipt: {existing_path.name}"
+                    )
 
-    resolved_class = (seat_class or seat_class_for(seat)).strip().lower()
-    if resolved_class not in CLASS_TIMEOUT_MINUTES:
-        raise ValueError(f"Unsupported dispatch class: {resolved_class!r}")
+        resolved_class = (seat_class or seat_class_for(seat)).strip().lower()
+        if resolved_class not in CLASS_TIMEOUT_MINUTES:
+            raise ValueError(f"Unsupported dispatch class: {resolved_class!r}")
 
-    ts_slug = now_dt.strftime("%Y%m%dT%H%M%SZ")
-    safe_seat = _safe_filename_part(seat)
-    target = dispatches_dir / f"{safe_seat}-{ts_slug}.json"
-    if target.exists():
-        suffix = 1
-        while (dispatches_dir / f"{safe_seat}-{ts_slug}-{suffix}.json").exists():
+        ts_slug = now_dt.strftime("%Y%m%dT%H%M%SZ")
+        safe_seat = _safe_filename_part(seat)
+        target = dispatches_dir / f"{safe_seat}-{ts_slug}.json"
+        suffix = 0
+        while target.exists():
             suffix += 1
-        target = dispatches_dir / f"{safe_seat}-{ts_slug}-{suffix}.json"
+            target = dispatches_dir / f"{safe_seat}-{ts_slug}-{suffix}.json"
 
-    receipt: dict[str, Any] = {
-        "seat": seat.strip(),
-        "task": task.strip(),
-        "backlog_id": cleaned_backlog,
-        "expected_artifact": expected_artifact.strip(),
-        "dispatched_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "deadline": deadline_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "class": resolved_class,
-        "owner": owner,
-    }
-    _write_json_atomic(target, receipt)
+        receipt: dict[str, Any] = {
+            "seat": seat.strip(),
+            "task": task.strip(),
+            "backlog_id": cleaned_backlog,
+            "expected_artifact": expected_artifact.strip(),
+            "dispatched_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "deadline": deadline_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "class": resolved_class,
+            "owner": owner,
+        }
+        if source_file is not None:
+            receipt["source_file"] = source_file
+        if tracking is not None:
+            if not isinstance(tracking, dict) or tracking.keys() != {
+                "expected", "repo", "head", "finding_ref", "check", "hold"
+            }:
+                raise ValueError("tracking needs expected, repo, head, finding_ref, check and hold")
+            sent = int(now_dt.timestamp() // 60)
+            work = {k: v for k, v in tracking.items() if k != "hold"}
+            work.update(id=cleaned_backlog, attempt_id=target.name, owner=owner, seat=receipt["seat"], sent=sent)
+            sample = dict(work=work, now=sent, hold=tracking["hold"], events=[], probe=None)
+            if compare_work(sample)["proof"] == "unbound":
+                raise ValueError("tracking requires backlog ID and exact artifact identity")
+            receipt["comparison"] = sample
+        _write_json_atomic(target, receipt)
+        return target
+
+
+def observe_work(path: Path, update: dict) -> Path:
+    """Append coordinator-verified evidence without rewriting dispatch state."""
+    if path.suffix != ".json" or path.is_symlink() or not path.is_file():
+        raise ValueError("expected a dispatch receipt JSON file")
+    if not isinstance(update, dict) or update.keys() != {"revision", "events", "now", "probe", "hold"}:
+        raise ValueError("expected revision, events, now, probe and hold")
+    update = update.copy()
+    revision = update.pop("revision")
+    if type(revision) is not int or revision < 1:
+        raise ValueError("revision must be a positive integer")
+    target = path.parent / "observations" / path.name
+    with path.open() as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        receipt = json.load(stream, object_pairs_hook=_unique_json)
+        if not isinstance(receipt, dict) or _is_completed(receipt):
+            raise ValueError("expected an open tracked receipt")
+        initial = receipt.get("comparison")
+        compare_work(initial)
+        work = initial["work"]
+        if work["attempt_id"] != path.name:
+            raise ValueError("attempt does not match receipt")
+        previous, prior = 0, initial
+        if target.exists():
+            previous, prior = read_observation(target)
+        sample = dict(update, work=work)
+        compare_work(sample)
+        now = int(datetime.now(timezone.utc).timestamp() // 60)
+        if prior["work"] != work or not prior["now"] <= sample["now"] <= now:
+            raise ValueError("mismatched work or out-of-order observation")
+        if sample["probe"] and sample["probe"]["at"] > sample["now"]:
+            raise ValueError("future probe")
+        events = list(prior["events"])
+        for event in update["events"]:
+            if event["at"] > sample["now"] or any(event[k] != work[k] for k in
+                    ("id", "attempt_id", "seat", "repo", "head", "finding_ref")):
+                raise ValueError("future or mismatched event")
+            if event not in events:
+                events.append(event)
+        sample["events"] = events
+        if revision == previous and sample == prior:
+            return target
+        if revision != previous + 1:
+            raise ValueError(f"expected observation revision {previous + 1}")
+        _write_json_atomic(target, dict(sample, revision=revision))
     return target
+
+
+def read_observation(target: Path) -> tuple[int, dict]:
+    sample = json.loads(target.read_text(), object_pairs_hook=_unique_json)
+    revision = sample.pop("revision", None) if isinstance(sample, dict) else None
+    if type(revision) is not int or revision < 1:
+        raise ValueError("invalid stored revision")
+    compare_work(sample)
+    return revision, sample
 
 
 def list_overdue_dispatches(
@@ -399,6 +475,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_write = sub.add_parser("write", help="Write a new dispatch receipt JSON file.")
+    p_write.add_argument("--owner", default=DEFAULT_OWNER)
+    p_write.add_argument("--source-file")
+    p_write.add_argument("--track", action="store_true", help="Read comparison metadata from stdin")
+    observe = sub.add_parser("observe-work", help="Record verified assignment observations from stdin")
+    observe.add_argument("receipt", type=Path)
     p_write.add_argument("--seat", required=True)
     p_write.add_argument("--task", required=True)
     p_write.add_argument("--expected-artifact", required=True)
@@ -430,9 +511,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         sys.stdout.write(json.dumps(result, separators=(",", ":")) + "\n")
         return 0
+    if args.command == "observe-work":
+        try:
+            print(observe_work(args.receipt, json.load(sys.stdin, object_pairs_hook=_unique_json)))
+        except (ValueError, OSError) as exc:
+            sys.stderr.write(f"ERROR: {exc}\n")
+            return 2
+        return 0
     if args.command == "write":
         try:
+            tracking = json.load(sys.stdin, object_pairs_hook=_unique_json) if args.track else None
+            if args.track and tracking is None:
+                raise ValueError("missing tracking metadata")
             path = write_dispatch_receipt(
+                tracking=tracking, owner=args.owner, source_file=args.source_file,
                 seat=args.seat,
                 task=args.task,
                 expected_artifact=args.expected_artifact,

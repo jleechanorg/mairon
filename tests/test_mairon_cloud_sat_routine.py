@@ -173,9 +173,9 @@ class ComparisonRoutineTests(unittest.TestCase):
             return row
 
         self.assertEqual(tick()["last_step"], "sent")
-        for kind, issuer, outcome in [("ack", "coordinator", None), ("review", "artifact_verifier", "approved")]:
+        for revision, kind, issuer, outcome in [(1, "ack", "coordinator", None), (2, "review", "artifact_verifier", "approved")]:
             evidence = dict(event, at=self.now-1, kind=kind, ev_ref=kind, verified_by=issuer, outcome=outcome)
-            update = dict(now=self.now, events=[evidence], probe=None, hold=None)
+            update = dict(revision=revision, now=self.now, events=[evidence], probe=None, hold=None)
             with patch("sys.stdin", StringIO(json.dumps(update))), redirect_stdout(StringIO()):
                 self.assertEqual(dr.main(["observe-work", str(receipt)]), 0)
             row = tick()
@@ -187,14 +187,17 @@ class ComparisonRoutineTests(unittest.TestCase):
                     dict(update, events=[dict(evidence, attempt_id="prior")]),
                     dict(update, events=[dict(evidence, at=self.now+1)])):
             with self.assertRaises(ValueError):
-                dr.observe_work(receipt, bad)
+                dr.observe_work(receipt, dict(bad, revision=3))
             self.assertEqual(sidecar.read_bytes(), verified)
         dr.observe_work(receipt, update)
         self.assertEqual(len(json.loads(sidecar.read_bytes())["events"]), 2)
         opposed = dict(evidence, ev_ref="independent", outcome="withheld")
-        dr.observe_work(receipt, dict(update, events=[opposed]))
+        dr.observe_work(receipt, dict(update, revision=3, events=[opposed]))
         self.assertEqual(tick()["proof"], "conflict")
-        dr.observe_work(receipt, dict(update, events=[], hold={"reason": "pause", "release_condition": "owner"}))
+        held = dict(update, revision=4, events=[], hold={"reason": "pause", "release_condition": "owner"})
+        dr.observe_work(receipt, held)
+        with self.assertRaises(ValueError):
+            dr.observe_work(receipt, update)
         self.assertEqual(tick()["action"], "respect_hold")
         self.assertEqual(receipt.read_bytes(), before)
         # No actionable rows or health alarms, so no real coordinator contact.
@@ -204,7 +207,7 @@ class ComparisonRoutineTests(unittest.TestCase):
                        env=dict(os.environ, HOME=str(self.home)))
         row, = json.loads(self.stamp.read_text())["comparisons"]
         self.assertEqual((row["proof"], row["action"]), ("conflict", "respect_hold"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+        dr.observe_work(receipt, dict(update, revision=5))
+        with self.assertRaises(ValueError):
+            dr.observe_work(receipt, held)
+        self.assertEqual(tick()["action"], "inspect_now")

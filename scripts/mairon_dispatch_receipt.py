@@ -344,8 +344,12 @@ def observe_work(path: Path, update: dict) -> Path:
 
     if path.suffix != ".json" or path.is_symlink() or not path.is_file():
         raise ValueError("expected a dispatch receipt JSON file")
-    if not isinstance(update, dict) or update.keys() != {"events", "now", "probe", "hold"}:
-        raise ValueError("expected events, now, probe and hold")
+    if not isinstance(update, dict) or update.keys() != {"revision", "events", "now", "probe", "hold"}:
+        raise ValueError("expected revision, events, now, probe and hold")
+    update = update.copy()
+    revision = update.pop("revision")
+    if type(revision) is not int or revision < 1:
+        raise ValueError("revision must be a positive integer")
     target = path.parent / "observations" / path.name
     with path.open() as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
@@ -357,8 +361,9 @@ def observe_work(path: Path, update: dict) -> Path:
         work = initial["work"]
         if work["attempt_id"] != path.name:
             raise ValueError("attempt does not match receipt")
-        prior = json.loads(target.read_text(), object_pairs_hook=_unique_json) if target.exists() else initial
-        compare_work(prior)
+        previous, prior = 0, initial
+        if target.exists():
+            previous, prior = read_observation(target)
         sample = dict(update, work=work)
         compare_work(sample)
         now = int(datetime.now(timezone.utc).timestamp() // 60)
@@ -374,8 +379,21 @@ def observe_work(path: Path, update: dict) -> Path:
             if event not in events:
                 events.append(event)
         sample["events"] = events
-        _write_json_atomic(target, sample)
+        if revision == previous and sample == prior:
+            return target
+        if revision != previous + 1:
+            raise ValueError(f"expected observation revision {previous + 1}")
+        _write_json_atomic(target, dict(sample, revision=revision))
     return target
+
+
+def read_observation(target: Path) -> tuple[int, dict]:
+    sample = json.loads(target.read_text(), object_pairs_hook=_unique_json)
+    revision = sample.pop("revision", None) if isinstance(sample, dict) else None
+    if type(revision) is not int or revision < 1:
+        raise ValueError("invalid stored revision")
+    compare_work(sample)
+    return revision, sample
 
 
 def list_overdue_dispatches(

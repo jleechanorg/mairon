@@ -111,7 +111,7 @@ def _comparisons(now):
             work = sample["work"]
             observation = directory / "observations" / source
             if source != "p0-review-assignments.json" and observation.exists():
-                latest = json.loads(observation.read_text(), object_pairs_hook=dispatch._unique_json)
+                _, latest = dispatch.read_observation(observation)
                 result = dispatch.compare_work(latest)
                 if latest["work"] != work or latest["now"] < sample["now"] or work["attempt_id"] != source:
                     raise ValueError("observation binding")

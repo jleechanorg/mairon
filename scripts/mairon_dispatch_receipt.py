@@ -255,6 +255,7 @@ def write_dispatch_receipt(
     now: datetime | str | None = None,
     owner: str = DEFAULT_OWNER,
     tracking: dict | None = None,
+    source_file: str | None = None,
 ) -> Path:
     """Validate and atomically write a dispatch receipt JSON file."""
     if not _is_non_empty_str(seat):
@@ -319,6 +320,8 @@ def write_dispatch_receipt(
         "class": resolved_class,
         "owner": owner,
     }
+    if source_file is not None:
+        receipt["source_file"] = source_file
     if tracking is not None:
         if not isinstance(tracking, dict) or tracking.keys() != {
             "expected", "repo", "head", "finding_ref", "check", "hold"
@@ -452,6 +455,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_write = sub.add_parser("write", help="Write a new dispatch receipt JSON file.")
+    p_write.add_argument("--owner", default=DEFAULT_OWNER)
+    p_write.add_argument("--source-file")
     p_write.add_argument("--track", action="store_true", help="Read comparison metadata from stdin")
     observe = sub.add_parser("observe-work", help="Record verified assignment observations from stdin")
     observe.add_argument("receipt", type=Path)
@@ -499,7 +504,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.track and tracking is None:
                 raise ValueError("missing tracking metadata")
             path = write_dispatch_receipt(
-                tracking=tracking,
+                tracking=tracking, owner=args.owner, source_file=args.source_file,
                 seat=args.seat,
                 task=args.task,
                 expected_artifact=args.expected_artifact,

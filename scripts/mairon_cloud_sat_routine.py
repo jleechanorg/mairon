@@ -83,7 +83,15 @@ def _comparisons(now):
     except (OSError, ValueError, OverflowError, RecursionError):
         legacy = None
     minute = int(now.timestamp() // 60)
-    for source, key, record, sent_at in _assignments(directory):
+    assignments = list(_assignments(directory))
+    tracked = {name: (key, rec.get("seat"), sent) for name, key, rec, sent in assignments
+               if name != "p0-review-assignments.json" and "comparison" in rec}
+    for source, key, record, sent_at in assignments:
+        # A P0 index entry can point to the same immutable receipt. Do not
+        # count delivery a second time or use it as an acknowledgment.
+        if source == "p0-review-assignments.json" and isinstance(record.get("dispatch_ref"), str):
+            if tracked.get(record["dispatch_ref"]) == (record.get("backlog_id", key), record.get("seat"), sent_at):
+                continue
         row = {"source": source, "seat": record.get("seat"), "id": key, "sent_at": sent_at,
                "proof": "unknown", "action": None, "legacy_overdue": None}
         if not record:

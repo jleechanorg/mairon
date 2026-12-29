@@ -5,7 +5,7 @@ description: Run Mairon's full hourly coordinator loop: quota + expiry report fr
 
 # Mairon Hourly Loop
 
-Single entry point for Mairon's hourly coordinator pass. Composes the existing read-only launchd jobs (`org.mairon.audit` at `:00` and `org.mairon.babysit` at `:47`) with quota tracking, a `/timeline` forecast, and a repo-scoped `/harness --fix` pass on `jleechanorg/mairon`.
+Single entry point for Mairon's hourly coordinator pass. Composes the existing read-only launchd jobs (`org.mairon.audit` at `:00` and `org.mairon.babysit` at `:47`) with quota tracking, a `/timeline` forecast, and a repo-scoped `/harness --fix` pass on `jleechanorg/mairon`. For a repeating audit-and-forecast loop at any other duration, use `/mairon-loop`.
 
 ## Required Steps (Every Hour)
 

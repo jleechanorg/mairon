@@ -30,7 +30,7 @@ from skill_lint_check import DEFAULT_MAX_LINES, PROVIDERS, lint, metadata, model
 SCHEMA = "mairon-skill-model-eval/v1"
 SKILLS = (
     "cli-quota-audit", "fleet-slot-saturation", "host-class-workload-isolation",
-    "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-timeline",
+    "mairon", "mairon-babysit", "mairon-hourly-loop", "mairon-loop", "mairon-timeline",
     "stage5-review-slot",
 )
 DIGEST = re.compile(r"[0-9a-f]{64}\Z")
@@ -101,7 +101,7 @@ def load_skills(root):
         raise Invalid("skills root must be a real directory")
     found = {path.parent.name for path in root.glob("*/SKILL.md")}
     if found != set(SKILLS):
-        raise Invalid("expected exactly the eight scoped skill files")
+        raise Invalid("expected exactly the scoped skill files")
     result = {}
     for skill in SKILLS:
         directory = root / skill

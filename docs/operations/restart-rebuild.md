@@ -31,6 +31,7 @@ Render `@HOME@` and install each template (all templates live in this repo; neve
 render() { sed "s#@HOME@#$HOME#g" "$1" > "$HOME/Library/LaunchAgents/$2"; plutil -lint "$HOME/Library/LaunchAgents/$2"; }
 render launchd/org.mairon.watchdog.plist org.mairon.watchdog.plist
 render launchd/org.mairon.cloud-sat.plist org.mairon.cloud-sat.plist
+render launchd/org.mairon.cloud-sat-routine.plist org.mairon.cloud-sat-routine.plist
 render launchd/org.mairon.cycle-4h.plist org.mairon.cycle-4h.plist
 render launchd/org.mairon.cycle-12h.plist org.mairon.cycle-12h.plist
 render .claude/skills/mairon-babysit/org.mairon.babysit.plist org.mairon.babysit.plist

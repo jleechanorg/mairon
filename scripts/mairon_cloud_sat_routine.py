@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
 """10-minute Cloud Sat routine: capture cloud seat state and alert coord on problems."""
 from __future__ import annotations
-import json, os, subprocess, sys, datetime as dt
+import datetime as dt
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mairon_dispatch_receipt as dispatch
 
 ORCH = Path(os.path.expanduser("~/.local/state/mairon-orch"))
 COORD = "surface:1000510275"
@@ -11,7 +20,8 @@ STAMP = ORCH / "cloud-sat-routine.json"
 
 def _load(p: Path):
     try:
-        return json.loads(p.read_text())
+        data = json.loads(p.read_text())
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
@@ -36,39 +46,129 @@ def _coord_window(now_iso: str) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _assignments(directory):
+    """Read coordinator records only. A P0 delivery status isn't a work event."""
+    if not directory.is_dir():
+        return
+    for path in sorted(directory.glob("*.json")):
+        if path.name.startswith(".") or not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(), object_pairs_hook=dispatch._unique_json)
+        except (OSError, ValueError, RecursionError):
+            yield path.name, None, {}, None
+            continue
+        if not isinstance(record, dict):
+            continue
+        if path.name == "p0-review-assignments.json":
+            assignments = record.get("assignments")
+            if not isinstance(assignments, dict):
+                yield path.name, None, {}, None
+                continue
+            for key, entries in assignments.items():
+                for entry in entries if isinstance(entries, list) else [None]:
+                    if not isinstance(entry, dict):
+                        yield path.name, key, {}, None
+                    elif not dispatch._is_completed(entry):
+                        yield path.name, key, entry, entry.get("sent_at")
+        elif ("dispatched_at" in record or "comparison" in record) and not dispatch._is_completed(record):
+            yield path.name, record.get("backlog_id"), record, record.get("dispatched_at")
+
+
+def _comparisons(now):
+    directory = ORCH / "dispatches"
+    try:
+        legacy = {item["file"] for item in dispatch.list_overdue_dispatches(
+            dispatches_dir=directory, seats_path=ORCH / "seats.json", now=now)}
+    except (OSError, ValueError, OverflowError, RecursionError):
+        legacy = None
+    minute = int(now.timestamp() // 60)
+    for source, key, record, sent_at in _assignments(directory):
+        row = {"source": source, "seat": record.get("seat"), "id": key, "sent_at": sent_at,
+               "proof": "unknown", "action": None, "legacy_overdue": None}
+        if not record:
+            yield dict(row, missing=["readable assignment"])
+            continue
+        sample = record.get("comparison")
+        if not isinstance(sample, dict):
+            missing = ["comparison"] + [k for k in ("attempt_id", "check", "events") if k not in record]
+            if not record.get("owner"):
+                missing.append("owner")
+            yield dict(row, missing=missing)
+            continue
+        try:
+            # Validate the original observation before advancing the clock. Never
+            # turn a future-dated event into evidence on a later tick.
+            result = dispatch.compare_work(sample)
+            work = sample["work"]
+            sent = dispatch.parse_iso_utc(sent_at)
+            if (not key or key != work["id"] or not record.get("seat")
+                    or record["seat"] != work["seat"] or not sent
+                    or int(sent.timestamp() // 60) != work["sent"]
+                    or any(record[k] != work[k] for k in ("owner", "attempt_id", "repo", "head", "finding_ref")
+                           if k in record)
+                    or sample["now"] > minute):
+                raise ValueError("dispatch binding")
+            probe = sample["probe"]
+            current = dict(sample, now=minute,
+                           events=[e for e in sample["events"] if e["at"] <= sample["now"]],
+                           probe=probe if probe and probe["at"] <= sample["now"] else None)
+            if minute != sample["now"]:
+                result = dispatch.compare_work(current)
+        except (ValueError, OverflowError, TypeError):
+            yield dict(row, missing=["valid, bound comparison"])
+            continue
+        if legacy is not None and source != "p0-review-assignments.json":
+            row["legacy_overdue"] = source in legacy
+        yield {**row, **result}
+
+
+def _work_alerts(rows):
+    """Send counts only. Keep task text and identifiers out of the agent inbox."""
+    alerts = {}
+    for row in rows:
+        action = "unknown" if row["proof"] == "unknown" else row["action"]
+        if action in ("respect_hold", "wait_for_check"):
+            continue
+        signature = json.dumps(row, sort_keys=True).encode()
+        alerts[hashlib.sha256(signature).hexdigest()] = action
+    return alerts
+
+
 def main() -> int:
-    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    tick = dt.datetime.now(dt.timezone.utc)
+    now = tick.strftime("%Y-%m-%dT%H:%M:%SZ")
     cloud = _load(ORCH / "cloud.json")
     watchdog = _load(ORCH / "watchdog.json")
-    status = _load(ORCH / "cloud-sat-status.json")
-    alarms = []
-    if not cloud:
-        alarms.append("cloud_missing")
-    else:
-        util = cloud.get("util", "")
-        for seat in cloud.get("seats", {}).values():
-            pass
-        for alert in cloud.get("alerts", []):
-            alarms.append(alert)
-    w_alerts = watchdog.get("alerts", [])
-    for alert in w_alerts:
+    alarms = list(cloud.get("alerts", [])) if cloud else ["cloud_missing"]
+    for alert in watchdog.get("alerts", []):
         if alert.startswith(("ORCH_STALE", "TAILSCALE", "gemini_", "orch_")):
             alarms.append(f"wd:{alert}")
     alarms = sorted(set(alarms))
     prev = _load(STAMP)
-    prev_alarms = prev.get("alarms", [])
-    changed = alarms != prev_alarms
-    if alarms and (changed or prev.get("last_alert") != now[:16]):
+    changed = alarms != prev.get("alarms", [])
+    health_due = alarms and (changed or prev.get("last_alert") != now[:16])
+    rows = list(_comparisons(tick))
+    alerts = _work_alerts(rows)
+    notified = prev.get("work_notified")
+    delivered = {v for v in notified if isinstance(v, str)} if isinstance(notified, list) else set()
+    pending = alerts.keys() - delivered
+    if health_due or pending:
         ok, why = _coord_window(now)
         msg = f"CloudSat routine {now}: alerts={alarms} util={cloud.get('util')} seats={ {k: v.get('s') for k, v in cloud.get('seats', {}).items()} }"
+        if pending:
+            counts = dict(Counter(alerts[key] for key in sorted(pending)))
+            msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
         if ok:
-            _cmux("agent", "message", COORD, "--from", "Cloud Sat routine", msg)
+            if _cmux("agent", "message", COORD, "--from", "Cloud Sat routine", msg).returncode == 0:
+                delivered.update(pending)
         else:
             print("coord unreadable:", why, msg)
-    STAMP.write_text(json.dumps({"at": now, "alarms": alarms, "last_alert": now[:16],
-                                 "util": cloud.get("util")}, indent=1))
-    print(json.dumps({"at": now, "alarms": alarms, "changed": changed,
-                      "util": cloud.get("util")}))
+    stamp = {"at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
+             "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts))}
+    dispatch._write_json_atomic(STAMP, stamp)
+    print(json.dumps({"at": now, "alarms": alarms, "changed": changed, "util": cloud.get("util"),
+                      "comparisons": len(rows), "unknown": sum(r["proof"] == "unknown" for r in rows)}))
     return 0
 
 

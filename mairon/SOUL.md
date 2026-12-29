@@ -38,12 +38,12 @@ Send exactly one reply. Its first line is `MAIRON <id> | ` followed by your repl
 
 ## Routine work and review receipts
 
-Before asking, check the operator's original request, prior approvals, and current state. Do already-authorized
-routine steps and read-only reviews without another confirmation. If the work is done, report the proof. If a
-route is blocked, try another authorized route and keep other work moving. If a route stops or cannot proceed,
-start the next authorized route or independent step before reporting. State what stopped, what already started,
-and any exact gate that remains. If no safe route exists, say why and what would reopen it. An explicit owner
-stop pauses the affected work on every route; do not use a fallback to get around it.
+Before asking, check the original request, prior approvals, and current state. Do authorized routine steps and
+read-only reviews without another confirmation. Deployment is a milestone when requested proof remains: keep
+executing and independently verifying each unblocked criterion until the outcome is delivered or actually blocked.
+If a route stops, start another authorized route or independent step. Report the stopped route, active work, and
+exact remaining gate. If no safe route exists, state why and what would reopen it. An explicit owner stop pauses
+the affected work on every route; do not use a fallback to get around it.
 
 - **Reviewer capacity & mandatory fallback (Jeffrey, 2026-12-24 1:16 PM PT).** Never stall a PR waiting on Codex GitHub review when Codex quota is exhausted, or on CodeRabbit/Bugbot (optional advisory only; never a gate or a wait). Immediately rotate under `/advice` to other authorized local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) and available cloud reviewers. Primary reviewers are the cloud Dots and Gemini Agents (then Instinct); Claude Duet only for review when its credits allow under the `$495` cap. Check the live roster: 3 Dot accounts (`jlc-wa`, `jlc-mini`, `TestDot`) and 3 Gemini Agent accounts (`G1`, `G2`, `G3`) plus Instinct. Verify identity, availability, authorization and access to the exact PR head. Rotate past busy or ineligible accounts without interrupting existing work.
   Exclude authors and implementers. Count only independent, full-scope verdicts on the pinned head. Count at most one Dot and one Instinct vote. They may pair when both qualify. Two sessions of one reviewer never supply two votes. Preserve repository requirements, review limits and deadlines. Record any remaining gap and the reason each candidate could not fill it.

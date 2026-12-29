@@ -105,21 +105,38 @@ def allocate(seats, jobs):
     owner_of = {}                     # seat -> job id currently proposed
     job_seat = {}                     # job id -> seat
 
-    def augment(job, visited):
-        for seat in sorted(s for s in job["eligible"] if s in free):
+    job_by_id = {job["id"]: job for job in jobs}
+
+    def augment(job):
+        # Iterative DFS (same order and relocation tie-break as the recursive
+        # form, without Python recursion depth limits on long chains).
+        visited = set()
+        stack = [{"job": job, "seats": sorted(s for s in job["eligible"] if s in free),
+                  "i": 0, "chosen": None}]
+        while stack:
+            frame = stack[-1]
+            if frame["i"] >= len(frame["seats"]):
+                stack.pop()
+                continue
+            seat = frame["seats"][frame["i"]]
+            frame["i"] += 1
             if seat in visited:
                 continue
             visited.add(seat)
             holder = owner_of.get(seat)
-            if holder is None or augment(job_by_id[holder], visited):
-                owner_of[seat] = job["id"]
-                job_seat[job["id"]] = seat
+            frame["chosen"] = seat
+            if holder is None:
+                for link in stack:
+                    owner_of[link["chosen"]] = link["job"]["id"]
+                    job_seat[link["job"]["id"]] = link["chosen"]
                 return True
+            stack.append({"job": job_by_id[holder],
+                          "seats": sorted(s for s in job_by_id[holder]["eligible"] if s in free),
+                          "i": 0, "chosen": None})
         return False
 
-    job_by_id = {job["id"]: job for job in jobs}
     for job in jobs:
-        augment(job, set())
+        augment(job)
 
     out_seats = {}
     for seat, state in seats.items():
@@ -160,17 +177,24 @@ def action_ledger_counts(rows):
     """
     if rows is None:
         return {"sent": "unknown", "starts": "unknown", "unresolved_intents": "unknown"}
-    sent, starts, unresolved = set(), set(), set()
+    def proven(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    merged = {}
     for row in rows:
-        attempt = row.get("attempt_id")
-        if not isinstance(attempt, str) or not attempt:
+        if not isinstance(row, dict):
             continue
-        if row.get("transport_receipt"):
-            sent.add(attempt)
-        if row.get("verified_start"):
-            starts.add(attempt)
-        if not row.get("transport_receipt") and not row.get("verified_start"):
-            unresolved.add(attempt)
+        attempt = row.get("attempt_id")
+        if not isinstance(attempt, str) or not attempt.strip():
+            continue
+        evidence = merged.setdefault(attempt, {"receipt": False, "start": False})
+        if proven(row.get("transport_receipt")):
+            evidence["receipt"] = True
+        if proven(row.get("verified_start")):
+            evidence["start"] = True
+    sent = [a for a, e in merged.items() if e["receipt"]]
+    starts = [a for a, e in merged.items() if e["start"]]
+    unresolved = [a for a, e in merged.items() if not e["receipt"] and not e["start"]]
     return {"sent": len(sent), "starts": len(starts), "unresolved_intents": len(unresolved)}
 
 

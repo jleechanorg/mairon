@@ -23,6 +23,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -284,64 +285,65 @@ def write_dispatch_receipt(
         )
 
     cleaned_backlog = backlog_id.strip() if isinstance(backlog_id, str) and backlog_id.strip() else None
-    if cleaned_backlog is not None:
-        for existing_path, existing in _iter_dispatches(dispatches_dir):
-            existing_backlog = existing.get("backlog_id")
-            if not isinstance(existing_backlog, str) or existing_backlog.strip() != cleaned_backlog:
-                continue
-            if _is_completed(existing):
-                continue
-            existing_deadline = parse_iso_utc(existing.get("deadline"))
-            if existing_deadline is not None and now_dt <= existing_deadline:
-                raise ValueError(
-                    f"Backlog ID {cleaned_backlog!r} already has an open dispatch receipt: {existing_path.name}"
-                )
+    # One directory-wide lock protects both backlog uniqueness and attempt IDs.
+    dispatches_dir.mkdir(parents=True, exist_ok=True)
+    with (dispatches_dir / ".write.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if cleaned_backlog is not None:
+            for existing_path, existing in _iter_dispatches(dispatches_dir):
+                existing_backlog = existing.get("backlog_id")
+                if not isinstance(existing_backlog, str) or existing_backlog.strip() != cleaned_backlog:
+                    continue
+                if _is_completed(existing):
+                    continue
+                existing_deadline = parse_iso_utc(existing.get("deadline"))
+                if existing_deadline is not None and now_dt <= existing_deadline:
+                    raise ValueError(
+                        f"Backlog ID {cleaned_backlog!r} already has an open dispatch receipt: {existing_path.name}"
+                    )
 
-    resolved_class = (seat_class or seat_class_for(seat)).strip().lower()
-    if resolved_class not in CLASS_TIMEOUT_MINUTES:
-        raise ValueError(f"Unsupported dispatch class: {resolved_class!r}")
+        resolved_class = (seat_class or seat_class_for(seat)).strip().lower()
+        if resolved_class not in CLASS_TIMEOUT_MINUTES:
+            raise ValueError(f"Unsupported dispatch class: {resolved_class!r}")
 
-    ts_slug = now_dt.strftime("%Y%m%dT%H%M%SZ")
-    safe_seat = _safe_filename_part(seat)
-    target = dispatches_dir / f"{safe_seat}-{ts_slug}.json"
-    if target.exists():
-        suffix = 1
-        while (dispatches_dir / f"{safe_seat}-{ts_slug}-{suffix}.json").exists():
+        ts_slug = now_dt.strftime("%Y%m%dT%H%M%SZ")
+        safe_seat = _safe_filename_part(seat)
+        target = dispatches_dir / f"{safe_seat}-{ts_slug}.json"
+        suffix = 0
+        while target.exists():
             suffix += 1
-        target = dispatches_dir / f"{safe_seat}-{ts_slug}-{suffix}.json"
+            target = dispatches_dir / f"{safe_seat}-{ts_slug}-{suffix}.json"
 
-    receipt: dict[str, Any] = {
-        "seat": seat.strip(),
-        "task": task.strip(),
-        "backlog_id": cleaned_backlog,
-        "expected_artifact": expected_artifact.strip(),
-        "dispatched_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "deadline": deadline_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "class": resolved_class,
-        "owner": owner,
-    }
-    if source_file is not None:
-        receipt["source_file"] = source_file
-    if tracking is not None:
-        if not isinstance(tracking, dict) or tracking.keys() != {
-            "expected", "repo", "head", "finding_ref", "check", "hold"
-        }:
-            raise ValueError("tracking needs expected, repo, head, finding_ref, check and hold")
-        sent = int(now_dt.timestamp() // 60)
-        work = {k: v for k, v in tracking.items() if k != "hold"}
-        work.update(id=cleaned_backlog, attempt_id=target.name, owner=owner, seat=receipt["seat"], sent=sent)
-        sample = dict(work=work, now=sent, hold=tracking["hold"], events=[], probe=None)
-        if compare_work(sample)["proof"] == "unbound":
-            raise ValueError("tracking requires backlog ID and exact artifact identity")
-        receipt["comparison"] = sample
-    _write_json_atomic(target, receipt)
-    return target
+        receipt: dict[str, Any] = {
+            "seat": seat.strip(),
+            "task": task.strip(),
+            "backlog_id": cleaned_backlog,
+            "expected_artifact": expected_artifact.strip(),
+            "dispatched_at": now_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "deadline": deadline_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "class": resolved_class,
+            "owner": owner,
+        }
+        if source_file is not None:
+            receipt["source_file"] = source_file
+        if tracking is not None:
+            if not isinstance(tracking, dict) or tracking.keys() != {
+                "expected", "repo", "head", "finding_ref", "check", "hold"
+            }:
+                raise ValueError("tracking needs expected, repo, head, finding_ref, check and hold")
+            sent = int(now_dt.timestamp() // 60)
+            work = {k: v for k, v in tracking.items() if k != "hold"}
+            work.update(id=cleaned_backlog, attempt_id=target.name, owner=owner, seat=receipt["seat"], sent=sent)
+            sample = dict(work=work, now=sent, hold=tracking["hold"], events=[], probe=None)
+            if compare_work(sample)["proof"] == "unbound":
+                raise ValueError("tracking requires backlog ID and exact artifact identity")
+            receipt["comparison"] = sample
+        _write_json_atomic(target, receipt)
+        return target
 
 
 def observe_work(path: Path, update: dict) -> Path:
     """Append coordinator-verified evidence without rewriting dispatch state."""
-    import fcntl
-
     if path.suffix != ".json" or path.is_symlink() or not path.is_file():
         raise ValueError("expected a dispatch receipt JSON file")
     if not isinstance(update, dict) or update.keys() != {"revision", "events", "now", "probe", "hold"}:

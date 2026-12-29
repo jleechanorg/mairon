@@ -111,40 +111,41 @@ class MaironDispatchReceiptTests(unittest.TestCase):
             now=datetime(2026, 12, 24, 21, 5, 0, tzinfo=timezone.utc),
         )
 
+    def test_concurrent_writers_preserve_attempts_and_reject_duplicates(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        start = Barrier(4, timeout=10)
+        def write(key):
+            start.wait()
+            try:
+                return dr.write_dispatch_receipt(
+                    seat="TestDot", task=key, backlog_id=key, expected_artifact="review",
+                    deadline="2026-12-24T22:00:00Z", dispatches_dir=self.dispatches_dir, now=self.now,
+                    tracking=dict(expected="review", repo="org/repo", head="a"*40, finding_ref=None,
+                                  check=int(self.now.timestamp() // 60)+10, hold=None))
+            except ValueError as exc:
+                self.assertIn("already has an open dispatch", str(exc))
+                return None
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            paths = list(filter(None, pool.map(write, ("one", "two", "dup", "dup"))))
+        self.assertEqual((len(paths), len(set(paths))), (3, 3))
+        work = [json.loads(p.read_text())["comparison"]["work"] for p in paths]
+        self.assertCountEqual([w["id"] for w in work], ["one", "two", "dup"])
+        self.assertEqual([w["attempt_id"] for w in work], [p.name for p in paths])
+
     def test_list_overdue_filters_by_class_timeout_and_seats_artifact(self) -> None:
-        # 1. jlc-wa (dot, 90m timeout) dispatched 95m ago, no artifact -> OVERDUE
-        dr.write_dispatch_receipt(
-            seat="jlc-wa",
-            task="One-shot fix",
-            expected_artifact="commit:fix1",
-            deadline="2026-12-24T22:00:00Z",
-            backlog_id="bd-1",
-            seat_class="dot",
-            dispatches_dir=self.dispatches_dir,
-            now=self.now - timedelta(minutes=95),
-        )
-        # 2. jlc-mini (dot, 90m timeout) dispatched 120m ago, HAS post-dispatch artifact (age 20m) -> NOT overdue
-        dr.write_dispatch_receipt(
-            seat="jlc-mini",
-            task="One-shot with artifact",
-            expected_artifact="pr:wa#13099",
-            deadline="2026-12-24T22:00:00Z",
-            backlog_id="bd-2",
-            seat_class="dot",
-            dispatches_dir=self.dispatches_dir,
-            now=self.now - timedelta(minutes=120),
-        )
-        # 3. G1 (gemini, 240m timeout) dispatched 120m ago, no artifact -> NOT overdue yet
-        dr.write_dispatch_receipt(
-            seat="G1",
-            task="Long E2E",
-            expected_artifact="pr:wa#13100",
-            deadline="2026-12-24T23:00:00Z",
-            backlog_id="bd-3",
-            seat_class="gemini",
-            dispatches_dir=self.dispatches_dir,
-            now=self.now - timedelta(minutes=120),
-        )
+        for seat, task, artifact, deadline, backlog, cls, age in (
+            ("jlc-wa", "One-shot fix", "commit:fix1", 22, "bd-1", "dot", 95),
+            ("jlc-mini", "One-shot with artifact", "pr:wa#13099", 22, "bd-2", "dot", 120),
+            ("G1", "Long E2E", "pr:wa#13100", 23, "bd-3", "gemini", 120),
+        ):
+            dr.write_dispatch_receipt(
+                seat=seat, task=task, expected_artifact=artifact, deadline=f"2026-12-24T{deadline}:00:00Z",
+                backlog_id=backlog, seat_class=cls, dispatches_dir=self.dispatches_dir,
+                now=self.now - timedelta(minutes=age),
+            )
 
         self.seats_path.write_text(
             json.dumps(

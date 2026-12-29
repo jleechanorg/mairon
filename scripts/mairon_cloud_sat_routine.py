@@ -168,6 +168,10 @@ def main() -> int:
     notified = prev.get("work_notified")
     delivered = {v for v in notified if isinstance(v, str)} if isinstance(notified, list) else set()
     pending = alerts.keys() - delivered
+    # Make the referenced rows readable before notifying. A failed send remains pending.
+    stamp = {"at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
+             "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts))}
+    dispatch._write_json_atomic(STAMP, stamp)
     if health_due or pending:
         ok, why = _coord_window(now)
         msg = f"CloudSat routine {now}: alerts={alarms} util={cloud.get('util')} seats={ {k: v.get('s') for k, v in cloud.get('seats', {}).items()} }"
@@ -175,13 +179,12 @@ def main() -> int:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
             msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
         if ok:
-            if _cmux("agent", "message", COORD, "--from", "Cloud Sat routine", msg).returncode == 0:
-                delivered.update(pending)
+            sent = _cmux("agent", "message", COORD, "--from", "Cloud Sat routine", msg)
+            if sent.returncode == 0 and pending:
+                stamp["work_notified"] = sorted(alerts)
+                dispatch._write_json_atomic(STAMP, stamp)
         else:
             print("coord unreadable:", why, msg)
-    stamp = {"at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
-             "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts))}
-    dispatch._write_json_atomic(STAMP, stamp)
     print(json.dumps({"at": now, "alarms": alarms, "changed": changed, "util": cloud.get("util"),
                       "comparisons": len(rows), "unknown": sum(r["proof"] == "unknown" for r in rows)}))
     return 0

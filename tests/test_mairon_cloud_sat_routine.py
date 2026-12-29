@@ -32,9 +32,10 @@ class ComparisonRoutineTests(unittest.TestCase):
                      "finding_ref": None, "owner": "coord", "sent": self.now-120, "check": self.now-30, "expected": "review"},
             "probe": {"at": self.now-2, "status": "ok"}, "hold": None, "events": [],
         }
-        self.write({"seat": "TestDot", "owner": "coord", "backlog_id": "A",
+        self.record = {"seat": "TestDot", "owner": "coord", "backlog_id": "A",
                     "dispatched_at": dt.datetime.fromtimestamp((self.now-120)*60, dt.timezone.utc).isoformat(),
-                    "comparison": self.sample})
+                    "comparison": self.sample}
+        self.write(self.record)
         self.sent = self.enterContext(patch.object(routine, "_cmux", return_value=subprocess.CompletedProcess([], 0, "ready", "")))
         self.enterContext(patch.multiple(routine, ORCH=self.root, STAMP=self.stamp))
         (self.root / "cloud.json").write_text(json.dumps({"seats": {}, "alerts": []}))
@@ -52,9 +53,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         identity = {k: self.sample["work"][k] for k in ("id", "attempt_id", "seat", "repo", "head", "finding_ref")}
         event = dict(identity, at=self.now-5, kind="review", ev_ref="review-1",
                      verified_by="artifact_verifier", outcome="withheld")
-        record = json.loads(self.assignment_path.read_text())
-        record["comparison"] = dict(self.sample, events=[event])
-        self.write(record)
+        self.write(dict(self.record, comparison=dict(self.sample, events=[event])))
         stamp = self.run_once()
         self.assertEqual(stamp["comparisons"][0]["proof"], "matched")
         self.assertEqual(stamp["comparisons"][0]["action"], "verify_outcome")
@@ -76,12 +75,10 @@ class ComparisonRoutineTests(unittest.TestCase):
         p0 = self.root / "dispatches" / "p0-review-assignments.json"
         p0.write_text(json.dumps({"assignments": {"A": [{"seat": "TestDot",
                           "sent_at": "2026-12-24T00:00:00Z", "status": "DOT_SENT_VERIFIED"}]}}))
-        self.run_once()
-        self.assertTrue(any(row["proof"] == "unknown" for row in json.loads(self.stamp.read_text())["comparisons"]))
+        self.assertTrue(any(row["proof"] == "unknown" for row in self.run_once()["comparisons"]))
 
     def test_malformed_comparison_does_not_break_health(self):
-        self.write({"seat": "TestDot", "owner": "coord", "backlog_id": "A",
-                    "dispatched_at": "2026-12-24T00:00:00Z", "comparison": {"bad": True}})
+        self.write(dict(self.record, comparison={"bad": True}))
         (self.root / "cloud.json").write_text(json.dumps({"alerts": ["G1:stale"]}))
         stamp = self.run_once()
         self.assertTrue(any(row["proof"] == "unknown" for row in stamp["comparisons"]))
@@ -103,18 +100,23 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.sample["hold"] = {"reason": "quota", "release_condition": "renewal"}
         for fields, action in (({"comparison": self.sample}, "respect_hold"), ({"seat": "G2"}, None)):
             self.write(dict(record, **fields))
-            self.run_once()
-            self.assertEqual(json.loads(self.stamp.read_text())["comparisons"][0]["action"], action)
+            self.assertEqual(self.run_once()["comparisons"][0]["action"], action)
         self.write(dict(record, completed=True))
-        self.run_once()
-        self.assertEqual(json.loads(self.stamp.read_text())["comparisons"], [])
+        self.assertEqual(self.run_once()["comparisons"], [])
         self.assertEqual(len(self.sent.call_args_list), 2)  # one capture and one unknown summary
         self.assertIn("unknown", self.sent.call_args.args[-1])
 
     def test_failed_delivery_retries_until_ack_and_never_echoes_identifiers(self):
-        self.sent.return_value = subprocess.CompletedProcess([], 1, "", "unavailable")
+        def observe_send(*args):
+            if args[0] == "agent":
+                stamp = json.loads(self.stamp.read_text())
+                self.assertEqual(stamp["comparisons"][0]["action"], "inspect_now")
+                self.assertFalse(stamp["work_notified"])
+                return subprocess.CompletedProcess([], 1)
+            return self.sent.return_value
+        self.sent.side_effect = observe_send
         self.assertFalse(self.run_once()["work_notified"])
-        self.sent.return_value = subprocess.CompletedProcess([], 0, "ready", "")
+        self.sent.side_effect = None
         self.assertTrue(self.run_once()["work_notified"])
         self.assertNotIn("attempt-1", self.sent.call_args.args[-1])
         self.sent.reset_mock()
@@ -128,14 +130,12 @@ class ComparisonRoutineTests(unittest.TestCase):
         p0 = self.root / "dispatches" / "p0-review-assignments.json"
         p0.write_text(json.dumps({"assignments": {"A": [record]}}))
         self.write({"completed": True, **record})
-        self.run_once()
-        row, = json.loads(self.stamp.read_text())["comparisons"]
+        row, = self.run_once()["comparisons"]
         self.assertEqual(row["action"], "wait_for_check")
         self.sent.assert_not_called()
         self.assignment_path.write_text('{"comparison":null,"comparison":{}}')
-        self.run_once()
+        self.assertEqual(len(self.run_once()["comparisons"]), 2)
         self.assertIn("unknown", self.sent.call_args.args[-1])
-        self.assertEqual(len(json.loads(self.stamp.read_text())["comparisons"]), 2)
 
     def test_clock_advances_without_promoting_future_data(self):
         record = json.loads(self.assignment_path.read_text())

@@ -1,11 +1,19 @@
 ---
 name: mairon-timeline
-description: Mairon adaptation of /timeline for hourly fleet forecasts. Groups every tracked PR and active workstream into plain-English user milestones (Stage 5 / mergeable vs moving to an earlier stage), pins live SHAs/CI/owners across Mac, Linux, cmux Cloud, and cloud assistants, adds quota expiry markers, and uses 100% target + 50% flex estimates with a compact chat Gantt.
+description: Mairon project and area focused timeline for a requested window (for example $mairon-timeline payments 2h). Filters to the requested project and area, plus shared dependencies. Without a scope, forecasts the whole fleet. Pins live owners, PRs and CI, runs a failure pre-mortem, and schedules parallel work with a Gantt.
 ---
 
 # /mairon-timeline
 
 Mairon's fleet-aware adaptation of `/timeline`. Built for the hourly coordinator loop (`mairon-hourly-loop`) and operator check-ins: plain-English user outcomes first, honest stage placement second, Gantt and critical-path estimates third.
+
+## 0. Focus the forecast when requested
+
+- Accept a natural-language project, area, or both, along with the requested window. Examples include `payments for 2h`, `WorldAI billing until 3 PM`, or `Mairon only for the next hour`.
+- Resolve the project and area from live repository, PR, owner, task, and workstream evidence. If the name could refer to multiple projects or areas and the difference changes the forecast, ask one concise clarification before assigning work.
+- When a project is named, include work owned by that project. When an area is named, include only matching work. When both are named, use their intersection. Always include a cross-project item only when it is a dependency or decision that directly affects an included item. Label such a row as a shared dependency and explain the link.
+- Without an explicit project or area, retain the full-fleet forecast. A requested time window limits forecast and coordination to that window. It does not renew, extend, or otherwise change any worker's autonomy deadline or approval window.
+- Scope filtering applies to milestones, the pre-mortem, lanes, Gantt rows, quota markers, and follow-up checks. Do not steer, reprioritize, or change owners of unrelated work. Never turn a shared dependency into permission to coordinate its unrelated project.
 
 ## 1. Zero-Context Plain-English Milestones First (Mandatory)
 Assume the operator forgot every PR number and bead ID. **A bare PR #, branch name, bead ID, SHA, or file name is NEVER an explanation** — put identifiers only in parentheses at the end for lookup.
@@ -20,7 +28,10 @@ Before any chart, explain each active PR/workstream in plain language:
 ## 2. Re-Pin Live State & Mandatory Pre-Mortem (Before Drawing)
 - Query live git SHAs, `gh pr view` (`state`, `isDraft`, `mergeable`, `statusCheckRollup`), and active `cmux` / cloud owner states right before generating the forecast. Never copy stale counts from prior prose.
 - Stamp the snapshot with absolute time and timezone (e.g. `2026-12-22 10:42 PT`).
-- **Always run a Pre-Mortem** based on real observed failures from the last 8h (`mairon-audit` / recent incidents). List the top likely failure modes (disk floor, silent `2>/dev/null`/missed-`Enter` failures, CI stalls, stale checkouts/overlapping writes, unverified visual/manual gates, billing/quota surprises), **name the preventive owner/action to fix each ahead of time**, and include a brief mitigation row or check in the timeline. Do not just repeat passive warnings — if a repeatable failure hit `>=2` times, trigger an immediate fix/RCA.
+- **Whole-fleet autonomy only:** Skip this step for a focused forecast. A forecast duration alone does not authorize a timer change. Only when the operator explicitly requests fleet-wide autonomy renewal and the skill is invoked directly by a **live human** (e.g. `mairon timeline next 8hr` — never from a cron, bot, or transcript), automatically refresh the active autonomy window to `now + <requested horizon>` (default `8h`, or the explicit live human duration) across `~/.local/state/gemini-agent/config.json` (`approved_until` / `until` + epoch fields) and `~/.local/state/mairon-orch/p0.json` (`approved_until`), and cite the refreshed deadline on the Gantt axis.
+- **Always run a Pre-Mortem BEFORE drawing the Gantt (mandatory on every invocation — hourly loop, chat-first, and HTML alike).** Never omit it. Ground it in real observed failures from the last 8h (`mairon-audit`, `cloud.json`, `launchctl`, recent incidents) and output a compact table:
+  `Failure Mode | Live Evidence | Preventive Fix | Owner | Status (done/dispatched/human)`
+  Cover: disk/RAM/CPU floor, silent `2>/dev/null`/missed-`Enter` or stuck `Allow` dialogs, `launchd` scripts pointing at prunable `~/.worktrees/`, CI stalls/draft-gating hiding failures, stale checkouts/overlapping writes, deploy-order breaks, unverified visual/manual gates, and auth/quota expiry. **Act on actionable risks in advance** (fix, route, or alert the owner before emitting the timeline) — never output passive warnings alone. If a repeatable failure hit `>=2` times, trigger an immediate fix/RCA.
 
 ## 3. Schedule for Maximum Parallelism & Lane Placement
 - Start longest poles first; run independent review/evidence alongside non-blocking fixes.
@@ -32,10 +43,13 @@ Before any chart, explain each active PR/workstream in plain language:
   - **Cloud assistants** (3 Dots `X/6`, 3 Gemini Agents @ `https://gemini.google.com/agent`, Instinct — default for PR reviews and standalone repos)
 - Include **quota & schedule markers** on the axis (e.g., `:47` babysit, `:00` audit, autonomous time-box deadline, `agy`/`codex`/`claude`/Muse reset windows). Leave `agy`'s `CLAUDE AND GPT MODELS` quota untouched unless requested.
 
-## 4. Estimates: 100% Target + 50% Flex
+## 4. Estimates: Double-Time Target (Mandatory) + 50% Flex + Repo-Local Calibration
+- **Check repo-local `mairon-calibration` skill first:** Before setting estimates, look for `.claude/skills/mairon-calibration/SKILL.md` (or `.agents/skills/mairon-calibration/SKILL.md`, checking repo root and subproject root e.g. `worldai_2d/`). When present, apply its adaptive timeline ratchet — tighten `lo` and critical-path targets every time verified non-doc delivery beats the prior forecast, respect its measured physical floors by parallelizing around them, and include its calibration delta in the output.
+- **Always target double time (`0.5×` of the requested horizon)** — e.g., a `12h` timeline MUST plan and schedule for completion in **`6h` max**, an `8h` timeline in **`4h` max**. Treat the full horizon as the outer buffer, never the target.
+- Compress the critical path to meet the double-time target using **`/parallel` fan-out**: run independent reviews, body/contract checks, CI reruns, and cloud/self-hosted lanes concurrently instead of serially; flag any item that cannot fit inside `0.5×` horizon explicitly with the bottleneck and concrete split/offload plan.
 - Each row gets `lo` (fastest realistic unpadded target in minutes) and `hi` (`1.5 × lo`, rounded halves up).
 - Color rule (when rendering HTML): green `<10m` max, yellow `10–30m`, red `30m+`, grey unknown.
-- Report the **critical-path 100% target** (`max(start + lo)`) and **flex-capped ETA** (`1.5 ×` critical-path target), never summing overlapping parallel lanes.
+- Report the **double-time critical-path target** (`max(start + lo)`, capped at `0.5×` requested horizon) and **flex-capped ETA** (`1.5 ×` critical-path target), never summing overlapping parallel lanes. Put both the `0.5×` target marker and full-horizon marker on the Gantt axis.
 
 ## 5. Output Modes
 - **Chat-first (default in hourly loop):** plain-English milestone buckets + compact fenced text Gantt with axis ticks, owner/host labels, and quota/checkpoint markers.

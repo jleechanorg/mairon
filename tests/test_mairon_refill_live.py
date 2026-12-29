@@ -163,6 +163,14 @@ class LiveRefill(unittest.TestCase):
         proof.write_text(json.dumps({
             **row, "verifier": "coord", "source": str(first_receipt), "disposition": "undelivered",
         }))
+        # Reproduce a process exit between receipt closure and the journal append.
+        import mairon_refill_live as live
+        from types import SimpleNamespace
+        unmodified = unrelated.read_bytes()
+        live.finish(SimpleNamespace(journal=self.journal, proof=proof, attempt=1,
+                                    undelivered=True), {1: row})
+        self.assertTrue(json.loads(first_receipt.read_text())["completed"])
+        self.assertEqual(json.loads(self.claim(sample).stdout), {})
         finished = subprocess.run(
             [sys.executable, "-B", str(SCRIPT), "--journal", str(self.journal), "finish",
              str(row["attempt"]), str(proof), "--undelivered"], capture_output=True, cwd=ROOT,
@@ -171,7 +179,7 @@ class LiveRefill(unittest.TestCase):
         original = json.loads(first_receipt.read_text())
         self.assertTrue(original.get("completed"), original)
         self.assertIn("undelivered", str(original).lower())
-        self.assertTrue(unrelated.exists())
+        self.assertEqual(unrelated.read_bytes(), unmodified)
 
         retried = self.claim(sample)
         self.assertEqual(retried.returncode, 0, retried.stderr.decode())

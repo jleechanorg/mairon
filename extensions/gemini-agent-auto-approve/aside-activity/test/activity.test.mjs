@@ -1106,13 +1106,15 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
 
 test("live refill requires an open matching claim and clips the delivery deadline", () => {
   const shell = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
-  const source = shell.match(/const liveRoute=[\s\S]*?\n};/);
+  const source = shell.match(/const openClaims=[\s\S]*?const liveRoute=[\s\S]*?\n};/);
   assert.ok(source);
   const route = new Function(source[0] + "\nreturn liveRoute;")();
   const claim = {seat:"G3",attempt:7,job:"audit",target:"repo@abc",owner:"coord"};
   const agent = {alias:"G3",instructions:"[REFILL-LIVE attempt=7 job=audit target=repo@abc expiry=200 owner=coord] review"};
   assert.deepEqual(route(agent,[claim],100,250),{marker:"G3-LIVE-7",until:200});
   assert.equal(route(agent,[claim],100,150).until,150);
+  const open = new Function(source[0] + "\nreturn openClaims;")();
+  assert.equal(open({...agent,instructions:"generic"},[claim]).length,1);
   assert.equal(route(agent,[claim],200,250),null);
   assert.equal(route(agent,[claim,{finish:7}],100,250),null);
   assert.equal(route(agent,[{...claim,target:"other"}],100,250),null);

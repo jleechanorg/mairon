@@ -19,15 +19,18 @@ const runAside=(args,cfg,code)=>{
  }
 };
 // Jeffrey, Dec 29: LIVE board. Bind the staged transport header to the open claim.
-const liveRoute=(agent,rows,now,until)=>{
- const blocks=agent.instructions.split('[REFILL-LIVE ');
- if(blocks.length!==2)return null;
+const openClaims=(agent,rows)=>{
  const active=new Map();
  for(const row of rows){
   if(row.finish)active.delete(row.finish);
   else active.set(row.attempt,row);
  }
- const claims=[...active.values()].filter(r=>r.seat===agent.alias);
+ return [...active.values()].filter(r=>r.seat===agent.alias);
+};
+const liveRoute=(agent,rows,now,until)=>{
+ const blocks=agent.instructions.split('[REFILL-LIVE ');
+ if(blocks.length!==2)return null;
+ const claims=openClaims(agent,rows);
  if(claims.length!==1)return null;
  const {attempt,job,target,owner}=claims[0];
  const prefix='attempt='+attempt+' job='+job+' target='+target+' expiry=';
@@ -72,15 +75,20 @@ for(const agent of base.agents){
   const deadline=fs.existsSync(windowFile)?Date.parse(JSON.parse(fs.readFileSync(windowFile)).until)/1000:0;
   if(staged||deadline>now/1000){
    cfg.fill=false;
+   cfg.boardWindow=true;
+   const journalPath="../mairon-orch/refill-live.jsonl";
+   const journal=fs.existsSync(journalPath)?fs.readFileSync(journalPath,"utf8"):"";
+   if(journal&&!journal.endsWith("\n"))throw Error("incomplete journal");
+   const rows=journal?journal.trim().split("\n").map(line=>JSON.parse(line)):[];
+   if(staged||openClaims(agent,rows).length)cfg.cliProbe=null;
    if(staged&&fill){
-    const journal=fs.readFileSync('../mairon-orch/refill-live.jsonl','utf8');
-    if(!journal.endsWith('\n'))throw Error('incomplete journal');
-    const route=liveRoute(agent,journal.trim().split('\n').map(line=>JSON.parse(line)),
+    const route=liveRoute(agent,rows,
       Date.now()/1000,Math.min(base.until,cfg.until,deadline||Infinity));
     if(route){
      // Reserve before browser submission. Reconcile uncertainty via finish, never auto-replay.
-     try{fs.writeFileSync(route.marker+'.intent',String(now),{flag:'wx'});
-     Object.assign(cfg,route,{fill:true,live:true,cliProbe:null});
+     try{
+      fs.writeFileSync(route.marker+'.intent',String(now),{flag:'wx'});
+      Object.assign(cfg,route,{fill:true,live:true,cliProbe:null});
      }catch(err){if(err.code!=='EEXIST')throw err;}
     }
    }

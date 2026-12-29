@@ -150,19 +150,32 @@ def _work_alerts(rows):
     return alerts
 
 
-def _live_idle_seats(cloud: dict, previous: dict, now: dt.datetime) -> list[str]:
-    """Return newly observed idle seats only during an explicit live window."""
-    window = _load(ORCH / "refill-live-window.json")
-    until = dispatch.parse_iso_utc(window.get("until")) if window else None
-    if until is None or now >= until:
-        return []
+def _live_idle_seats(cloud: dict, now: dt.datetime) -> dict[str, int]:
+    """A finish between two idle samples starts a new availability interval."""
+    until = dispatch.parse_iso_utc(_load(ORCH / "refill-live-window.json").get("until"))
     seats = cloud.get("seats")
-    if not isinstance(seats, dict):
-        return []
-    notified = previous.get("idle_notified", [])
-    notified = {seat for seat in notified if isinstance(seat, str)} if isinstance(notified, list) else set()
-    return sorted(seat for seat, record in seats.items()
-                  if isinstance(record, dict) and record.get("s") == "IDLE" and seat not in notified)
+    if not until or now >= until or not isinstance(seats, dict):
+        return {}
+    idle = {k: 0 for k, v in seats.items() if isinstance(v, dict) and v.get("s") == "IDLE"}
+    journal = ORCH / "refill-live.jsonl"
+    if not journal.exists():
+        return idle
+    claims = {}
+    try:
+        with journal.open() as stream:
+            for line in stream:
+                row = json.loads(line)
+                if "attempt" in row:
+                    claims[row["attempt"]] = row["seat"]
+                else:
+                    seat = claims.pop(row["finish"])
+                    if seat in idle:
+                        idle[seat] = row["finish"]
+        for pending in claims.values():
+            idle.pop(pending, None)
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return {}
+    return idle
 
 
 def main() -> int:
@@ -180,20 +193,18 @@ def main() -> int:
     health_due = alarms and (changed or prev.get("last_alert") != now[:16])
     rows = list(_comparisons(tick))
     alerts = _work_alerts(rows)
-    idle_pending = _live_idle_seats(cloud, prev, tick)
+    idle = _live_idle_seats(cloud, tick)
+    prior = prev.get("idle_generation", {})
+    prior = prior if isinstance(prior, dict) else {}
+    idle_pending = sorted(seat for seat in idle if idle[seat] != prior.get(seat))
     notified = prev.get("work_notified")
     delivered = {v for v in notified if isinstance(v, str)} if isinstance(notified, list) else set()
     pending = alerts.keys() - delivered
     # Make the referenced rows readable before notifying. A failed send remains pending.
-    idle_delivered = set(prev.get("idle_notified", [])) if isinstance(prev.get("idle_notified"), list) else set()
-    current_seats = cloud.get("seats")
-    current_seats = current_seats if isinstance(current_seats, dict) else {}
-    idle_delivered.intersection_update(
-        seat for seat, record in current_seats.items()
-        if isinstance(record, dict) and record.get("s") == "IDLE")
+    idle_delivered = {k: v for k, v in idle.items() if k not in idle_pending}
     stamp = {"at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
              "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts)),
-             "idle_notified": sorted(idle_delivered)}
+             "idle_notified": sorted(idle_delivered), "idle_generation": idle_delivered}
     dispatch._write_json_atomic(STAMP, stamp)
     if health_due or pending or idle_pending:
         ok, why = _coord_window(now)
@@ -210,7 +221,8 @@ def main() -> int:
             if sent.returncode == 0 and pending:
                 stamp["work_notified"] = sorted(alerts)
             if sent.returncode == 0 and idle_pending:
-                stamp["idle_notified"] = sorted(idle_delivered.union(idle_pending))
+                stamp["idle_notified"] = sorted(idle)
+                stamp["idle_generation"] = idle
             if sent.returncode == 0 and (pending or idle_pending):
                 dispatch._write_json_atomic(STAMP, stamp)
         else:

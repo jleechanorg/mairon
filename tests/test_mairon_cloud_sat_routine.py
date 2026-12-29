@@ -152,6 +152,24 @@ class ComparisonRoutineTests(unittest.TestCase):
         idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
         self.assertEqual(len(idle_msgs), 2)
 
+    def test_finished_short_job_rearms_seat_when_both_samples_are_idle(self):
+        until = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).isoformat()
+        (self.root / "refill-live-window.json").write_text(json.dumps({"until": until}))
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
+        self.run_once()
+        journal = self.root / "refill-live.jsonl"
+        journal.write_text(
+            '{"attempt":7,"job":"short-review","owner":"coord","pass":29976360,'
+            '"seat":"G1","target":"repo#pr@sha"}\n'
+            '{"finish":7,"evidence":"/private/proof.json"}\n'
+        )
+        self.assertEqual(self.run_once()["idle_notified"], ["G1"])
+        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        self.assertEqual(len(idle_msgs), 2)
+        self.assertEqual(self.run_once()["idle_notified"], ["G1"])
+        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        self.assertEqual(len(idle_msgs), 2)
+
     def test_p0_scheduled_check_and_recovery_after_invalid_record(self):
         record = json.loads(self.assignment_path.read_text())
         record["comparison"]["work"]["check"] = self.now + 20

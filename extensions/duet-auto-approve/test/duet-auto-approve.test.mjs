@@ -1,4 +1,4 @@
-// Tests for Duet Auto-Approve 1.1.0.
+// Tests for Duet Auto-Approve 1.2.0.
 // Run: node --test test/*.test.mjs
 "use strict";
 import test from "node:test";
@@ -24,15 +24,15 @@ function pngSize(file) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-test("manifest is MV3 v1.1.0 for claude.ai with storage + popup", () => {
+test("manifest is MV3 v1.2.0 for claude.ai with storage + popup", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, "1.1.0");
+  assert.equal(manifest.version, "1.2.0");
   assert.ok(manifest.permissions.includes("storage"));
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://claude.ai/*"]);
-  assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js"]);
-  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "task-discovery.js"]);
+  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "task-discovery.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {
@@ -45,8 +45,8 @@ test("manifest icons and action.default_icon reference valid PNGs of the right s
 });
 
 test("scripts parse and contain no personal emails or hostnames", () => {
-  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
-  const all = ["manifest.json", "payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
+  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "task-discovery.js", "popup.js"]) assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
+  const all = ["manifest.json", "payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "task-discovery.js", "popup.js", "popup.html", "README.md"].map(read).join("\n");
   assert.ok(!/@gmail\.com|@worldarchitect|tail5eb762|jeffreys-macbook|jleechan/i.test(all), "must stay generic");
   assert.ok(!/"key"\s*:/.test(read("manifest.json")), "no copied extension key");
 });
@@ -70,7 +70,7 @@ const pick = (text, labels, o) => {
 
 test("defaults: enabled, mode all, preferAlways, cooldown 1500", () => {
   assert.deepEqual(D.SETTINGS_DEFAULTS, { enabled: true, mode: "all", preferAlways: true, cooldownMs: 1500 });
-  assert.equal(D.VERSION, "1.1.0");
+  assert.equal(D.VERSION, "1.2.0");
 });
 
 test("button labels: Always allow / Allow once / Allow / Approve / Confirm / deny variants", () => {

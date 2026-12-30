@@ -556,7 +556,7 @@ if (typeof module !== 'undefined' && module.exports) {
 
 // Per-extension configuration (extensions/duet-auto-approve/approver.config.js).
 const APPROVER_CONFIG = {
-  version: "1.1.0",
+  version: "1.2.0",
   name: "Duet",
   marker: "duet-auto-approve",
   storageKey: "duaApprovals",

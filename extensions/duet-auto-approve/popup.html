@@ -19,6 +19,11 @@
   <label><input type="checkbox" id="preferAlways"> Prefer "Always allow"</label>
   <label>Cooldown (ms) <input type="number" id="cooldownMs" min="250" max="60000" step="250"></label>
   <div class="muted">Only purchase, payment, billing and subscription cards are held for you; everything else, including delete and other destructive actions, is auto-approved.</div>
+  <fieldset><legend>Duet tasks</legend>
+    <div id="taskSummary" role="status">Checking open Duet tabs…</div>
+    <ul id="taskLinks" style="padding-left:18px;max-height:160px;overflow:auto;overflow-wrap:anywhere"></ul>
+    <a href="https://claude.ai/duet?pane=tasks&amp;full=on" target="_blank" rel="noopener">View all tasks</a>
+  </fieldset>
   <fieldset><legend>Nudging mode (optional)</legend>
     <label><input type="checkbox" id="nudgeEnabled"> Enabled</label>
     <div id="nudgeSentCount" style="font-weight:600;margin:4px 0">Nudges sent: 0</div>

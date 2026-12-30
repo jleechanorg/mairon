@@ -12,6 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mairon_dispatch_receipt as dispatch
+import mairon_refill as refill
+import mairon_refill_live as live
 
 ORCH = Path(os.path.expanduser("~/.local/state/mairon-orch"))
 COORD = "surface:1000510275"
@@ -150,32 +152,50 @@ def _work_alerts(rows):
     return alerts
 
 
-def _live_idle_seats(cloud: dict, now: dt.datetime) -> dict[str, int]:
-    """A finish between two idle samples starts a new availability interval."""
-    until = dispatch.parse_iso_utc(_load(ORCH / "refill-live-window.json").get("until"))
+def _idle_handoff(cloud, now):
+    """Advisory only. Coord owns the eligible edges; Cloud Sat verifies before claiming."""
+    end = dispatch.parse_iso_utc(_load(ORCH / "refill-live-window.json").get("until"))
     seats = cloud.get("seats")
-    if not until or now >= until or not isinstance(seats, dict):
-        return {}
-    idle = {k: 0 for k, v in seats.items() if isinstance(v, dict) and v.get("s") == "IDLE"}
+    if not end or now >= end:
+        return {}, {"idle_status": "inactive", "idle_work": {}}
     journal = ORCH / "refill-live.jsonl"
-    if not journal.exists():
-        return idle
-    claims = {}
+    finishes, retries, idle = {}, {}, {}
     try:
-        with journal.open() as stream:
-            for line in stream:
-                row = json.loads(line)
-                if "attempt" in row:
-                    claims[row["attempt"]] = row["seat"]
-                else:
-                    seat = claims.pop(row["finish"])
-                    if seat in idle:
-                        idle[seat] = row["finish"]
-        for pending in claims.values():
-            idle.pop(pending, None)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        return {}
-    return idle
+        with live.locked_journal(journal):
+            _, busy, targets, reserved, _ = live.replay(journal, finishes=finishes, retries=retries)
+        idle = {k: finishes.get(k, 0) for k, v in seats.items()
+                if k not in busy and isinstance(v, dict) and v.get("s") == "IDLE"}
+        feed = live.load((ORCH / "refill-idle.json").read_text())
+        start = dispatch.parse_iso_utc(feed["generated_at"])
+        until = dispatch.parse_iso_utc(feed["until"])
+        if (type(feed["version"]) is not int or feed["version"] != 1 or feed["scope"] != "P0"
+                or not isinstance(feed["jobs"], list) or feed["complete"] is not True or not start <= now < until <= end):
+            raise ValueError("refresh owner snapshot")
+        revision = live.text(feed["revision"])
+        jobs, seen = {}, set()
+        for job in feed["jobs"]:
+            key = refill._identifier(job["id"])
+            for field in ("owner", "target", "task", "first_action", "stream", "evidence"):
+                live.text(job[field])
+            eligible = job["eligible"]
+            if (key in seen or job["owner"] != "coord" or not isinstance(eligible, list)
+                    or not all(isinstance(s, str) and s in seats for s in eligible)
+                    or len(set(eligible)) != len(eligible) or targets.get(key, job["target"]) != job["target"]):
+                raise ValueError("invalid owner job")
+            seen.add(key)
+            ack = job.get("retry_after_attempt")
+            if key in reserved or ((key in retries or ack is not None) and (type(ack) is not int or ack != retries.get(key))):
+                continue
+            jobs[key] = job
+        matches, _ = refill.allocate({s: "free" if s in idle else "busy" for s in seats}, list(jobs.values()))
+        work = {seat: jobs[row[1]] for seat, row in matches.items() if row[0] == "propose"}
+        for seat, generation in idle.items():
+            eligible_jobs = [j for j in jobs.values() if seat in j["eligible"]]
+            data = json.dumps([generation, eligible_jobs, work.get(seat)], sort_keys=True)
+            idle[seat] = hashlib.sha256(data.encode()).hexdigest()
+        return idle, {"idle_status": "ready", "idle_work": work, "idle_revision": revision}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return idle, {"idle_status": "refresh", "idle_work": {}}
 
 
 def main() -> int:
@@ -193,7 +213,7 @@ def main() -> int:
     health_due = alarms and (changed or prev.get("last_alert") != now[:16])
     rows = list(_comparisons(tick))
     alerts = _work_alerts(rows)
-    idle = _live_idle_seats(cloud, tick)
+    idle, handoff = _idle_handoff(cloud, tick)
     prior = prev.get("idle_generation", {})
     prior = prior if isinstance(prior, dict) else {}
     idle_pending = sorted(seat for seat in idle if idle[seat] != prior.get(seat))
@@ -202,7 +222,7 @@ def main() -> int:
     pending = alerts.keys() - delivered
     # Make the referenced rows readable before notifying. A failed send remains pending.
     idle_delivered = {k: v for k, v in idle.items() if k not in idle_pending}
-    stamp = {"at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
+    stamp = {**handoff, "at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
              "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts)),
              "idle_notified": sorted(idle_delivered), "idle_generation": idle_delivered}
     dispatch._write_json_atomic(STAMP, stamp)
@@ -213,7 +233,10 @@ def main() -> int:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
             msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
         if idle_pending:
-            msg += (f" Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
+            offers = {seat: job["id"] for seat, job in handoff["idle_work"].items()}
+            msg += (f" Cloud Sat idle_work in cloud-sat-routine.json: {offers}. "
+                    "Check rewrite, bugs, alert fixes and post-merge audits. "
+                    f"Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
                     "hold and sender checks, then a serialized live claim before any send. "
                     "Refresh ranked targets and have the sole Cloud Sat operator run the live claim after source verification.")
         if ok:

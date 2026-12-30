@@ -159,9 +159,9 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.run_once()
         journal = self.root / "refill-live.jsonl"
         journal.write_text(
-            '{"attempt":7,"job":"short-review","owner":"coord","pass":29976360,'
+            '{"attempt":1,"job":"short-review","owner":"coord","pass":29976360,'
             '"seat":"G1","target":"repo#pr@sha"}\n'
-            '{"finish":7,"evidence":"/private/proof.json"}\n'
+            '{"finish":1,"evidence":"/private/proof.json"}\n'
         )
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
         idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
@@ -169,6 +169,83 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
         idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
         self.assertEqual(len(idle_msgs), 2)
+
+    def idle_feed(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        end = (now + dt.timedelta(minutes=10)).isoformat()
+        (self.root / "refill-live-window.json").write_text(json.dumps({"until": end}))
+        (self.root / "cloud.json").write_text(json.dumps({"seats": {
+            "G1": {"s": "IDLE"}, "G2": {"s": "IDLE"}, "TestDot": {"s": "HEALTHY"}}}))
+        job = dict(id="audit", owner="coord", eligible=["G1", "G2"], target="repo@abc",
+                   stream="audit", task="Compare responses", first_action="Read diff", evidence="brief")
+        return dict(version=1, scope="P0", complete=True, revision="R1", generated_at=now.isoformat(),
+                    until=end, jobs=[job])
+
+    def offer(self, feed):
+        (self.root / "refill-idle.json").write_text(json.dumps(feed))
+        return self.run_once()
+
+    def test_ranked_idle_handoff_and_changed_work_without_busy_sample(self):
+        feed = self.idle_feed()
+        first = feed["jobs"][0]
+        fixed = dict(first, id="specific", eligible=["G1"])
+        feed["jobs"].extend([fixed, dict(first, id="busy-only", eligible=["TestDot"])])
+        stamp = self.offer(feed)
+        self.assertEqual(stamp["idle_work"], {"G1": fixed, "G2": first})
+        self.assertEqual(stamp["idle_status"], "ready")
+        self.assertIn("specific", self.sent.call_args.args[-1])
+        self.sent.reset_mock()
+        feed["revision"] = "R2"  # Republish without a work change.
+        self.offer(feed)
+        self.sent.assert_not_called()
+        fixed["first_action"] = "Inspect results"
+        self.offer(feed)
+        self.assertEqual(self.sent.call_args.args[:2], ("agent", "message"))
+
+    def test_failed_idle_cue_retries_and_stamp_survives(self):
+        feed = self.idle_feed()
+        self.sent.side_effect = [subprocess.CompletedProcess([], n, "ready", "") for n in (0, 1, 0, 0)]
+        first = self.offer(feed)
+        self.assertEqual(first["idle_notified"], [])
+        self.assertTrue(first["idle_work"])
+        self.assertEqual(self.offer(feed)["idle_notified"], ["G1", "G2"])
+
+    def test_invalid_idle_feed_preserves_refresh_only(self):
+        feed = self.idle_feed()
+        for changes in ({"complete": False}, {"version": True}, {"scope": "P1"}, {"revision": ""},
+                        {"until": "2000-01-01T00:00:00Z"}, {"generated_at": "2100-01-01T00:00:00Z"},
+                        {"jobs": [dict(feed["jobs"][0], evidence="")]}):
+            stamp = self.offer(dict(feed, **changes))
+            self.assertEqual((stamp["idle_status"], stamp["idle_work"]), ("refresh", {}))
+        (self.root / "refill-live-window.json").write_text("{}")
+        self.assertEqual(self.offer(feed)["idle_status"], "inactive")
+
+    def test_journal_retry_requires_latest_attempt_for_same_target(self):
+        feed = self.idle_feed()
+        job = feed["jobs"][0]
+        path = self.root / "refill-live.jsonl"
+        claim = dict(attempt=1, job="audit", owner="coord", target="repo@abc", seat="G1", **{"pass": self.now})
+        path.write_text(json.dumps(claim) + "\n")
+        self.assertEqual(self.offer(feed)["idle_work"], {})
+        with path.open("a") as out:
+            for n in (1, 2):
+                if n == 2:
+                    print(json.dumps(dict(claim, attempt=n)), file=out)
+                print(json.dumps(dict(finish=n, evidence="ref", undelivered=True)), file=out)
+        self.assertEqual(self.offer(feed)["idle_work"], {})
+        job["retry_after_attempt"] = 1
+        self.assertEqual(self.offer(feed)["idle_work"], {})
+        job["retry_after_attempt"] = 2
+        self.assertEqual(self.offer(feed)["idle_work"], {"G1": job})
+        with path.open("a") as out:
+            print(json.dumps(dict(claim, attempt=3)), file=out)
+            print(json.dumps(dict(finish=3, evidence="done")), file=out)
+        self.assertEqual(self.offer(feed)["idle_work"], {})
+        job["target"] = "repo@changed"
+        self.assertEqual(self.offer(feed)["idle_status"], "refresh")
+        with path.open("a") as out:
+            out.write("partial")
+        self.assertEqual(self.offer(feed)["idle_work"], {})
 
     def test_p0_scheduled_check_and_recovery_after_invalid_record(self):
         record = json.loads(self.assignment_path.read_text())

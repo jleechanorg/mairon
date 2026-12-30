@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -38,7 +39,7 @@ def projection(raw):
     return refill.parse(json.dumps(document)), targets
 
 
-def replay(path):
+def replay(path, *, finishes=None, retries=None):
     """Reconstruct reservations from the durable decisions, never from mutable evidence."""
     active, seats, targets, reserved = {}, set(), {}, set()
     count = 0
@@ -61,6 +62,10 @@ def replay(path):
                     if not prior:
                         raise ValueError("attempt not open")
                     seats.remove(prior["seat"])
+                    if finishes is not None:
+                        finishes[prior["seat"]] = prior["attempt"]
+                    if retry and retries is not None:
+                        retries[prior["job"]] = prior["attempt"]
                     if retry:
                         reserved.remove(prior["job"])
                     continue
@@ -167,13 +172,19 @@ def reconcile_tracked_receipt(journal: Path, claim: dict, proof_path: Path) -> N
             dispatch._write_json_atomic(receipt_path, receipt)
 
 
+@contextmanager
+def locked_journal(path):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def execute(args):
     # Jeffrey, Dec 29 live refill request. Serialize before the sole sender acts (P0 brief).
     data = projection(sys.stdin.buffer.read()) if args.command == "claim" else None
     path = args.journal
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with os.fdopen(os.open(str(path) + ".lock", os.O_RDWR | os.O_CREAT, 0o600), "r+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with locked_journal(path):
         state = replay(path)
         row = claim(*data, state) if data else finish(args, state[0])
         if row:

@@ -44,8 +44,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 14,265 | 2,300 |
-| `tests` | `tests/` | 14,858 | 2,600 |
+| `scripts` | `scripts/` | 14,299 | 2,300 |
+| `tests` | `tests/` | 14,935 | 2,600 |
 | `skills` | `.claude/` | 1,502 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,600 | 1,750 |
@@ -59,3 +59,5 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 On December 28 the test budget grew by 200 lines to cover the 17-line overage on main and the assignment comparison regression matrix. The scheduled Cloud Sat integration adds another 200 lines of test capacity for clock, delivery, receipt and recovery coverage. The hourly health summary and its isolation and evidence tests add 100 skills lines and 80 test lines to the budgets. The refill board (REFILL-1228, roadmap sq-mairon-refill-design-2026-12-28.md) adds scripts/mairon_refill.py (214 lines), tests/test_mairon_refill.py (427 lines) and the handoff procedure/story docs; the scripts and tests budgets are raised to the measured totals 14,014 and 14,506 (25 tests after iterative-chain and ledger-merge follow-ups) for it.
 
 December 29 live refill adds 251 script lines for serialized claims and disposition checks, idle notifications and tracked receipt reconciliation, 352 test lines for concurrency and recovery, and two fleet instruction lines. The three area budgets reflect these measured totals.
+
+The periodic idle handoff reuses the existing allocator and journal. Budget growth covers 34 net script lines for ranked cues and 77 test lines for retry, expiry and deduplication.

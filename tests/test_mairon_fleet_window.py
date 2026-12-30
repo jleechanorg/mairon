@@ -148,3 +148,14 @@ class WindowTests(unittest.TestCase):
             self.assertEqual(fleet.cli(self.root, ["--cutoff", str(self.proof)], None), 2)
         self.assertFalse((self.directory / "cutoff.json").exists())
         self.assertEqual(self.cutoff(1500, 1551)["cutoff"], 1551)
+
+    def test_dead_pid_does_not_break_an_inherited_kernel_lock(self):
+        from unittest.mock import patch
+        with fleet.sender_lock(self.root) as lock:
+            self.assertEqual((self.root/"sender.lock").read_text(), str(os.getpid()))
+            with patch.object(os,"kill",side_effect=ProcessLookupError) as check:
+                with self.assertRaises(BlockingIOError):
+                    fleet.sender_lock(self.root)
+                check.assert_called_once_with(os.getpid(),0)
+        with fleet.sender_lock(self.root):
+            pass

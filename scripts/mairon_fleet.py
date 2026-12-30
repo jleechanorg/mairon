@@ -236,7 +236,21 @@ def sender_lock(root):
     """Acquire before mutating owner or claim state. Never wait on a browser."""
     fd = os.open(root / "sender.lock", os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            owner = os.pread(fd, 32, 0).strip()
+            if not owner.isdigit() or not 0 < int(owner) < 2**31:
+                raise
+            try:
+                os.kill(int(owner), 0)
+            except ProcessLookupError:
+                # A child can inherit the descriptor. Never replace a locked inode.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                raise
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, str(os.getpid()).encode(), 0)
         return os.fdopen(fd, "r+")
     except OSError:
         os.close(fd)

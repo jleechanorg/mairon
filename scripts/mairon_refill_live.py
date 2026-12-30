@@ -39,7 +39,7 @@ def projection(raw):
     return refill.parse(json.dumps(document)), targets
 
 
-def replay(path, *, finishes=None, retries=None, proofs=None):
+def replay(path, *, finishes=None, retries=None, proofs=None, blocked=None):
     """Reconstruct reservations from the durable decisions, never from mutable evidence."""
     active, seats, targets, reserved = {}, set(), {}, set()
     count = 0
@@ -68,6 +68,8 @@ def replay(path, *, finishes=None, retries=None, proofs=None):
                         proofs[prior["seat"]] = Path(row["evidence"])
                     if retry and retries is not None:
                         retries[prior["job"]] = prior["attempt"]
+                    if retry and blocked is not None:
+                        blocked.setdefault(prior["job"], []).append(prior["seat"])
                     if retry:
                         reserved.remove(prior["job"])
                     continue

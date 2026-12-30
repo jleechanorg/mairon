@@ -64,6 +64,7 @@ SEATS = (
     "Instinct",
     "GrokMain",
     "GrokAlerting",
+    "Duet",
 )
 
 SEAT_ALIASES: dict[str, str] = {
@@ -83,6 +84,7 @@ SEAT_CLASSES: dict[str, str] = {
     "G1": "gemini",
     "G2": "gemini",
     "G3": "gemini",
+    "Duet": "duet",
     "Instinct": "instinct",
     "GrokMain": "instinct",
     "GrokAlerting": "instinct",
@@ -91,6 +93,7 @@ SEAT_CLASSES: dict[str, str] = {
 CLASS_TIMEOUT_MINUTES: dict[str, int] = {
     "dot": 90,
     "gemini": 240,
+    "duet": 240,
     "instinct": 240,
 }
 

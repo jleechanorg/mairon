@@ -417,7 +417,7 @@ class LiveSeatsTests(unittest.TestCase):
         self.assertEqual(snap["seats"]["G3"]["s"], "HEALTHY")
         self.assertEqual(snap["util"], "G1:?,G2:1,G3:7")
 
-    def test_sync_orch_telemetry_preserves_updated_at_and_mtime(self) -> None:
+    def test_sync_orch_telemetry_preserves_coord_time_and_mtime(self) -> None:
         import os
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -441,7 +441,8 @@ class LiveSeatsTests(unittest.TestCase):
             cs.sync_orch_telemetry(root, snap)
             got_p0 = json.loads(p0.read_text(encoding="utf-8"))
             got_p1 = json.loads(p1.read_text(encoding="utf-8"))
-            self.assertEqual(got_p0["updated_at"], old_ts)
+            self.assertEqual(got_p0["coord_updated_at"], old_ts)
+            self.assertEqual(got_p0["updated_at"], got_p0["cloud_sat_synced_at"])
             self.assertEqual(got_p0["holds"], ["keep"])
             self.assertEqual(got_p0["cloud_sat_synced_at"], "2026-12-26T18:05:00Z")
             self.assertTrue(got_p0["watchdog_ok"])
@@ -490,7 +491,7 @@ class LiveSeatsTests(unittest.TestCase):
             snap = {"updated_at": "2026-12-26T18:05:00Z", "util": "G1:4", "alerts": [], "seats": {"G1": {"s": "HEALTHY"}}}
             cs.sync_orch_telemetry(root, snap, _before_replace=inject_once)
             got0, got1 = json.loads(p0.read_text()), json.loads(p1.read_text())
-            self.assertEqual((got0["updated_at"], got0["decision"], got0["cloud_sat_synced_at"]), (new_ts, "keep-coord", "2026-12-26T18:05:00Z"))
+            self.assertEqual((got0["coord_updated_at"], got0["decision"], got0["cloud_sat_synced_at"]), (new_ts, "keep-coord", "2026-12-26T18:05:00Z"))
             self.assertEqual((got1["updated_at"], got1["note"], got1["cloud_synced_at"]), (new_ts, "keep-p1", "2026-12-26T18:05:00Z"))
             self.assertAlmostEqual(p0.stat().st_mtime, new_m, places=1)
             self.assertAlmostEqual(p1.stat().st_mtime, new_m, places=1)
@@ -532,7 +533,7 @@ class TailscaleProbeTests(unittest.TestCase):
                         raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
                 return FakeRunner()(cmd, **kwargs)
             snap = self._snapshot(runner)
-            self.assertEqual(timeouts, [15, 25])
+            self.assertEqual(timeouts, [15, 25, 25] if persistent else [15, 25])
             self.assertEqual(snap["tailscale_ok"], not persistent)
             self.assertEqual("tailscale_unavailable" in snap["alerts"], persistent)
 

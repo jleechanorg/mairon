@@ -674,7 +674,10 @@ def check_orch_file(
         return [f"orch_invalid:{name}"], None
     if not isinstance(data, dict):
         return [f"orch_invalid:{name}"], None
-    ts = parse_iso_utc(data.get("updated_at"))
+    stamp = data.get("updated_at")
+    if path.name == "p0.json" and stamp == data.get("cloud_sat_synced_at"):
+        stamp = data.get("coord_updated_at", stamp)
+    ts = parse_iso_utc(stamp)
     if ts is None:
         if "updated_at" in data:
             return [f"orch_invalid:{name}"], None
@@ -693,7 +696,7 @@ def check_orch_file(
 def check_tailscale(runner: Runner = subprocess.run) -> tuple[list[str], str]:
     """Inspect only BackendState, Self.Online, and Health count from tailscale."""
     proc = None
-    for timeout_s in (max(SUBPROCESS_TIMEOUT_S, 15), max(SUBPROCESS_TIMEOUT_S, 25)):
+    for timeout_s in (max(SUBPROCESS_TIMEOUT_S, 15), max(SUBPROCESS_TIMEOUT_S, 25), max(SUBPROCESS_TIMEOUT_S, 25)):
         try:
             proc = runner(
                 ["tailscale", "status", "--json"],

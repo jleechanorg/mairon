@@ -47,11 +47,11 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 15,216 | 2,300 |
-| `tests` | `tests/` | 15,868 | 2,600 |
+| `scripts` | `scripts/` | 15,382 | 2,300 |
+| `tests` | `tests/` | 15,948 | 2,600 |
 | `skills` | `.claude/` | 2,080 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
-| `extensions` | `extensions/` except generated copies | 12,885 | 1,750 |
+| `extensions` | `extensions/` except generated copies | 12,887 | 1,750 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
 | `rust-runtime` | `mairon/runtime/`, `mairon/bus/` | 27,500 | 2,100 |
 | `desktop` | `mairon/desktop/` | 16,600 | 2,250 |
@@ -74,3 +74,5 @@ December 30 completion checks and pending sender states add 70 script lines and 
 Duet task discovery needs 38 more lines in the extensions area to cover the scanner, popup, packaging and regression tests for background tabs. The main branch adds another 16 non-generated extension lines for nudge regressions. The combined budget matches the measured total. No per-file cap changes.
 
 The combined extension sources and tests total 12,885 lines after integrating Duet discovery and the fleet sender. Both changes share the same 16 main-side regression lines.
+
+December 30 open-review refill adds scheduled GitHub discovery, roster and sender checks, plus regression coverage. Scripts, tests and extension totals reflect this change. File caps stay unchanged.

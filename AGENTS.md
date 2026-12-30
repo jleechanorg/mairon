@@ -45,8 +45,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 14,299 | 2,300 |
-| `tests` | `tests/` | 15,055 | 2,600 |
+| `scripts` | `scripts/` | 15,090 | 2,300 |
+| `tests` | `tests/` | 15,729 | 2,600 |
 | `skills` | `.claude/` | 2,080 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,600 | 1,750 |
@@ -64,3 +64,5 @@ December 29 live refill adds 251 script lines for serialized claims and disposit
 The periodic idle handoff reuses the existing allocator and journal. Budget growth covers 34 net script lines for ranked cues and 77 test lines for retry, expiry and deduplication.
 
 The December 29 coordinator loop adds 120 test lines and 578 skill lines for duration parsing, scheduling and forecast comparisons. Both area totals track the measured sizes after separating pull request matching. The 350-line skill file cap is unchanged.
+
+The fleet handoff adds 791 script lines for per-seat assessments, immutable receipts, missed-slot notifications and sender drain. The tests budget includes 674 lines for replay, handoff and notification regressions. Both totals reflect the measured branch, with all file caps unchanged.

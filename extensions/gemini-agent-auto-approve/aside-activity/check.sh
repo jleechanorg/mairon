@@ -3,8 +3,18 @@ set -eu
 umask 077
 export PATH="$HOME/.nvm/versions/node/v22.22.0/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 cd "$HOME/.local/state/gemini-agent"
-node --input-type=module - "$@" <<'NODE'
+# Keep the admitted window stable through the browser operation. The CLI
+# refuses a control transition while this lock is held, including after pause.
+python3 -c '
+import fcntl, os, sys
+if "--fill" in sys.argv and os.path.isdir("../mairon-orch"):
+    fd=os.open("../mairon-orch/sender.lock",os.O_RDWR|os.O_CREAT,0o600)
+    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    os.set_inheritable(fd,True)
+os.execvp("node",["node","--input-type=module","-",*sys.argv[1:]])
+' "$@" <<'NODE'
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import {execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
 const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
@@ -38,7 +48,7 @@ const liveRoute=(agent,rows,now,until)=>{
  const [expiry,...rest]=blocks[1].slice(prefix.length).split(' ');
  if(!/^\d+$/.test(expiry)||rest[0]!=='owner='+owner+']')return null;
  const end=Math.min(until,Number(expiry));
- return now<end?{marker:agent.alias+'-LIVE-'+attempt,until:end}:null;
+ return now<end?{marker:agent.alias+'-LIVE-'+attempt,until:end,claim:claims[0]}:null;
 };
 const focus=()=>{try{const asn=run('lsappinfo',['front'],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).trim();if(asn){const m=run('lsappinfo',['info','-only','name',asn],{encoding:'utf8',timeout:15000,stdio:['ignore','pipe','pipe']}).match(/"([^"]+)"/);if(m&&m[1])return m[1].trim();}}catch{}try{const v=run('osascript',['-e','tell application "System Events" to get name of first application process whose frontmost is true'],{encoding:'utf8',timeout:10000,stdio:['ignore','pipe','pipe']}).trim();if(v)return v;}catch{}return null;};
 const CLI_PROBES='gh auth status; gcloud auth list; bq ls --max_results=1 --project_id=worldarchitecture-ai; gcloud firestore databases list --project=worldarchitecture-ai; gcloud run services list --region=us-central1 --limit=1 --project=worldarchitecture-ai';
@@ -72,7 +82,8 @@ for(const agent of base.agents){
   const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:process.argv.includes('--observe-only')||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
   const staged=agent.instructions.includes('[REFILL-LIVE ');
   const windowFile='../mairon-orch/refill-live-window.json';
-  const deadline=fs.existsSync(windowFile)?Date.parse(JSON.parse(fs.readFileSync(windowFile)).until)/1000:0;
+  const ownerWindow=fs.existsSync(windowFile)?JSON.parse(fs.readFileSync(windowFile,"utf8")):null;
+  const deadline=ownerWindow?(Number.isSafeInteger(ownerWindow.until)?ownerWindow.until:Date.parse(ownerWindow.until)/1000):0;
   if(staged||deadline>now/1000){
    cfg.fill=false;
    cfg.boardWindow=true;
@@ -85,6 +96,28 @@ for(const agent of base.agents){
     const route=liveRoute(agent,rows,
       Date.now()/1000,Math.min(base.until,cfg.until,deadline||Infinity));
     if(route){
+     const window=ownerWindow;
+     const anchorPath="../mairon-orch/cloud-sat-anchor.json";
+     if(!window||!Number.isSafeInteger(deadline)||deadline<=Date.now()/1000)throw Error("expired fleet window");
+     if(fs.existsSync(anchorPath)){
+     const anchor=JSON.parse(fs.readFileSync(anchorPath,"utf8"));
+     const key=crypto.createHash('sha256').update(JSON.stringify([window.owner,window.revision,deadline])).digest('hex');
+     const archive=`../mairon-orch/passes/${key}`;
+     if(!fs.existsSync(`${archive}/anchor.json`)||fs.readFileSync(`${archive}/anchor.json`,'utf8')!==fs.readFileSync(anchorPath,'utf8'))throw Error("fleet anchor archive mismatch");
+     if(fs.existsSync(`${archive}/cutoff.json`))throw Error("fleet window closed");
+     if(fs.existsSync('paused'))throw Error("fleet sender paused");
+     if(fs.existsSync(`${archive}/pause.json`)){
+      const pause=JSON.parse(fs.readFileSync(`${archive}/pause.json`,"utf8"));
+      if(pause.owner!==window.owner||pause.revision!==window.revision||pause.until!==deadline||pause.active!==false)throw Error("fleet pause state invalid");
+     }
+     const claimPath=`../mairon-orch/passes/${key}/claim-${route.claim.attempt}.json`;
+     if(!fs.existsSync(claimPath))throw Error("missing persisted claim");
+     const claim=JSON.parse(fs.readFileSync(claimPath,"utf8"));
+     if(anchor.owner!==window.owner||anchor.revision!==window.revision||anchor.until!==deadline||claim.owner!==window.owner||claim.revision!==window.revision||claim.until!==deadline||claim.attempt!==route.claim.attempt||claim.job!==route.claim.job||claim.seat!==agent.alias||claim.target!==route.claim.target)throw Error("stale live claim");
+     if(anchor.anchor>Date.now()/1000||!anchor.seats.includes(agent.alias))throw Error("seat outside handoff");
+     }
+     cfg.liveOwner=window.owner;cfg.liveRevision=window.revision;cfg.liveUntil=deadline;
+     cfg.window={owner:window.owner,revision:window.revision,until:deadline,claim:route.marker,paused:fs.existsSync('paused')};
      // Reserve before browser submission. Reconcile uncertainty via finish, never auto-replay.
      try{
       fs.writeFileSync(route.marker+'.intent',String(now),{flag:'wx'});

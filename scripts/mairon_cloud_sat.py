@@ -481,6 +481,10 @@ def build_snapshot(
                 elif rec.get("active") == 0:
                     state = "IDLE"
         seat_map[name] = {"s": state, "fb": "local"}
+        if fresh_gemini.get(name) and rec.get("action") in ("observe","busy"):
+            seat_map[name]["observed"] = int(parse_iso_utc(rec["time"]).timestamp())
+            if (rec.get("activeProgressing") or 0) > 0:
+                seat_map[name]["progressing"] = True
         if name in dot_hbs:
             seat_map[name]["hb"] = dot_hbs[name]
             if state == "UNVERIFIED":

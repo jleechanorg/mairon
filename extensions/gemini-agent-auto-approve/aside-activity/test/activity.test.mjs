@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -165,11 +166,16 @@ function buildSyntheticDom({
     attrs: { "aria-label": "Agent, open activity" },
   });
   root.appendChild(openBtn);
+  root.appendChild(new FakeElement("div", {
+    attrs: { contenteditable: "true", "aria-label": "Ask Gemini" },
+  }));
+  root.appendChild(new FakeElement("button", { attrs: { "aria-label": "Send message" } }));
 
   const aside = new FakeElement("aside", {
     attrs: { "aria-label": "Activity" },
     text: "Gemini",
   });
+  aside.appendChild(new FakeElement("button", { attrs: { "aria-label": "Close panel" } }));
 
   liveCards.forEach((card, idx) => {
     const cardEl = new FakeElement("div", { text: card.title });
@@ -261,6 +267,11 @@ async function runActivityScript({ cfg, dom, onSleep }) {
           const matches = dom.document.querySelectorAll(selector);
           assert.equal(matches.length, 1, `expected 1 match for ${selector}`);
           matches[0].click();
+          if (selector === 'button[aria-label="Send message"]') {
+            const box = dom.document.querySelector('[contenteditable=true][aria-label="Ask Gemini"]');
+            dom.document.body.appendChild(new FakeElement("div", { text: box?._ownText || "" }));
+            if (box) box._ownText = "";
+          }
           if (
             selector === 'button[aria-label="Agent, open activity"]' ||
             selector === 'button[aria-label$=", open activity"]'
@@ -389,6 +400,28 @@ test("5 Stop buttons + 0 Needs approval pills => active=5, needsApproval=0, acti
   assert.equal(receipt.activeProgressing, 5);
   assert.equal(receipt.approvalAction, "none");
   assert.equal(receipt.focusPreserved, true);
+});
+
+test("live send requires matching window identity, claim marker, and unpaused state", async () => {
+  const dom = buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] });
+  const until = Math.floor(Date.now() / 1000) + 3600;
+  const base = {
+    alias: "G2", email: "agent-two@example.com", url: "https://gemini.google.com/u/2/agent",
+    marker: "G2-LIVE-42", fill: true, live: true, instructions: "review task",
+    approve: false, until, liveOwner: "cloud-sat-274", liveRevision: "r1", liveUntil: until,
+    window: { owner: "cloud-sat-274", revision: "r1", until, claim: "G2-LIVE-42", paused: false },
+  };
+  assert.equal((await runActivityScript({ cfg: base, dom })).action, "sent");
+  for (const window of [
+    { ...base.window, owner: "other" },
+    { ...base.window, revision: "r0" },
+    { ...base.window, until: until - 1 },
+    { ...base.window, claim: "G2-LIVE-41" },
+    { ...base.window, paused: true },
+  ]) {
+    const receipt = await runActivityScript({ cfg: { ...base, window }, dom: buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] }) });
+    assert.notEqual(receipt.action, "sent");
+  }
 });
 
 test("stop/cancel count mismatch marks receipt unverified with null active", async () => {
@@ -1111,7 +1144,7 @@ test("live refill requires an open matching claim and clips the delivery deadlin
   const route = new Function(source[0] + "\nreturn liveRoute;")();
   const claim = {seat:"G3",attempt:7,job:"audit",target:"repo@abc",owner:"coord"};
   const agent = {alias:"G3",instructions:"[REFILL-LIVE attempt=7 job=audit target=repo@abc expiry=200 owner=coord] review"};
-  assert.deepEqual(route(agent,[claim],100,250),{marker:"G3-LIVE-7",until:200});
+  assert.deepEqual(route(agent,[claim],100,250),{marker:"G3-LIVE-7",until:200,claim});
   assert.equal(route(agent,[claim],100,150).until,150);
   const open = new Function(source[0] + "\nreturn openClaims;")();
   assert.equal(open({...agent,instructions:"generic"},[claim]).length,1);
@@ -1120,6 +1153,66 @@ test("live refill requires an open matching claim and clips the delivery deadlin
   assert.equal(route(agent,[{...claim,target:"other"}],100,250),null);
   assert.equal(route({...agent,instructions:"generic"},[claim],100,250),null);
   assert.equal(route({...agent,instructions:agent.instructions.repeat(2)},[claim],100,250),null);
+});
+
+test("check.sh admits only a matching isolated window claim", () => {
+  const outputRoot = process.env.OUTPUT_ROOT || os.tmpdir();
+  const home = fs.mkdtempSync(path.join(outputRoot, "shell-home-"));
+  const bin = path.join(home, ".local/bin");
+  const state = path.join(home, ".local/state/gemini-agent");
+  const orch = path.join(home, ".local/state/mairon-orch");
+  const skill = path.join(home, ".claude/skills/gemini-agent/scripts");
+  const nodeBin = path.join(home, ".nvm/versions/node/v22.22.0/bin");
+  for (const dir of [bin,state,orch,skill,nodeBin]) fs.mkdirSync(dir,{recursive:true});
+  fs.symlinkSync(process.execPath,path.join(nodeBin,"node"));
+  fs.copyFileSync(path.join(PKG_DIR,"activity.js"),path.join(skill,"activity.js"));
+  const aside = path.join(bin,"aside");
+  fs.writeFileSync(aside, `#!/usr/bin/env node\nconst js=process.argv.at(-1);\nrequire('node:fs').writeFileSync(process.env.HOME+'/aside-args.log',process.argv.join('\\n'));\nconst ok=js.includes('"live":true')&&js.includes('"liveOwner":"cloud-sat-274"')&&js.includes('"liveRevision":"r1"')&&js.includes('"paused":false') || js.includes('"fill":true')&&!js.includes('"live":true');\nconsole.log('ACTIVITY_RECEIPT '+JSON.stringify({agent:'G2',action:ok?'sent':'unverified',focusPreserved:true,markerVerified:ok}));\n`);
+  fs.chmodSync(aside,0o700);
+  const now = Math.floor(Date.now()/1000);
+  const until = now + 3600;
+  const deadline = new Date(until*1000).toISOString();
+  const expiry = Date.parse(deadline)/1000;
+  const window = {owner:"cloud-sat-274",revision:"r1",until:expiry};
+  const key = crypto.createHash("sha256").update(JSON.stringify([window.owner,window.revision,window.until])).digest("hex");
+  const pass = path.join(orch,"passes",key);
+  fs.mkdirSync(pass,{recursive:true});
+  fs.writeFileSync(path.join(orch,"refill-live-window.json"),JSON.stringify({...window,until:deadline}));
+  const anchor = {...window,anchor:now-60,seats:["G2"]};
+  fs.writeFileSync(path.join(orch,"cloud-sat-anchor.json"),JSON.stringify(anchor));
+  fs.writeFileSync(path.join(pass,"anchor.json"),JSON.stringify(anchor));
+  const claim = {attempt:42,seat:"G2",job:"audit-1",target:"repo#1@abc",owner:"coord"};
+  fs.writeFileSync(path.join(pass,"claim-42.json"),JSON.stringify({...window,attempt:42,job:"audit-1",seat:"G2",target:"repo#1@abc"}));
+  fs.writeFileSync(path.join(orch,"refill-live.jsonl"),JSON.stringify(claim)+"\n");
+  const agent = {alias:"G2",account:"fixture",profile:"fixture",instructions:"review [REFILL-LIVE attempt=42 job=audit-1 target=repo#1@abc expiry="+expiry+" owner=coord]",until};
+  fs.writeFileSync(path.join(state,"config.json"),JSON.stringify({account:"fixture",profile:"fixture",until,agents:[agent],scope:"scope"}));
+  const check = path.join(PKG_DIR,"check.sh");
+  const invoke = ({owner=window.owner,revision=window.revision,paused=false,closed=false,legacy=false}={})=>{
+    fs.rmSync(path.join(state,"G2.sent"),{force:true});
+    if(legacy) fs.rmSync(path.join(orch,"refill-live-window.json"),{force:true});
+    else fs.writeFileSync(path.join(orch,"refill-live-window.json"),JSON.stringify({...window,owner,revision,until:deadline}));
+    if(paused)fs.writeFileSync(path.join(state,"paused"),"");else fs.rmSync(path.join(state,"paused"),{force:true});
+    if(closed)fs.writeFileSync(path.join(pass,"cutoff.json"),"{}");else fs.rmSync(path.join(pass,"cutoff.json"),{force:true});
+    return spawnSync("/bin/bash",[check,"--fill","--only=G2"],{encoding:"utf8",env:{...process.env,HOME:home,PATH:`${nodeBin}:${bin}:/usr/bin:/bin`},timeout:15000});
+  };
+  for(const opts of [{paused:true},{owner:"other"},{revision:"old"},{closed:true}]){
+    const blocked=invoke(opts);
+    assert.equal(blocked.status,0,blocked.stderr);
+    assert.doesNotMatch(blocked.stdout,/"action":"sent"/);
+    assert.equal(fs.existsSync(path.join(state,"G2-LIVE-42.intent")),false);
+  }
+  const accepted=invoke();
+  assert.equal(accepted.status,0,accepted.stderr);
+  assert.match(accepted.stdout,/"action":"sent"/,()=>fs.existsSync(path.join(home,"aside-args.log"))?fs.readFileSync(path.join(home,"aside-args.log"),"utf8"):accepted.stderr);
+  assert.match(accepted.stdout,/"markerVerified":true/);
+  // Before an owner handoff is installed, ordinary legacy fills remain available.
+  fs.writeFileSync(path.join(state,"config.json"),JSON.stringify({account:"fixture",profile:"fixture",until,agents:[{...agent,instructions:"generic work"}],scope:"scope"}));
+  fs.rmSync(path.join(orch,"refill-live-window.json"));
+  fs.rmSync(path.join(orch,"cloud-sat-anchor.json"));
+  const legacyResult=invoke({legacy:true});
+  assert.equal(legacyResult.status,0,legacyResult.stderr);
+  assert.match(legacyResult.stdout,/"action":"sent"/);
+  fs.rmSync(home,{recursive:true,force:true});
 });
 
 test("a delayed live fill never opens a composer after expiry or on a newly busy seat", async () => {

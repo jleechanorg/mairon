@@ -138,6 +138,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         (self.root / "refill-live-window.json").write_text(json.dumps({"until": expired}))
         (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
         self.assertEqual(self.run_once()["idle_notified"], [])
+        self.assertIn("refresh_sender_lease", self.sent.call_args.args[-1])
         self.assertFalse(any("idle cloud seats" in call.args[-1] for call in self.sent.call_args_list))
 
     def test_busy_to_idle_transition_notifies_and_busy_clears_dedup(self):
@@ -184,6 +185,46 @@ class ComparisonRoutineTests(unittest.TestCase):
     def offer(self, feed):
         (self.root / "refill-idle.json").write_text(json.dumps(feed))
         return self.run_once()
+
+    def test_expired_owner_feed_alerts_even_without_free_seats(self):
+        feed = self.idle_feed()
+        (self.root / "cloud.json").write_text('{"seats":{"G1":{"s":"HEALTHY"}}}')
+        feed["until"] = "2000-01-01T00:00:00Z"
+        self.assertEqual(self.offer(feed)["idle_status"], "refresh")
+        self.assertIn("refresh_owner_feed", self.sent.call_args.args[-1])
+        self.sent.reset_mock()
+        self.offer(feed)
+        self.sent.assert_not_called()
+
+    def test_review_reconciliation_requires_marker_target_and_send_before_handoff(self):
+        feed = self.idle_feed()
+        work = self.sample["work"]
+        work.update(seat="G1", attempt_id="A.json")
+        self.record["seat"] = "G1"
+        self.write(self.record)
+        target = f"{work['repo']}#42@{work['head']}"
+        journal = self.root / "refill-live.jsonl"
+        claim = {"seat":"G1", "job":"A", "owner":"coord", "pass":work["sent"], "attempt":1, "target":target}
+        journal.write_text(json.dumps(claim) + "\n")
+        item = dict(body="G1-LIVE-1\n" + work["head"], user={"login":"reviewer"},
+                    created_at=self.record["dispatched_at"], html_url="https://github.com/example")
+        with patch.object(routine.subprocess, "check_output") as api:
+            for bad in (dict(item, body="G1-LIVE-10\n"+work["head"]), dict(item, body="G1-LIVE-1\nother"),
+                        dict(item, created_at="2000-01-01T00:00:00Z")):
+                api.return_value = json.dumps([[bad]])
+                self.assertEqual(self.offer(feed)["review_results"], {})
+            api.return_value = json.dumps([[item]])
+            stamp = self.offer(feed)
+            self.assertEqual(stamp["review_results"]["1"]["source"], item["html_url"])
+            self.assertIn("verify_review", self.sent.call_args.args[-1])
+            self.assertNotIn("G1", stamp["idle_work"])
+            self.sent.reset_mock()
+            self.offer(feed)
+            self.sent.assert_not_called()
+            with journal.open("a") as f:
+                print(json.dumps(dict(finish=1, evidence="verified")), file=f)
+            self.assertEqual(self.offer(feed)["review_results"], {})
+            self.assertIn("G1", self.offer(feed)["idle_work"])
 
     def test_ranked_idle_handoff_and_changed_work_without_busy_sample(self):
         feed = self.idle_feed()

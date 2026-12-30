@@ -284,6 +284,7 @@ class ComparisonRoutineTests(unittest.TestCase):
                     print(json.dumps(dict(claim, attempt=n)), file=out)
                 print(json.dumps(dict(finish=n, evidence="ref", undelivered=True)), file=out)
         self.assertEqual(self.offer(feed)["idle_work"], {})
+        self.assertEqual(self.offer(feed)["unconsumed_jobs"], 1)
         job["retry_after_attempt"] = 1
         self.assertEqual(self.offer(feed)["idle_work"], {})
         job["retry_after_attempt"] = 2
@@ -498,4 +499,8 @@ class ComparisonRoutineTests(unittest.TestCase):
         feed["jobs"][0]["target"]="org/repo#1"
         claim = dict(attempt=1,job="other",seat="G1",owner="coord",target="org/repo#1@abcdef",**{"pass":self.now})
         (self.root/"refill-live.jsonl").write_text(json.dumps(claim)+"\n")
-        self.assertEqual(self.offer(feed)["idle_work"],{})
+        self.scheduled(G1="IDLE", G2="IDLE")
+        with patch.object(routine, "github", side_effect=AssertionError):
+            state = self.offer(feed)
+        self.assertEqual(state["idle_work"],{})
+        self.assertEqual(state["unconsumed_jobs"],1)

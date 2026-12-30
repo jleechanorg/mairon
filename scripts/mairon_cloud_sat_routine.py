@@ -273,7 +273,7 @@ def _idle_handoff(cloud, now, root: Path | None = None, *, journal_locked: bool 
             eligible_jobs = [j for j in jobs.values() if seat in j["eligible"]]
             data = json.dumps([generation, eligible_jobs, work.get(seat)], sort_keys=True)
             idle[seat] = hashlib.sha256(data.encode()).hexdigest()
-        return idle, {"DELIVERY_BLOCKED": blocked, "unconsumed_jobs": len(jobs), "idle_status": "ready", "idle_work": work, "idle_revision": revision}
+        return idle, {"DELIVERY_BLOCKED": blocked, "unconsumed_jobs": len(seen - reserved), "idle_status": "ready", "idle_work": work, "idle_revision": revision}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return idle, {"idle_status": "refresh", "idle_work": {}}
 

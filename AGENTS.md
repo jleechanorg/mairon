@@ -48,7 +48,7 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
 | `scripts` | `scripts/` | 15,406 | 2,300 |
-| `tests` | `tests/` | 16,004 | 2,600 |
+| `tests` | `tests/` | 16,009 | 2,600 |
 | `skills` | `.claude/` | 2,080 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,887 | 1,750 |

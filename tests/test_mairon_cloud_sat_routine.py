@@ -455,19 +455,24 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.assertEqual(list(state["idle_work"]),["G2"])
         self.assertEqual(state["idle_work"]["G2"]["retry_after_attempt"],1)
 
-    def test_past_one_hundred_and_unavailable_sibling(self):
+    def test_held_unconsumed_work_prevents_replacement(self):
         feed = self.idle_feed()
         feed["jobs"][0]["eligible"] = ["Duet"]
         path = self.scheduled(G1="IDLE", Duet="HELD")
+        with patch.object(routine, "github", side_effect=AssertionError):
+            self.assertEqual(self.offer(feed)["unconsumed_jobs"],1)
+        self.assertEqual(json.loads(path.read_text()),feed)
+
+    def test_empty_queue_can_see_past_one_hundred(self):
+        self.scheduled(G1="IDLE")
         def pages(*args):
             if args[3] != "jleechanorg/worldarchitect.ai":
                 return []
             return [dict(number=n,headRefOid="a"*40,labels=[] if n==101 else [{"name":"hold:operator"}])
                     for n in range(1, min(101,int(args[5]))+1)]
         with patch.object(routine,"github",side_effect=pages):
-            result = self.offer(feed)
+            result = self.run_once()
         self.assertIn("#101@",result["idle_work"]["G1"]["target"])
-        self.assertEqual(json.loads(path.read_text())["jobs"][0],feed["jobs"][0])
 
     def test_dot_recent_branch_on_second_page(self):
         now = dt.datetime.now(dt.timezone.utc)

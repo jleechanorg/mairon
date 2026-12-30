@@ -371,15 +371,13 @@ def refill_empty(root, sample, tick, anchor):
     idle, status = _idle_handoff(sample, tick, root)
     current = _load(root / "refill-idle.json")
     expired = dispatch.parse_iso_utc(current.get("until"))
-    if not FILL.intersection(idle) or FILL.intersection(status["idle_work"]) or (status["idle_status"] != "ready"
+    if not FILL.intersection(idle) or status.get("unconsumed_jobs", 0) or (status["idle_status"] != "ready"
             and (root / "refill-idle.json").exists() and not (expired and expired <= tick)):
         return
     journal = root / "refill-live.jsonl"
     with live.locked_journal(journal):
-        active, _, targets, reserved, count = live.replay(journal)
-    keep = [j for j in current.get("jobs", []) if j["id"] not in reserved] if status["idle_status"] == "ready" else []
+        active, _, targets, _, count = live.replay(journal)
     jobs = review_jobs(FILL.intersection(sample["seats"]), set(targets.values()) |
-                       {j["target"].split("@")[0] for j in keep} |
                        {c["target"].split("@")[0] for c in active.values()})
     with live.locked_journal(journal), fleet.sender_lock(root):
         now = dt.datetime.now(dt.timezone.utc)
@@ -390,7 +388,7 @@ def refill_empty(root, sample, tick, anchor):
             return
         dispatch._write_json_atomic(root / "refill-idle.json", dict(version=1, scope="P0", complete=True,
             generated_at=tick.isoformat(), until=dt.datetime.fromtimestamp(fleet.end(root, anchor),dt.timezone.utc).isoformat(),
-            revision="github-"+now.isoformat(), jobs=keep+jobs))
+            revision="github-"+now.isoformat(), jobs=jobs))
 
 
 def renew_anchor(root, tick):

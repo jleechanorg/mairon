@@ -49,7 +49,7 @@ test('per-extension config files declare the expected wiring and leave the share
     allowedOrigins: ['https://chatgpt.com', 'https://chat.openai.com'],
     allowedPathPattern: /^\/dots(?:\/|$)/i,
   });
-  assert.equal(duetCfg.version, '1.1.0');
+  assert.equal(duetCfg.version, '1.2.0');
   assert.equal(duetCfg.workers, undefined, 'Duet keeps the default nudge message');
   assert.equal(duetCfg.name, 'Duet');
   assert.equal(duetCfg.marker, 'duet-auto-approve');

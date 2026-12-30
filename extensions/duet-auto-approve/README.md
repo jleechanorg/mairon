@@ -1,10 +1,16 @@
-# Duet Auto-Approve 1.1.0 (MV3 Extension)
+# Duet Auto-Approve 1.2.0 (MV3 Extension)
 
 See also: [Auto-approve Chrome extensions](../README.md) for the extension comparison and shared install, update and packaging notes.
 
 Auto-clicks the approve button on Claude / Claude Duet tool, connector, MCP and computer-use approval prompts on `https://claude.ai/*`, with a payment-only hold, cooldown and per-card deduplication, and a clickable on/off status badge (`Duet auto-approve: ON · N`, with `· held M` appended while any cards are held).
 
 It follows the same architecture as [Dot Auto-Approve](../dot-auto-approve/) (semantic card detection, shared decision rules, cooldown, dedup, stuck-card cap, open Shadow DOM support, non-flashing badge, settings popup), adapted for Claude's approval buttons, including the session-scoped **Allow for this chat**.
+
+## Background task discovery
+
+Open Duet in a tab, then open the extension popup. It lists distinct **Needs input** links from loaded Duet views across windows in the same browsing context. Each tab checks its rendered task rows every 15 seconds and again when the popup asks. The badge exposes the count in `data-discovered-tasks`. Task text stays in memory. No new browser permissions are required.
+
+Duet may report more tasks than it renders. The popup shows the reported totals, links found and visible permission counts separately. Use **View all tasks** to inspect the rest. Reload existing Duet tabs after updating the extension. Discovery never opens a task, sends a nudge or answers a question. Following a task link opens its normal Duet view, where the existing approval settings apply.
 
 ## How a card is recognised
 
@@ -85,5 +91,5 @@ node --test test/*.test.mjs
 ## Package
 
 ```bash
-./package.sh          # runs the tests, then writes dist/duet-auto-approve-1.1.0.zip
+./package.sh          # runs the tests, then writes dist/duet-auto-approve-1.2.0.zip
 ```

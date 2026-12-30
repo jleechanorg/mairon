@@ -51,7 +51,7 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | `tests` | `tests/` | 15,055 | 2,600 |
 | `skills` | `.claude/` | 2,080 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
-| `extensions` | `extensions/` except generated copies | 12,600 | 1,750 |
+| `extensions` | `extensions/` except generated copies | 12,638 | 1,750 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
 | `rust-runtime` | `mairon/runtime/`, `mairon/bus/` | 27,500 | 2,100 |
 | `desktop` | `mairon/desktop/` | 16,600 | 2,250 |
@@ -66,3 +66,5 @@ December 29 live refill adds 251 script lines for serialized claims and disposit
 The periodic idle handoff reuses the existing allocator and journal. Budget growth covers 34 net script lines for ranked cues and 77 test lines for retry, expiry and deduplication.
 
 The December 29 coordinator loop adds 120 test lines and 578 skill lines for duration parsing, scheduling and forecast comparisons. Both area totals track the measured sizes after separating pull request matching. The 350-line skill file cap is unchanged.
+
+Duet task discovery needs 38 more lines in the extensions area to cover the scanner, popup, packaging and regression tests for background tabs. The budget matches the measured total. No per-file cap changes.

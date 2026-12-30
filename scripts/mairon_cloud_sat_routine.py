@@ -205,7 +205,8 @@ def _idle_handoff(cloud, now):
     end = dispatch.parse_iso_utc(_load(ORCH / "refill-live-window.json").get("until"))
     seats = cloud.get("seats")
     if not end or now >= end:
-        return {}, {"idle_status": "inactive", "idle_work": {}, "lease_expired": bool(end)}
+        configured = bool(seats) or any((ORCH / f).exists() for f in ("refill-live-window.json", "refill-idle.json", "refill-live.jsonl"))
+        return {}, {"idle_status": "inactive", "idle_work": {}, "lease_needs_refresh": configured}
     journal = ORCH / "refill-live.jsonl"
     finishes, retries, idle = {}, {}, {}
     try:
@@ -268,7 +269,7 @@ def main() -> int:
         results = {"journal": {"error": "unverified journal"}}
     idle, handoff = _idle_handoff(cloud, tick)
     handoff["review_results"] = results
-    if handoff.get("lease_expired"):
+    if handoff.get("lease_needs_refresh"):
         alerts["lease"] = "refresh_sender_lease"
     if handoff["idle_status"] == "refresh":
         alerts["owner-feed"] = "refresh_owner_feed"

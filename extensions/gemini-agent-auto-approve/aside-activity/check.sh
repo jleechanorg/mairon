@@ -3,11 +3,12 @@ set -eu
 umask 077
 export PATH="$HOME/.nvm/versions/node/v22.22.0/bin:$HOME/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 cd "$HOME/.local/state/gemini-agent"
-# Keep the admitted window stable through the browser operation. The CLI
-# refuses a control transition while this lock is held, including after pause.
+# The marker requests pause. The CLI can acknowledge it only after the last
+# admitted click drains, including hourly probes that run without --fill.
 python3 -c '
 import fcntl, os, sys
-if "--fill" in sys.argv and os.path.isdir("../mairon-orch"):
+if "--observe-only" not in sys.argv and "--print-cli-probe" not in sys.argv:
+    os.makedirs("../mairon-orch", mode=0o700, exist_ok=True)
     fd=os.open("../mairon-orch/sender.lock",os.O_RDWR|os.O_CREAT,0o600)
     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
     os.set_inheritable(fd,True)

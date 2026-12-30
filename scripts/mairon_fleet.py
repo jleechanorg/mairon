@@ -249,6 +249,9 @@ def cli(root, args, assess):
                 raise ValueError("unknown operation")
         print(json.dumps(result, separators=(",", ":")))
         return 0
+    except BlockingIOError:
+        print("sender busy, pause pending" if op == "--pause" else "sender busy", file=sys.stderr)
+        return 2
     except (ValueError, KeyError, TypeError, OSError, AttributeError, RecursionError) as exc:
         print(f"invalid fleet operation: {exc}", file=sys.stderr)
         return 2

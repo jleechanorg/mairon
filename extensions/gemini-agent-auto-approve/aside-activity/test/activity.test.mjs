@@ -1208,7 +1208,33 @@ test("check.sh admits only a matching isolated window claim", () => {
   fs.symlinkSync(process.execPath,path.join(nodeBin,"node"));
   fs.copyFileSync(path.join(PKG_DIR,"activity.js"),path.join(skill,"activity.js"));
   const aside = path.join(bin,"aside");
-  fs.writeFileSync(aside, `#!/usr/bin/env node\nconst js=process.argv.at(-1);\nrequire('node:fs').writeFileSync(process.env.HOME+'/aside-args.log',process.argv.join('\\n'));\nconst ok=js.includes('"live":true')&&js.includes('"liveOwner":"cloud-sat-274"')&&js.includes('"liveRevision":"r1"')&&js.includes('"paused":false') || js.includes('"fill":true')&&!js.includes('"live":true');\nconsole.log('ACTIVITY_RECEIPT '+JSON.stringify({agent:'G2',action:ok?'sent':'unverified',focusPreserved:true,markerVerified:ok}));\n`);
+  const python=spawnSync("python3",["-c","import sys; print(sys.executable)"],{encoding:"utf8"}).stdout.trim();
+  const pause=`
+import sys, time, json
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(path.resolve(PKG_DIR,"../../../scripts"))})
+import mairon_fleet as fleet
+root=Path.cwd().parent/"mairon-orch"
+Path("paused").touch()
+req=root/"request.json"
+now=int(time.time())
+req.write_text(json.dumps(dict(fleet.window(root),paused_at=now,active=True)))
+fleet.time.time=lambda:now
+sys.exit(fleet.cli(root,["--pause",str(req)],None))`;
+  fs.writeFileSync(aside, `#!/usr/bin/env node
+const js=process.argv.at(-1);
+const cfg=JSON.parse(js.slice(8,js.indexOf(';var sel=')));
+require('node:fs').writeFileSync(process.env.HOME+'/aside-args.log',js);
+(async()=>{
+  if((await fetch(cfg.pauseCheck)).status!==204)throw Error("not admitted");
+  if(cfg.live){
+    // Hold the admitted click while coord requests pause. It must not ACK yet.
+    const result=require('node:child_process').spawnSync(${JSON.stringify(python)},["-B","-c",${JSON.stringify(pause)}],{encoding:"utf8"});
+    if(result.status!==2||!result.stderr.includes("pause pending"))throw Error(result.stderr);
+  }
+  const ok=cfg.fill&&(!cfg.live||cfg.liveOwner==="cloud-sat-274"&&cfg.liveRevision==="r1"&&!cfg.window.paused);
+  console.log('ACTIVITY_RECEIPT '+JSON.stringify({agent:'G2',action:ok?'sent':'unverified',focusPreserved:true,markerVerified:ok}));
+})();\n`);
   fs.chmodSync(aside,0o700);
   const now = Math.floor(Date.now()/1000);
   const until = now + 3600;
@@ -1246,6 +1272,11 @@ test("check.sh admits only a matching isolated window claim", () => {
   assert.equal(accepted.status,0,accepted.stderr);
   assert.match(accepted.stdout,/"action":"sent"/,()=>fs.existsSync(path.join(home,"aside-args.log"))?fs.readFileSync(path.join(home,"aside-args.log"),"utf8"):accepted.stderr);
   assert.match(accepted.stdout,/"markerVerified":true/);
+  assert.ok(fs.existsSync(path.join(state,"paused")));
+  assert.ok(!fs.existsSync(path.join(pass,"pause.json")));
+  const ack=spawnSync(python,["-B","-c",pause],{cwd:state,encoding:"utf8"});
+  assert.equal(ack.status,0,ack.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(pass,"pause.json"))).active,true);
   // Before an owner handoff is installed, ordinary legacy fills remain available.
   fs.writeFileSync(path.join(state,"config.json"),JSON.stringify({account:"fixture",profile:"fixture",until,agents:[{...agent,instructions:"generic work"}],scope:"scope"}));
   fs.rmSync(path.join(orch,"refill-live-window.json"));

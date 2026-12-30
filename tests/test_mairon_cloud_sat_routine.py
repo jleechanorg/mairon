@@ -454,3 +454,43 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.assertEqual(state["DELIVERY_BLOCKED"], {"audit":["G1"]})
         self.assertEqual(list(state["idle_work"]),["G2"])
         self.assertEqual(state["idle_work"]["G2"]["retry_after_attempt"],1)
+
+    def test_past_one_hundred_and_unavailable_sibling(self):
+        feed = self.idle_feed()
+        feed["jobs"][0]["eligible"] = ["Duet"]
+        path = self.scheduled(G1="IDLE", Duet="HELD")
+        def pages(*args):
+            if args[3] != "jleechanorg/worldarchitect.ai":
+                return []
+            return [dict(number=n,headRefOid="a"*40,labels=[] if n==101 else [{"name":"hold:operator"}])
+                    for n in range(1, min(101,int(args[5]))+1)]
+        with patch.object(routine,"github",side_effect=pages):
+            result = self.offer(feed)
+        self.assertIn("#101@",result["idle_work"]["G1"]["target"])
+        self.assertEqual(json.loads(path.read_text())["jobs"][0],feed["jobs"][0])
+
+    def test_dot_recent_branch_on_second_page(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        def pages(cmd,path,*args):
+            if "/pulls?" not in path:
+                return [[]]
+            last = path.endswith("page=2")
+            return [dict(created_at=now.isoformat(),head=dict(ref="cloud/testdot-review" if last else "other"))] * (1 if last else 100)
+        with patch.object(routine,"github",side_effect=pages):
+            self.assertEqual(routine.dot_activity(now),{"TestDot"})
+
+    def test_duet_hold_rechecked_at_claim(self):
+        import mairon_fleet as fleet
+        self.scheduled(Duet="IDLE")
+        now = dt.datetime.now(dt.timezone.utc)
+        routine.renew_anchor(self.root,now)
+        (self.root/"p0.json").write_text('{"duet_dispatch_hold":"unsent draft"}')
+        with self.assertRaisesRegex(ValueError,"Duet dispatch held"):
+            fleet.admit(self.root,dict(seat="Duet",attempt=1,job="a",target="b"),int(now.timestamp()))
+
+    def test_same_pr_under_other_job_id_stays_reserved(self):
+        feed = self.idle_feed()
+        feed["jobs"][0]["target"]="org/repo#1"
+        claim = dict(attempt=1,job="other",seat="G1",owner="coord",target="org/repo#1@abcdef",**{"pass":self.now})
+        (self.root/"refill-live.jsonl").write_text(json.dumps(claim)+"\n")
+        self.assertEqual(self.offer(feed)["idle_work"],{})

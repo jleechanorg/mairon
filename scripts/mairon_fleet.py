@@ -148,6 +148,8 @@ def admit(root, row, now, *, journal_count=None):
     obj = anchor(root)
     if not obj["anchor"] <= now < end(root, obj) or paused(root, obj) or row["seat"] not in obj["seats"]:
         raise ValueError("inactive sender or seat")
+    if row["seat"] == "Duet" and (root / "p0.json").exists() and read(root / "p0.json").get("duet_dispatch_hold"):
+        raise ValueError("Duet dispatch held")
     proof = {**identity(obj), **{k: row[k] for k in ("attempt", "seat", "target", "job")}}
     directory = archive(root, obj)
     path = directory / f"claim-{row['attempt']}.json"

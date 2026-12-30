@@ -234,7 +234,8 @@ def _idle_handoff(cloud, now, root: Path | None = None, *, journal_locked: bool 
     finishes, retries, idle, blocked = {}, {}, {}, {}
     try:
         with (nullcontext() if journal_locked else live.locked_journal(journal)):
-            _, busy, targets, reserved, _ = live.replay(journal, finishes=finishes, retries=retries, blocked=blocked)
+            claims, busy, targets, reserved, _ = live.replay(journal, finishes=finishes, retries=retries, blocked=blocked)
+        in_flight = {item["target"].split("@")[0] for item in claims.values()}
         idle = {k: finishes.get(k, 0) for k, v in seats.items()
                 if k not in busy and isinstance(v, dict) and v.get("s") == "IDLE"}
         feed = live.load((root / "refill-idle.json").read_text())
@@ -260,6 +261,8 @@ def _idle_handoff(cloud, now, root: Path | None = None, *, journal_locked: bool 
             if key in blocked and ack is None and len(blocked[key]) == 1:
                 job["eligible"] = eligible = [s for s in eligible if s != blocked[key][0]]
                 job["retry_after_attempt"] = ack = retries[key]
+            if job["target"].split("@")[0] in in_flight:
+                continue
             if key in reserved or ((key in retries or ack is not None) and (type(ack) is not int or ack != retries.get(key))):
                 continue
             job["eligible"] = [s for s in eligible if s in seats]
@@ -343,7 +346,14 @@ def review_jobs(seats, targets):
     jobs = []
     for name in REPOS:
         repo = "jleechanorg/" + name
-        for pr in github("pr", "list", "-R", repo, "--limit", "100", "--json", "number,title,isDraft,headRefOid,labels,updatedAt"):
+        limit = 100
+        while True:
+            rows = github("pr", "list", "-R", repo, "--limit", str(limit), "--json",
+                          "number,title,isDraft,headRefOid,labels,updatedAt")
+            if len(rows) < limit:
+                break
+            limit *= 2
+        for pr in rows:
             ref, sha = f"{repo}#{pr['number']}", pr["headRefOid"]
             if (ref in ("jleechanorg/worldarchitect.ai#13055", "jleechanorg/worldarchitect.ai#12835")
                     or sha.startswith("fcf0a093") or any(label["name"] == "hold:operator" for label in pr["labels"])
@@ -361,23 +371,26 @@ def refill_empty(root, sample, tick, anchor):
     idle, status = _idle_handoff(sample, tick, root)
     current = _load(root / "refill-idle.json")
     expired = dispatch.parse_iso_utc(current.get("until"))
-    if not FILL.intersection(idle) or status.get("unconsumed_jobs", 0) or (status["idle_status"] != "ready"
+    if not FILL.intersection(idle) or FILL.intersection(status["idle_work"]) or (status["idle_status"] != "ready"
             and (root / "refill-idle.json").exists() and not (expired and expired <= tick)):
         return
     journal = root / "refill-live.jsonl"
     with live.locked_journal(journal):
-        active, _, targets, _, count = live.replay(journal)
+        active, _, targets, reserved, count = live.replay(journal)
+    keep = [j for j in current.get("jobs", []) if j["id"] not in reserved] if status["idle_status"] == "ready" else []
     jobs = review_jobs(FILL.intersection(sample["seats"]), set(targets.values()) |
+                       {j["target"].split("@")[0] for j in keep} |
                        {c["target"].split("@")[0] for c in active.values()})
     with live.locked_journal(journal), fleet.sender_lock(root):
         now = dt.datetime.now(dt.timezone.utc)
         if (not jobs or _load(root / "refill-idle.json") != current or fleet.anchor(root) != anchor or fleet.paused(root, anchor)
-                or int(now.timestamp()) >= fleet.end(root, anchor) or live.replay(journal)[4] != count
+                or int(now.timestamp()) >= fleet.end(root, anchor) or fleet.slot(anchor, int(now.timestamp())) != fleet.slot(anchor, int(tick.timestamp()))
+                or live.replay(journal)[4] != count
                 or _idle_handoff(sample, now, root, journal_locked=True) != (idle, status)):
             return
         dispatch._write_json_atomic(root / "refill-idle.json", dict(version=1, scope="P0", complete=True,
             generated_at=tick.isoformat(), until=dt.datetime.fromtimestamp(fleet.end(root, anchor),dt.timezone.utc).isoformat(),
-            revision="github-"+now.isoformat(), jobs=jobs))
+            revision="github-"+now.isoformat(), jobs=keep+jobs))
 
 
 def renew_anchor(root, tick):
@@ -403,8 +416,14 @@ def dot_activity(tick):
     busy = set()
     for repo in REPOS:
         path = "repos/jleechanorg/" + repo
-        branches = [pr["head"]["ref"].lower() for pr in github("api", path + "/pulls?state=all&sort=created&per_page=100")
-                    if pr["created_at"] >= since]
+        branches = []
+        page = 1
+        while True:
+            prs = github("api", path + f"/pulls?state=all&sort=created&direction=desc&per_page=100&page={page}")
+            branches.extend(pr["head"]["ref"].lower() for pr in prs if pr["created_at"] >= since)
+            if len(prs) < 100 or prs[-1]["created_at"] < since:
+                break
+            page += 1
         comments = [c["body"].splitlines()[0].lower() for page in github("api",
             path + "/issues/comments?since=" + since + "&per_page=100", "--paginate", "--slurp")
             for c in page if c.get("body") and c["created_at"] >= since]
@@ -534,6 +553,8 @@ def main() -> int:
         if pending:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
             msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
+            if "check_handoff" in counts:
+                msg += " Verify sender window and roster handoff before claims."
             if "retry_github_discovery" in counts:
                 msg += " GitHub discovery incomplete. Preserve the feed and retry next tick."
             if "refresh_sender_lease" in counts:

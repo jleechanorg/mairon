@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mairon_fleet_archive as archive
@@ -102,6 +103,19 @@ class FleetArchiveTests(unittest.TestCase):
         source.write_text(json.dumps({**self.anchor, "seats": ["G1"]}))
         with self.assertRaises(ValueError):
             archive.handoff(self.root, source, self.due)
+
+    def test_failed_archive_fsync_leaves_no_final_file_and_retry_succeeds(self):
+        target = self.root / "interrupted" / "archive.json"
+        with patch.object(archive.os, "fsync", side_effect=OSError("simulated fsync failure")):
+            with self.assertRaises(OSError):
+                archive._exclusive(target, b"complete bytes")
+        self.assertFalse(target.exists())
+        self.assertEqual(list(target.parent.iterdir()), [])
+        self.assertTrue(archive._exclusive(target, b"complete bytes"))
+        self.assertEqual(target.read_bytes(), b"complete bytes")
+        self.assertFalse(archive._exclusive(target, b"complete bytes"))
+        with self.assertRaisesRegex(ValueError, "archive conflict"):
+            archive._exclusive(target, b"different bytes")
 
     def test_receipt_publication_archives_input_report_and_evidence(self):
         path = self.write_pass()

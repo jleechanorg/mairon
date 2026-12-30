@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import tempfile
 
 import mairon_fleet as fleet
 
@@ -18,16 +19,16 @@ def _bytes(obj: object) -> bytes:
 
 def _exclusive(path: Path, raw: bytes) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        if path.is_symlink() or not path.is_file() or path.read_bytes() != raw:
-            raise ValueError(f"archive conflict: {path.name}")
-        return False
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
+    with tempfile.NamedTemporaryFile(dir=path.parent) as stream:
+        try:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(stream.name, path)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file() or path.read_bytes() != raw:
+                raise ValueError(f"archive conflict: {path.name}")
+            return False
     return True
 
 
@@ -54,8 +55,6 @@ def handoff(root: Path, input_path: Path, now: int) -> dict:
             raise ValueError("conflicting handoff")
     _exclusive(archived, raw)
     if not latest.exists() or latest.read_bytes() != raw:
-        import tempfile
-
         with tempfile.NamedTemporaryFile(dir=root, delete=False) as stream:
             stream.write(raw)
             stream.flush()

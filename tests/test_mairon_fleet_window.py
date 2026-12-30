@@ -116,6 +116,22 @@ class WindowTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fleet.admit(self.root, self.claim, 1500)
 
+    def test_uncommitted_claim_is_preserved_and_does_not_block_next_journal_claim(self):
+        orphan_row = dict(self.claim, job="old-job", target="repo@old")
+        fleet.admit(self.root, orphan_row, 700)
+        stale = (self.directory / "claim-1.json").read_bytes()
+
+        # No journal row committed attempt 1, so replay may assign it again.
+        fleet.admit(self.root, self.claim, 710, journal_count=0)
+
+        self.assertEqual((self.directory / "claim-1.json").read_bytes(), json.dumps(
+            {**self.obj, "attempt": 1, "job": "A", "target": "repo@abc", "seat": "G2"},
+            sort_keys=True, separators=(",", ":"),
+        ).encode() + b"\n")
+        preserved = list(self.directory.glob("orphan-claim-1-*.json"))
+        self.assertEqual(len(preserved), 1)
+        self.assertEqual(preserved[0].read_bytes(), stale)
+
     def test_sender_prevents_cutoff_and_release_during_submission(self):
         from contextlib import redirect_stderr
         from io import StringIO

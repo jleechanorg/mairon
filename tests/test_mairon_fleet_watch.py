@@ -9,6 +9,25 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import mairon_fleet_watch as fw
+import mairon_fleet_archive
+
+
+def record_refresh(root, identity):
+    evidence = {
+        **identity, "due": 1200, "seat": "G2", "at": 1210,
+        "observation": "idle", "evidence": "activity-1210.json",
+        "source": "provider-activity", "proof": "G2/activity/1210",
+        "attempt": None, "finished": 0, "active": 0, "pending": 0,
+    }
+    source = root / "activity-1210.json"
+    source.write_text(json.dumps(evidence))
+    request = {**identity, "due": 1200, "observations": [evidence]}
+    input_path = root / "input-1200.json"
+    input_path.write_text(json.dumps(request))
+    report_path = input_path.with_suffix(".md")
+    receipt = {**identity, "due": 1200, "rows": [{"seat": "G2", "action": "refresh", "ref": None}]}
+    report_path.write_text("```json\n" + json.dumps(receipt) + "\n```\nObserved idle.\n")
+    mairon_fleet_archive.record_pass(root, input_path, 1210, lambda *_: receipt["rows"])
 
 
 class FleetWatchTests(unittest.TestCase):
@@ -47,6 +66,13 @@ class FleetWatchTests(unittest.TestCase):
             (archive / "action-600.json").write_text(json.dumps(action))
             (archive / "ack-600.json").write_text(json.dumps(ack))
             anchor = {**identity, "anchor": 0, "seats": ["G2"]}
+            self.assertFalse(fw.valid_ack(root, anchor, 600, now=1250, open_attempt=None, used_refs=set()))
+            (root / "refill-live-window.json").write_text(json.dumps(identity))
+            (root / "cloud.json").write_text(json.dumps({"seats": {"G2": {"s": "IDLE"}}}))
+            handoff = root / "handoff.json"
+            handoff.write_text(json.dumps(anchor))
+            mairon_fleet_archive.handoff(root, handoff, 0)
+            record_refresh(root, identity)
             self.assertTrue(fw.valid_ack(root, anchor, 600, now=1250, open_attempt=None, used_refs=set()))
             self.assertFalse(fw.valid_ack(root, anchor, 1200, now=1250, open_attempt=None, used_refs=set()))
             self.assertFalse(fw.valid_ack(root, anchor, 600, now=1250, open_attempt=22, used_refs=set()))
@@ -127,10 +153,13 @@ class NotificationTests(unittest.TestCase):
             ref="G2/activity/1210",
         )
         (group / "action-600.json").write_text(json.dumps(proof))
+        self.assertIn("cloud_sat_missed:600", tick(1250)[1])
+        record_refresh(root, info)
         snap, msg = tick(1250)
         self.assertIn("cloud_sat_missed:600", snap["alerts"])
         self.assertNotIn("cloud_sat_missed:600", msg)
-        self.assertIn("cloud_sat_missed:1200", tick(1810)[1])
+        self.assertNotIn("cloud_sat_missed:1200", tick(1810)[1])
+        self.assertIn("cloud_sat_missed:1800", tick(2410)[1])
         self.assertEqual(tick(3600, helper=True)[1],"")
         self.assertIn("no active alerts",tick(3600)[1])
         self.assertEqual(tick(3601)[1],"")

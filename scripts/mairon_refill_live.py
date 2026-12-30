@@ -191,7 +191,7 @@ def execute(args):
         state = replay(path)
         row = claim(*data, state) if data else finish(args, state[0])
         if row and data and (path.parent / "cloud-sat-anchor.json").exists():
-            mairon_fleet.admit(path.parent, row, int(time.time()))
+            mairon_fleet.admit(path.parent, row, int(time.time()), journal_count=state[4])
         if row:
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as stream:

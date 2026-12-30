@@ -194,8 +194,37 @@ class FleetArchiveTests(unittest.TestCase):
                 archive.record_pass(self.root, path, 650, lambda _root, _path, _now, rows=rows: rows)
         finally:
             archive._exclusive = original
-        replay = archive.record_pass(self.root, path, 650, lambda _root, _path, _now, rows=rows: rows)
+        replay = archive.record_pass(
+            self.root, path, 650, lambda *_args: self.fail("saved intent must not reassess")
+        )
         self.assertEqual(replay["checked"], 650)
+
+    def test_pending_intent_resumes_across_slot_without_reassessment_or_latest_rollback(self):
+        path = self.write_pass()
+        rows = [{"seat": "G2", "action": "refresh", "ref": None}]
+        original = archive._exclusive
+        interrupted = {"done": False}
+
+        def fail_once(target, raw):
+            if target.name == "pass-600.json" and not interrupted["done"]:
+                interrupted["done"] = True
+                raise OSError("simulated interruption")
+            return original(target, raw)
+
+        archive._exclusive = fail_once
+        try:
+            with self.assertRaises(OSError):
+                archive.record_pass(self.root, path, 650, lambda *_args: rows)
+        finally:
+            archive._exclusive = original
+        newer = {**self.anchor, "due": 1200, "checked": 1210, "report": "pass-1200.md", "rows": rows}
+        (self.root / "cloud-sat-pass.json").write_text(json.dumps(newer))
+        receipt = archive.record_pass(
+            self.root, path, 1250, lambda *_args: self.fail("saved intent must not reassess")
+        )
+        self.assertEqual(receipt["due"], 600)
+        self.assertEqual(receipt["checked"], 650)
+        self.assertEqual(archive.fleet.read(self.root / "cloud-sat-pass.json")["due"], 1200)
 
     def test_report_rejects_malformed_duplicate_or_mismatched_json_block(self):
         receipt = {

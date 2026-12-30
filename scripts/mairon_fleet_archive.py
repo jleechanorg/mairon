@@ -175,31 +175,47 @@ def record_pass(root, input_path, now, assess):
     if now >= end:
         raise ValueError("expired")
     directory = fleet.archive(root, anchor)
+    raw = _safe_file(input_path.parent, input_path.name).read_bytes()
+    report = _safe_file(input_path.parent, input_path.with_suffix(".md").name).read_bytes()
+    fingerprint = _fingerprint(raw, report)
+    request = fleet.live.load(raw)
+    current = due
+    due = request["due"]
+    if type(due) is not int or not anchor["anchor"] <= due <= current:
+        raise ValueError("invalid slot")
     name = f"pass-{due}"
     base = directory / name
     path = directory / (name + ".json")
     digest = directory / (name + ".sha256")
-    raw = _safe_file(input_path.parent, input_path.name).read_bytes()
-    report = _safe_file(input_path.parent, input_path.with_suffix(".md").name).read_bytes()
-    fingerprint = _fingerprint(raw, report)
+    intent = directory / (name + ".intent.json")
+    if due != current and not intent.exists():
+        raise ValueError("no prior assessment")
     if path.exists():
         if not valid_receipt(directory, anchor, due, now, end) or digest.read_bytes() != fingerprint:
             raise ValueError("conflicting replay")
         receipt = fleet.read(path)
     else:
-        request = fleet.live.load(raw)
-        rows = assess(root, input_path, now)
+        if intent.exists():
+            saved = fleet.read(_safe_file(directory, intent.name))
+            checked, rows = saved["checked"], saved["rows"]
+            if type(checked) is not int or checked > now or fleet.slot(anchor, checked) != due:
+                raise ValueError("invalid assessment time")
+        else:
+            checked, rows = now, assess(root, input_path, now)
         _check_request(request, anchor, due, rows)
-        receipt = {**fleet.identity(anchor), "due": due, "checked": now, "report": name + ".md", "rows": rows}
+        receipt = {**fleet.identity(anchor), "due": due, "checked": checked, "report": name + ".md", "rows": rows}
         _report(report, receipt)
-        files = _sources(input_path.parent, request, anchor, now, rows)
+        files = _sources(input_path.parent, request, anchor, checked, rows)
         if base.is_symlink():
             raise ValueError("linked archive")
+        hashes = {k: _digest(v) for k, v in files.items()}
+        # Comparing the complete intent also binds retries to the original evidence.
+        _exclusive(intent, _bytes({**receipt, "fingerprint": _digest(fingerprint), "evidence": hashes}))
         _exclusive(digest, fingerprint)
         _exclusive(base / "input.json", raw)
         for file, content in files.items():
             _exclusive(base / file, content)
-        _exclusive(base / "evidence.json", _bytes({k: _digest(v) for k, v in files.items()}))
+        _exclusive(base / "evidence.json", _bytes(hashes))
         _exclusive(directory / (name + ".md"), report)
         _exclusive(path, _bytes(receipt))
     latest = root / "cloud-sat-pass.json"

@@ -82,6 +82,27 @@ def valid_ack(
             return False
         if action["action"] == "refresh" and (open_attempt is not None or action["attempt"] is not None):
             return False
+        # Bind the operator's ref to the observation copied into a verified
+        # pass archive. An action file alone is only a self-asserted claim.
+        import mairon_fleet_archive
+
+        pass_due = mairon_fleet.slot(anchor, action["at"])
+        pass_path = archive / f"pass-{pass_due}"
+        if not mairon_fleet_archive.valid_receipt(
+            archive, anchor, pass_due, now, mairon_fleet.end(root, anchor)
+        ):
+            return False
+        request = mairon_fleet.read(pass_path / "input.json")
+        receipt = mairon_fleet.read(archive / f"pass-{pass_due}.json")
+        row = next(r for r in receipt["rows"] if r["seat"] == action["seat"])
+        if row["action"] != action["action"] or row["ref"] != action["attempt"]:
+            return False
+        item = next(r for r in request["observations"] if r["seat"] == action["seat"])
+        proof = mairon_fleet.read(pass_path / item["evidence"])
+        if (proof["at"], proof["source"], proof["proof"], proof["attempt"]) != (
+            action["at"], action["source"], action["ref"], action["attempt"]
+        ):
+            return False
         if any(
             ack.get(k) != v
             for k, v in {

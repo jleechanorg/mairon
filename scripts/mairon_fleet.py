@@ -141,7 +141,7 @@ def paused(root, obj):
     )
 
 
-def admit(root, row, now):
+def admit(root, row, now, *, journal_count=None):
     """Bind the sender to this window before the journal append under its lock."""
     from mairon_fleet_archive import _bytes, _exclusive
 
@@ -149,7 +149,24 @@ def admit(root, row, now):
     if not obj["anchor"] <= now < end(root, obj) or paused(root, obj) or row["seat"] not in obj["seats"]:
         raise ValueError("inactive sender or seat")
     proof = {**identity(obj), **{k: row[k] for k in ("attempt", "seat", "target", "job")}}
-    _exclusive(archive(root, obj) / f"claim-{row['attempt']}.json", _bytes(proof))
+    directory = archive(root, obj)
+    path = directory / f"claim-{row['attempt']}.json"
+    raw = _bytes(proof)
+    if journal_count is not None and row["attempt"] == journal_count + 1 and path.exists():
+        # The journal is authoritative. Keep a stale pre-journal claim intact,
+        # then free its canonical attempt name for the next durable decision.
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("unsafe claim archive")
+        prior = path.read_bytes()
+        if prior == raw:
+            return
+        orphan = directory / f"orphan-claim-{row['attempt']}-{hashlib.sha256(prior).hexdigest()}.json"
+        if not orphan.exists():
+            os.link(path, orphan)
+        elif orphan.is_symlink() or orphan.read_bytes() != path.read_bytes():
+            raise ValueError("claim archive conflict")
+        path.unlink()
+    _exclusive(path, raw)
 
 
 def control(root, op, source, now):

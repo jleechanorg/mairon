@@ -5,6 +5,7 @@
 ## Terminology
 - **Cloud agents:** Dot (`jlc-wa`, `TestDot`, `jlc-mini`), Gemini Agent (`G1/G2/G3`), Muse, Grokbot (`Grok Main`), Claude Duet, Instinct, etc.
 - **Local agents:** local `cmux` CLI agents on macOS, or any terminal agent on Ubuntu (no `cmux` on Ubuntu).
+- **Default Mairon scope (Jeffrey, 2026-12-29 4:57 PM PT):** unless explicitly scoped narrower, Mairon covers all `cmux` surfaces strictly above the `------ P1` workspace (`mairon/surface-owners.json` `default_scope`).
 
 ## Fleet supervision (Jeffrey, 2026-12-27)
 

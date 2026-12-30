@@ -1,6 +1,6 @@
 {
   "_doc": "Single-owner routing map: one area -> one cmux surface NAME (ids change across restarts; resolve by name). Check with `python3 scripts/mairon_owner.py <area>` before routing work. Distinct from ~/.local/state/mairon-audit/owners.json (commit attribution ledger).",
-  "updated": "2026-12-24",
+  "updated": "2026-12-29",
   "areas": {
     "living-world-pr-b-c": {
       "surface": "agy world",
@@ -122,5 +122,6 @@
       "workspace": "linux (not a cmux surface)",
       "scope": "/ponytail + /cs whole-repo cleanliness of jleechanorg/mairon; report mairon-cs-clean-2026-12-24.md"
     }
-  }
+  },
+  "default_scope": "all cmux surfaces strictly above workspace '------ P1' (Jeffrey, 2026-12-29 4:57 PM PT)"
 }

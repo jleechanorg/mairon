@@ -898,6 +898,7 @@ def run_watchdog(
     dry_run: bool = False,
     notify_on_change: bool = False,
     notify_cmux_enabled: bool = False,
+    fleet_target: str | None = None,
     runner: Runner = subprocess.run,
 ) -> tuple[dict[str, Any], bytes, str | None]:
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -907,6 +908,8 @@ def run_watchdog(
     effective_notify = notify_on_change or notify_cmux_enabled
 
     alerts: list[str] = []
+    from mairon_fleet_watch import monitor
+    fleet_alerts, notify_rows = monitor(orch_dir, int(ts.timestamp()))
     cfg_alerts, approved_min = check_gemini_config(gemini_dir / "config.json", ts)
     alerts.extend(cfg_alerts)
 
@@ -945,7 +948,7 @@ def run_watchdog(
     )
     alerts.extend(cycle_alerts)
 
-    sorted_alerts = sorted(set(alerts))
+    sorted_alerts = sorted(set(alerts + fleet_alerts))
     fingerprint = compute_fingerprint(sorted_alerts)
     prev_fp = load_previous_fingerprint(snap_path)
 
@@ -961,6 +964,8 @@ def run_watchdog(
     }
     if cycle_quota is not None:
         checks["cycle_quota"] = cycle_quota
+    if fleet_alerts:
+        checks["cloud_sat_missed"] = fleet_alerts
     snapshot: dict[str, Any] = {
         "checked_at": format_iso_utc(ts),
         "ok": len(sorted_alerts) == 0,
@@ -978,10 +983,26 @@ def run_watchdog(
             changed = fingerprint != prev_fp
         if changed:
             recovered = len(sorted_alerts) == 0
-            message = format_nudger_message(snapshot, snap_path, recovered=recovered)
+            visible = [a for a in sorted_alerts if a not in fleet_alerts]
+            if visible or recovered:
+                message = format_nudger_message({**snapshot,"alerts":visible}, snap_path, recovered=recovered)
+        if notify_rows:
+            suffix = "Cloud Sat missed operator checks requiring action: " + ", ".join(
+                notify_rows
+            )
+            message = f"{message}\n{suffix}" if message else suffix
 
     if not dry_run:
         write_snapshot_atomic(snap_path, payload)
+        if fleet_target and not notify_cmux_enabled:
+            # Helper runs also write watchdog.json. Only the notifying job owns this transition.
+            state = orch_dir / "cloud-sat-notified.json"
+            if notify_rows:
+                write_snapshot_atomic(state, json.dumps(notify_rows).encode())
+                notify_cmux([fleet_target], "Cloud Sat checks requiring action: " + ", ".join(notify_rows), runner=runner)
+            elif not fleet_alerts and state.is_file() and state.read_bytes().strip() != b"[]":
+                if not notify_cmux([fleet_target], "Cloud Sat has no active alerts. Check the retrospective for expired slots.", runner=runner):
+                    write_snapshot_atomic(state, b"[]")
         if notify_cmux_enabled and message is not None:
             failures = notify_cmux(cmux_targets, message, runner=runner)
             if failures:
@@ -1048,6 +1069,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Send cmux agent messages on fingerprint change (implies --notify-on-change).",
     )
+    parser.add_argument("--fleet-target", help="cmux coordinator for missed operator checks only")
+    parser.add_argument("--retrospective", metavar="KEY", help="Print missed-slot retrospective for an archived fleet window.")
     parser.add_argument(
         "--cmux-target",
         action="append",
@@ -1060,6 +1083,35 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.retrospective is not None:
+        import mairon_fleet
+        import mairon_fleet_archive
+        from mairon_fleet_watch import retrospective
+
+        try:
+            if not re.fullmatch(r"[0-9a-f]{64}", args.retrospective):
+                raise ValueError("invalid fleet archive key")
+            directory = args.orch_dir / "passes" / args.retrospective
+            anchor = mairon_fleet.validate_anchor(mairon_fleet.read(directory / "anchor.json"))
+            if mairon_fleet.key(anchor) != args.retrospective:
+                raise ValueError("fleet archive identity mismatch")
+            end = mairon_fleet.end(args.orch_dir, anchor)
+            if int(datetime.now(timezone.utc).timestamp()) < end:
+                raise ValueError("fleet window has not ended")
+            valid = []
+            due = anchor["anchor"]
+            while due < end:
+                if mairon_fleet_archive.valid_receipt(
+                    directory, anchor, due, int(datetime.now(timezone.utc).timestamp()), end
+                ):
+                    valid.append(due)
+                due += 600
+            result = retrospective(anchor=anchor["anchor"], until=end, valid_due=valid)
+            result["until"] = anchor["until"]
+            sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
+            return 0
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return 2
     targets = tuple(args.cmux_targets) if args.cmux_targets else DEFAULT_CMUX_TARGETS
     _, payload, message = run_watchdog(
         orch_dir=args.orch_dir,
@@ -1072,6 +1124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dry_run=args.dry_run,
         notify_on_change=args.notify_on_change,
         notify_cmux_enabled=args.notify_cmux,
+        fleet_target=args.fleet_target,
     )
     if args.dry_run:
         sys.stdout.write(payload.decode("utf-8") + "\n")

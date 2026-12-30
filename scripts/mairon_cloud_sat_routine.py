@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from contextlib import nullcontext
 from collections import Counter
 from pathlib import Path
 
@@ -19,6 +20,25 @@ import mairon_refill_live as live
 ORCH = Path(os.path.expanduser("~/.local/state/mairon-orch"))
 COORD = "surface:1000510275"
 STAMP = ORCH / "cloud-sat-routine.json"
+
+
+def fleet_disposition(row: dict) -> dict:
+    """Return one advisory per-seat disposition from current verified inputs."""
+    seat = row["seat"]
+    observation = row["observation"]
+    attempt = row.get("attempt")
+    offer = row.get("offer")
+    if not row["live"]:
+        action, ref = "inactive", None
+    elif observation != "idle":
+        action, ref = observation, attempt
+    elif attempt is not None:
+        action, ref = "reconcile", attempt
+    elif offer:
+        action, ref = "propose", offer
+    else:
+        action, ref = "refresh", None
+    return {"seat": seat, "action": action, "ref": ref}
 
 
 def _load(p: Path):
@@ -200,21 +220,24 @@ def _review_results(now, assignments):
     return {k: v for k, v in results.items() if current.get(int(k)) == claims[int(k)]}
 
 
-def _idle_handoff(cloud, now):
+def _idle_handoff(cloud, now, root: Path | None = None, *, journal_locked: bool = False):
     """Advisory only. Coord owns the eligible edges; Cloud Sat verifies before claiming."""
-    end = dispatch.parse_iso_utc(_load(ORCH / "refill-live-window.json").get("until"))
+    root = root or ORCH
+    deadline = _load(root / "refill-live-window.json").get("until")
+    end = (dt.datetime.fromtimestamp(deadline, dt.timezone.utc)
+           if type(deadline) is int else dispatch.parse_iso_utc(deadline))
     seats = cloud.get("seats")
     if not end or now >= end:
-        configured = bool(seats) or any((ORCH / f).exists() for f in ("refill-live-window.json", "refill-idle.json", "refill-live.jsonl"))
+        configured = bool(seats) or any((root / f).exists() for f in ("refill-live-window.json", "refill-idle.json", "refill-live.jsonl"))
         return {}, {"idle_status": "inactive", "idle_work": {}, "lease_needs_refresh": configured}
-    journal = ORCH / "refill-live.jsonl"
+    journal = root / "refill-live.jsonl"
     finishes, retries, idle = {}, {}, {}
     try:
-        with live.locked_journal(journal):
+        with (nullcontext() if journal_locked else live.locked_journal(journal)):
             _, busy, targets, reserved, _ = live.replay(journal, finishes=finishes, retries=retries)
         idle = {k: finishes.get(k, 0) for k, v in seats.items()
                 if k not in busy and isinstance(v, dict) and v.get("s") == "IDLE"}
-        feed = live.load((ORCH / "refill-idle.json").read_text())
+        feed = live.load((root / "refill-idle.json").read_text())
         start = dispatch.parse_iso_utc(feed["generated_at"])
         until = dispatch.parse_iso_utc(feed["until"])
         if (type(feed["version"]) is not int or feed["version"] != 1 or feed["scope"] != "P0"
@@ -247,6 +270,60 @@ def _idle_handoff(cloud, now):
         return idle, {"idle_status": "refresh", "idle_work": {}}
 
 
+def assess(root: Path, input_path: Path, now: int) -> list[dict]:
+    """Evaluate current pass observations against the locked journal and ranked owner feed."""
+    import mairon_fleet as fleet
+    anchor = fleet.anchor(root)
+    if now >= fleet.end(root, anchor) or fleet.paused(root,anchor):
+        raise ValueError("inactive window")
+    sample = fleet.read(input_path)
+    due = fleet.slot(anchor, now)
+    if set(sample) != {"owner", "revision", "until", "due", "observations"}:
+        raise ValueError("invalid observation envelope")
+    if fleet.identity(sample) != fleet.identity(anchor) or sample["due"] != due:
+        raise ValueError("observation window or slot mismatch")
+    observations = sample["observations"]
+    if not isinstance(observations, list) or len({r.get("seat") for r in observations if isinstance(r, dict)}) != len(observations):
+        raise ValueError("duplicate or invalid observations")
+    # CLI owns the one journal lock and passes this routine a consistent replay.
+    # Re-taking flock here would deadlock the same process.
+    checked, finishes, proofs = {}, {}, {}
+    active = live.replay(root / "refill-live.jsonl", finishes=finishes, proofs=proofs)[0]
+    dispatches = dispatch._iter_dispatches(root / "dispatches") if active else []
+    for row in observations:
+        seat = row.get("seat")
+        if seat not in anchor["seats"] or type(row.get("at")) is not int or row["at"] < due or row["at"] > now:
+            raise ValueError("stale or unrostered observation")
+        attempt = next((a for a in active.values() if a["seat"] == seat), None)
+        expected = None if attempt is None else attempt["attempt"]
+        status = fleet.observation(input_path.parent, row, anchor, due, now, expected, finishes.get(seat, 0))
+        if status == "idle" and attempt:
+            sent = [dispatch.parse_iso_utc(r.get("dispatched_at")) for _, r in dispatches
+                    if r.get("seat") == seat and r.get("backlog_id") == attempt["job"]
+                    and r.get("owner") == attempt["owner"]]
+            if not any(t and attempt["pass"]*60 <= t.timestamp() < row["at"] for t in sent):
+                status = "unknown"
+            if any(t and t.timestamp() >= row["at"] for t in sent):
+                status = "unknown"
+        if status == "idle" and seat in proofs:
+            path = proofs[seat]
+            if not path.is_file() or path.is_symlink() or path.stat().st_mtime >= row["at"]:
+                status = "unknown"
+        checked[seat] = status
+    cloud = {"seats": {s: {"s": "IDLE" if checked.get(s) == "idle" else "UNVERIFIED"}
+                        for s in anchor["seats"]}}
+    # Reuse the locked replay and owner-feed checks without re-entering flock.
+    _, handoff = _idle_handoff(cloud, dt.datetime.fromtimestamp(now, dt.timezone.utc), root,
+                               journal_locked=True)
+    offers = {seat: job["id"] for seat, job in handoff.get("idle_work", {}).items()}
+    result = []
+    for seat in anchor["seats"]:
+        attempt = next((a["attempt"] for a in active.values() if a["seat"] == seat), None)
+        result.append(fleet_disposition({"live": now < fleet.end(root, anchor), "seat": seat,
+            "observation": checked.get(seat, "unknown"), "attempt": attempt,
+            "offer": offers.get(seat)}))
+    return result
+
 def main() -> int:
     tick = dt.datetime.now(dt.timezone.utc)
     now = tick.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -267,7 +344,38 @@ def main() -> int:
         results = _review_results(tick, assignments)
     except (OSError, ValueError, TypeError, RecursionError):
         results = {"journal": {"error": "unverified journal"}}
-    idle, handoff = _idle_handoff(cloud, tick)
+    if not (ORCH / "cloud-sat-anchor.json").exists():
+        idle, handoff = _idle_handoff(cloud, tick)
+    else:
+        try:
+            import mairon_fleet as fleet
+            obj = fleet.anchor(ORCH)
+            clock = int(tick.timestamp())
+            active = obj["anchor"] <= clock < fleet.end(ORCH, obj) and not fleet.paused(ORCH,obj)
+            states = {"IDLE":"idle","BUSY_BLOCKED":"blocked","QUOTA_EXHAUSTED":"quota","HELD":"held"}
+            observed = {}
+            for seat in obj["seats"]:
+                rec = cloud.get("seats",{}).get(seat,{})
+                kind = states.get(rec.get("s"), "unknown")
+                if rec.get("progressing"):
+                    kind = "busy"
+                if kind in ("idle","busy") and not (active and fleet.slot(obj,clock) <= rec.get("observed",-1) <= clock):
+                    kind = "unknown"
+                observed[seat] = kind
+            sample = {"seats":{seat:{"s":value.upper()} for seat,value in observed.items()}}
+            with live.locked_journal(ORCH / "refill-live.jsonl"):
+                attempts = {c["seat"]: n for n,c in live.replay(ORCH / "refill-live.jsonl")[0].items()}
+                idle, handoff = (_idle_handoff(sample,tick,ORCH,journal_locked=True) if active
+                                 else ({},{"idle_status":"inactive","idle_work":{}}))
+            handoff["fleet_actions"] = {
+                seat: fleet_disposition(dict(seat=seat,live=active,attempt=attempts.get(seat),
+                    observation=observed[seat], offer=handoff["idle_work"].get(seat,{}).get("id")))
+                for seat in obj["seats"]}
+            for seat, action in handoff["fleet_actions"].items():
+                if action["action"] == "reconcile":
+                    idle[seat] = f"reconcile-{action['ref']}"
+        except (ValueError, KeyError, TypeError, OSError, AttributeError):
+            idle, handoff = {}, {"idle_status":"refresh","idle_work":{},"fleet_actions":{}}
     handoff["review_results"] = results
     if handoff.get("lease_needs_refresh"):
         alerts["lease"] = "refresh_sender_lease"
@@ -302,6 +410,9 @@ def main() -> int:
                 msg += " Cloud Sat: verify review_results against source, drain and finish matching attempts before refill."
         if idle_pending:
             offers = {seat: job["id"] for seat, job in handoff["idle_work"].items()}
+            reconcile = {k:v["ref"] for k,v in handoff.get("fleet_actions",{}).items() if v["action"]=="reconcile"}
+            if reconcile:
+                msg += f" Verify results before refilling reserved seats {reconcile}."
             msg += (f" Cloud Sat idle_work in cloud-sat-routine.json: {offers}. "
                     "Check rewrite, bugs, alert fixes and post-merge audits. "
                     f"Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
@@ -325,4 +436,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        import mairon_fleet
+        sys.exit(mairon_fleet.cli(ORCH, sys.argv[1:], assess))
     sys.exit(main())

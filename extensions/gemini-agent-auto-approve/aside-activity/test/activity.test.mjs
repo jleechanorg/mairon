@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -165,11 +167,16 @@ function buildSyntheticDom({
     attrs: { "aria-label": "Agent, open activity" },
   });
   root.appendChild(openBtn);
+  root.appendChild(new FakeElement("div", {
+    attrs: { contenteditable: "true", "aria-label": "Ask Gemini" },
+  }));
+  root.appendChild(new FakeElement("button", { attrs: { "aria-label": "Send message" } }));
 
   const aside = new FakeElement("aside", {
     attrs: { "aria-label": "Activity" },
     text: "Gemini",
   });
+  aside.appendChild(new FakeElement("button", { attrs: { "aria-label": "Close panel" } }));
 
   liveCards.forEach((card, idx) => {
     const cardEl = new FakeElement("div", { text: card.title });
@@ -226,7 +233,7 @@ function buildSyntheticDom({
   };
 }
 
-async function runActivityScript({ cfg, dom, onSleep }) {
+async function runActivityScript({ cfg, dom, onSleep, onFill, check = async () => ({status:204}) }) {
   const tabs = [
     {
       targetId: "user-active-tab",
@@ -261,6 +268,11 @@ async function runActivityScript({ cfg, dom, onSleep }) {
           const matches = dom.document.querySelectorAll(selector);
           assert.equal(matches.length, 1, `expected 1 match for ${selector}`);
           matches[0].click();
+          if (selector === 'button[aria-label="Send message"]') {
+            const box = dom.document.querySelector('[contenteditable=true][aria-label="Ask Gemini"]');
+            dom.document.body.appendChild(new FakeElement("div", { text: box?._ownText || "" }));
+            if (box) box._ownText = "";
+          }
           if (
             selector === 'button[aria-label="Agent, open activity"]' ||
             selector === 'button[aria-label$=", open activity"]'
@@ -275,6 +287,7 @@ async function runActivityScript({ cfg, dom, onSleep }) {
         async fill(text) {
           const el = dom.document.querySelector(selector);
           if (el) el._ownText = text;
+          onFill?.();
         },
       };
     },
@@ -308,10 +321,10 @@ async function runActivityScript({ cfg, dom, onSleep }) {
     "listBrowserTabs",
     "openTab",
     "sleep",
-    "console",
+    "console", "fetch",
     ACTIVITY_SRC
   );
-  await runner(cfg, listBrowserTabs, openTab, sleep, fakeConsole);
+  await runner(cfg, listBrowserTabs, openTab, sleep, fakeConsole, check);
 
   const line = logs.find((entry) => entry.startsWith("ACTIVITY_RECEIPT "));
   assert.ok(line, `expected ACTIVITY_RECEIPT log, got: ${JSON.stringify(logs)}`);
@@ -389,6 +402,67 @@ test("5 Stop buttons + 0 Needs approval pills => active=5, needsApproval=0, acti
   assert.equal(receipt.activeProgressing, 5);
   assert.equal(receipt.approvalAction, "none");
   assert.equal(receipt.focusPreserved, true);
+});
+
+test("live send requires matching window identity, claim marker, and unpaused state", async () => {
+  const dom = buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] });
+  const until = Math.floor(Date.now() / 1000) + 3600;
+  const base = {
+    alias: "G2", email: "agent-two@example.com", url: "https://gemini.google.com/u/2/agent",
+    marker: "G2-LIVE-42", fill: true, live: true, instructions: "review task", pauseCheck: "http://127.0.0.1:7777/probe",
+    approve: false, until, liveOwner: "cloud-sat-274", liveRevision: "r1", liveUntil: until,
+    window: { owner: "cloud-sat-274", revision: "r1", until, claim: "G2-LIVE-42", paused: false },
+  };
+  assert.equal((await runActivityScript({ cfg: base, dom })).action, "sent");
+  for (const check of [async()=>{throw Error("offline");},async()=>({status:503})]) {
+    const blocked=buildSyntheticDom({email:base.email,liveCards:[]});
+    assert.equal((await runActivityScript({cfg:base,dom:blocked,check})).action,"unverified");
+    assert.equal(blocked.document.querySelector('button[aria-label="Send message"]').clicked||0,0);
+  }
+  for (const window of [
+    { ...base.window, owner: "other" },
+    { ...base.window, revision: "r0" },
+    { ...base.window, until: until - 1 },
+    { ...base.window, claim: "G2-LIVE-41" },
+    { ...base.window, paused: true },
+  ]) {
+    const receipt = await runActivityScript({ cfg: { ...base, window }, dom: buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] }) });
+    assert.notEqual(receipt.action, "sent");
+  }
+});
+
+test("host pause endpoint tracks the physical file and retires after the attempt", async () => {
+  const dir=fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT||os.tmpdir(),"pause-"));
+  const source=fs.readFileSync(path.join(PKG_DIR,"check.sh"),"utf8").match(/const withPauseCheck=[\s\S]*?\n};/)[0];
+  const guard=new Function("http","crypto","fs",source+";return withPauseCheck;")(http,crypto,{
+    lstatSync:(file,opts)=>fs.lstatSync(path.join(dir,file),opts)
+  });
+  let endpoint;
+  await guard({fill:true},async ({pauseCheck})=>{
+    endpoint=pauseCheck;
+    assert.equal((await fetch(endpoint)).status,204);
+    fs.writeFileSync(path.join(dir,"paused"),"");
+    assert.equal((await fetch(endpoint)).status,409);
+  });
+  await assert.rejects(fetch(endpoint));
+});
+
+test("pause after composer fill prevents the actual send click on every send path", async () => {
+  for (const mode of ["live","refill","probe"]) {
+    const email = "operator@example.com", until = Date.now()/1000 + 60;
+    const dom = buildSyntheticDom({email,liveCards:[]});
+    const cfg = {alias:"G2",email,url:"https://gemini.google.com/agent",marker:"G2-LIVE-42",
+      fill:mode!=="probe",live:mode==="live",approve:false,until,instructions:"review",
+      pauseCheck:"http://127.0.0.1:7777/probe",liveOwner:"sat",liveRevision:"r",liveUntil:until,
+      window:{owner:"sat",revision:"r",until,claim:"G2-LIVE-42",paused:false}};
+    if(mode==="probe")cfg.cliProbe={tag:"health",prompt:"health"};
+    let paused=false;
+    const r = await runActivityScript({cfg,dom,onFill:()=>{paused=true;},
+      check:async()=>({status:paused?409:204})});
+    assert.ok(paused,mode);
+    assert.equal(dom.document.querySelector('button[aria-label="Send message"]').clicked||0,0,mode);
+    assert.equal(mode==="probe"?r.cliProbeAction:r.action,"paused",mode);
+  }
 });
 
 test("stop/cancel count mismatch marks receipt unverified with null active", async () => {
@@ -923,15 +997,15 @@ test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)
   assert.equal(receipt.approvalAction, "approved");
 });
 
-test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-attempt timeout", () => {
+test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-attempt timeout", async () => {
   const checkSh = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
   const match = checkSh.match(/(const runAside=[\s\S]*?\n};)/);
   assert.ok(match, "expected runAside helper in check.sh");
-  assert.match(checkSh, /const output=runAside\(\['repl',/);
+  assert.match(checkSh, /const output=await runAside\(\['repl',/);
   assert.doesNotMatch(checkSh, /timeout:330000/);
 
   const makeRunAside = (run) =>
-    new Function("run", `${match[1]}\nreturn runAside;`)(run);
+    new Function("execute","withPauseCheck", `${match[1]}\nreturn runAside;`)(async (...args)=>({stdout:run(...args)}),(cfg,invoke)=>invoke(cfg));
 
   // 1) Recovers when first attempt hits ETIMEDOUT and second succeeds.
   const calls1 = [];
@@ -944,7 +1018,7 @@ test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-atte
     }
     return "ACTIVITY_RECEIPT {\"agent\":\"G1\",\"active\":3,\"action\":\"observe\"}\n";
   });
-  const out = runAside1(["repl"],{fill:true,approveDryRun:false,cliProbe:{tag:"ping"}},"code");
+  const out = await runAside1(["repl"],{fill:true,approveDryRun:false,cliProbe:{tag:"ping"}},"code");
   assert.match(out, /ACTIVITY_RECEIPT/);
   assert.equal(calls1.length, 2);
   assert.match(calls1[0].args.at(-1), /"fill":true/);
@@ -962,7 +1036,7 @@ test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-atte
     err.code = "ETIMEDOUT";
     throw err;
   });
-  assert.throws(() => runAside2(["repl", "code"]), /ETIMEDOUT/);
+  await assert.rejects(() => runAside2(["repl", "code"]), /ETIMEDOUT/);
   assert.equal(calls2, 2);
 
   // 3) Does NOT retry on non-ETIMEDOUT errors.
@@ -973,7 +1047,7 @@ test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-atte
     err.code = "ENOENT";
     throw err;
   });
-  assert.throws(() => runAside3(["repl", "code"]), /Command failed/);
+  await assert.rejects(() => runAside3(["repl", "code"]), /Command failed/);
   assert.equal(calls3, 1);
 });
 
@@ -1111,7 +1185,7 @@ test("live refill requires an open matching claim and clips the delivery deadlin
   const route = new Function(source[0] + "\nreturn liveRoute;")();
   const claim = {seat:"G3",attempt:7,job:"audit",target:"repo@abc",owner:"coord"};
   const agent = {alias:"G3",instructions:"[REFILL-LIVE attempt=7 job=audit target=repo@abc expiry=200 owner=coord] review"};
-  assert.deepEqual(route(agent,[claim],100,250),{marker:"G3-LIVE-7",until:200});
+  assert.deepEqual(route(agent,[claim],100,250),{marker:"G3-LIVE-7",until:200,claim});
   assert.equal(route(agent,[claim],100,150).until,150);
   const open = new Function(source[0] + "\nreturn openClaims;")();
   assert.equal(open({...agent,instructions:"generic"},[claim]).length,1);
@@ -1120,6 +1194,97 @@ test("live refill requires an open matching claim and clips the delivery deadlin
   assert.equal(route(agent,[{...claim,target:"other"}],100,250),null);
   assert.equal(route({...agent,instructions:"generic"},[claim],100,250),null);
   assert.equal(route({...agent,instructions:agent.instructions.repeat(2)},[claim],100,250),null);
+});
+
+test("check.sh admits only a matching isolated window claim", () => {
+  const outputRoot = process.env.OUTPUT_ROOT || os.tmpdir();
+  const home = fs.mkdtempSync(path.join(outputRoot, "shell-home-"));
+  const bin = path.join(home, ".local/bin");
+  const state = path.join(home, ".local/state/gemini-agent");
+  const orch = path.join(home, ".local/state/mairon-orch");
+  const skill = path.join(home, ".claude/skills/gemini-agent/scripts");
+  const nodeBin = path.join(home, ".nvm/versions/node/v22.22.0/bin");
+  for (const dir of [bin,state,orch,skill,nodeBin]) fs.mkdirSync(dir,{recursive:true});
+  fs.symlinkSync(process.execPath,path.join(nodeBin,"node"));
+  fs.copyFileSync(path.join(PKG_DIR,"activity.js"),path.join(skill,"activity.js"));
+  const aside = path.join(bin,"aside");
+  const python=spawnSync("python3",["-c","import sys; print(sys.executable)"],{encoding:"utf8"}).stdout.trim();
+  const pause=`
+import sys, time, json
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(path.resolve(PKG_DIR,"../../../scripts"))})
+import mairon_fleet as fleet
+root=Path.cwd().parent/"mairon-orch"
+Path("paused").touch()
+req=root/"request.json"
+now=int(time.time())
+req.write_text(json.dumps(dict(fleet.window(root),paused_at=now,active=True)))
+fleet.time.time=lambda:now
+sys.exit(fleet.cli(root,["--pause",str(req)],None))`;
+  fs.writeFileSync(aside, `#!/usr/bin/env node
+const js=process.argv.at(-1);
+const cfg=JSON.parse(js.slice(8,js.indexOf(';var sel=')));
+require('node:fs').writeFileSync(process.env.HOME+'/aside-args.log',js);
+(async()=>{
+  if((await fetch(cfg.pauseCheck)).status!==204)throw Error("not admitted");
+  if(cfg.live){
+    // Hold the admitted click while coord requests pause. It must not ACK yet.
+    const result=require('node:child_process').spawnSync(${JSON.stringify(python)},["-B","-c",${JSON.stringify(pause)}],{encoding:"utf8"});
+    if(result.status!==2||!result.stderr.includes("pause pending"))throw Error(result.stderr);
+  }
+  const ok=cfg.fill&&(!cfg.live||cfg.liveOwner==="cloud-sat-274"&&cfg.liveRevision==="r1"&&!cfg.window.paused);
+  console.log('ACTIVITY_RECEIPT '+JSON.stringify({agent:'G2',action:ok?'sent':'unverified',focusPreserved:true,markerVerified:ok}));
+})();\n`);
+  fs.chmodSync(aside,0o700);
+  const now = Math.floor(Date.now()/1000);
+  const until = now + 3600;
+  const deadline = new Date(until*1000).toISOString();
+  const expiry = Date.parse(deadline)/1000;
+  const window = {owner:"cloud-sat-274",revision:"r1",until:expiry};
+  const key = crypto.createHash("sha256").update(JSON.stringify([window.owner,window.revision,window.until])).digest("hex");
+  const pass = path.join(orch,"passes",key);
+  fs.mkdirSync(pass,{recursive:true});
+  fs.writeFileSync(path.join(orch,"refill-live-window.json"),JSON.stringify({...window,until:deadline}));
+  const anchor = {...window,anchor:now-60,seats:["G2"]};
+  fs.writeFileSync(path.join(orch,"cloud-sat-anchor.json"),JSON.stringify(anchor));
+  fs.writeFileSync(path.join(pass,"anchor.json"),JSON.stringify(anchor));
+  const claim = {attempt:42,seat:"G2",job:"audit-1",target:"repo#1@abc",owner:"coord"};
+  fs.writeFileSync(path.join(pass,"claim-42.json"),JSON.stringify({...window,attempt:42,job:"audit-1",seat:"G2",target:"repo#1@abc"}));
+  fs.writeFileSync(path.join(orch,"refill-live.jsonl"),JSON.stringify(claim)+"\n");
+  const agent = {alias:"G2",account:"fixture",profile:"fixture",instructions:"review [REFILL-LIVE attempt=42 job=audit-1 target=repo#1@abc expiry="+expiry+" owner=coord]",until};
+  fs.writeFileSync(path.join(state,"config.json"),JSON.stringify({account:"fixture",profile:"fixture",until,agents:[agent],scope:"scope"}));
+  const check = path.join(PKG_DIR,"check.sh");
+  const invoke = ({owner=window.owner,revision=window.revision,paused=false,closed=false,legacy=false}={})=>{
+    fs.rmSync(path.join(state,"G2.sent"),{force:true});
+    if(legacy) fs.rmSync(path.join(orch,"refill-live-window.json"),{force:true});
+    else fs.writeFileSync(path.join(orch,"refill-live-window.json"),JSON.stringify({...window,owner,revision,until:deadline}));
+    if(paused)fs.writeFileSync(path.join(state,"paused"),"");else fs.rmSync(path.join(state,"paused"),{force:true});
+    if(closed)fs.writeFileSync(path.join(pass,"cutoff.json"),"{}");else fs.rmSync(path.join(pass,"cutoff.json"),{force:true});
+    return spawnSync("/bin/bash",[check,"--fill","--only=G2"],{encoding:"utf8",env:{...process.env,HOME:home,PATH:`${nodeBin}:${bin}:/usr/bin:/bin`},timeout:15000});
+  };
+  for(const opts of [{paused:true},{owner:"other"},{revision:"old"},{closed:true}]){
+    const blocked=invoke(opts);
+    assert.equal(blocked.status,0,blocked.stderr);
+    assert.doesNotMatch(blocked.stdout,/"action":"sent"/);
+    assert.equal(fs.existsSync(path.join(state,"G2-LIVE-42.intent")),false);
+  }
+  const accepted=invoke();
+  assert.equal(accepted.status,0,accepted.stderr);
+  assert.match(accepted.stdout,/"action":"sent"/,()=>fs.existsSync(path.join(home,"aside-args.log"))?fs.readFileSync(path.join(home,"aside-args.log"),"utf8"):accepted.stderr);
+  assert.match(accepted.stdout,/"markerVerified":true/);
+  assert.ok(fs.existsSync(path.join(state,"paused")));
+  assert.ok(!fs.existsSync(path.join(pass,"pause.json")));
+  const ack=spawnSync(python,["-B","-c",pause],{cwd:state,encoding:"utf8"});
+  assert.equal(ack.status,0,ack.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(pass,"pause.json"))).active,true);
+  // Before an owner handoff is installed, ordinary legacy fills remain available.
+  fs.writeFileSync(path.join(state,"config.json"),JSON.stringify({account:"fixture",profile:"fixture",until,agents:[{...agent,instructions:"generic work"}],scope:"scope"}));
+  fs.rmSync(path.join(orch,"refill-live-window.json"));
+  fs.rmSync(path.join(orch,"cloud-sat-anchor.json"));
+  const legacyResult=invoke({legacy:true});
+  assert.equal(legacyResult.status,0,legacyResult.stderr);
+  assert.match(legacyResult.stdout,/"action":"sent"/);
+  fs.rmSync(home,{recursive:true,force:true});
 });
 
 test("a delayed live fill never opens a composer after expiry or on a newly busy seat", async () => {

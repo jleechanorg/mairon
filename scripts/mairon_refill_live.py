@@ -39,7 +39,7 @@ def projection(raw):
     return refill.parse(json.dumps(document)), targets
 
 
-def replay(path, *, finishes=None, retries=None):
+def replay(path, *, finishes=None, retries=None, proofs=None):
     """Reconstruct reservations from the durable decisions, never from mutable evidence."""
     active, seats, targets, reserved = {}, set(), {}, set()
     count = 0
@@ -64,6 +64,8 @@ def replay(path, *, finishes=None, retries=None):
                     seats.remove(prior["seat"])
                     if finishes is not None:
                         finishes[prior["seat"]] = prior["attempt"]
+                    if proofs is not None:
+                        proofs[prior["seat"]] = Path(row["evidence"])
                     if retry and retries is not None:
                         retries[prior["job"]] = prior["attempt"]
                     if retry:
@@ -184,9 +186,12 @@ def execute(args):
     # Jeffrey, Dec 29 live refill request. Serialize before the sole sender acts (P0 brief).
     data = projection(sys.stdin.buffer.read()) if args.command == "claim" else None
     path = args.journal
-    with locked_journal(path):
+    import mairon_fleet
+    with locked_journal(path), mairon_fleet.sender_lock(path.parent):
         state = replay(path)
         row = claim(*data, state) if data else finish(args, state[0])
+        if row and data and (path.parent / "cloud-sat-anchor.json").exists():
+            mairon_fleet.admit(path.parent, row, int(time.time()), journal_count=state[4])
         if row:
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as stream:
@@ -208,7 +213,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         result = execute(args)
-    except (ValueError, OSError, RecursionError) as error:
+    except (ValueError, OSError, RecursionError, KeyError, TypeError) as error:
         print(f"invalid refill operation: {error}", file=sys.stderr)
         return 2
     print(json.dumps(result, sort_keys=True, separators=(",", ":")))

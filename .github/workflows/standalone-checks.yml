@@ -29,6 +29,7 @@ jobs:
             extensions/dot-auto-approve/test/*.test.mjs \
             extensions/duet-auto-approve/test/*.test.mjs \
             extensions/gemini-agent-auto-approve/test/*.test.js \
+            extensions/gemini-agent-auto-approve/aside-activity/test/*.test.mjs \
             extensions/muse-auto-approve/test/*.test.js \
             extensions/whatsapp-nudger/test/*.test.js \
             extensions/telegram-nudger/test/*.test.js

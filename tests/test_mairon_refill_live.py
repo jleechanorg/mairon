@@ -51,6 +51,17 @@ class LiveRefill(unittest.TestCase):
         self.assertEqual(row["pass"], sample["pass"])
         self.assertEqual(self.journal.read_text(), json.dumps(row, separators=(",", ":")) + "\n")
 
+    def test_stale_projection_cannot_double_claim_same_pr(self):
+        first, other = self.sample(), self.sample()
+        first["jobs"][0]["target"] = "org/repo#7@abc"
+        other["seats"]["G2"] = "free"
+        other["jobs"][0].update(id="new", eligible=["G2"], target="org/repo#7@def")
+        self.assertEqual(json.loads(self.claim(first).stdout)["seat"], "G1")
+        self.assertEqual(json.loads(self.claim(other).stdout), {})
+        self.assertEqual(len(self.journal.read_text().splitlines()), 1)
+        other["jobs"][0]["target"] = "org/repo#8@def"
+        self.assertEqual(json.loads(self.claim(other).stdout)["seat"], "G2")
+
     def test_parallel_claims_do_not_duplicate_job_or_seat(self):
         raw = json.dumps(self.sample()).encode()
         command = [sys.executable, "-B", str(SCRIPT), "--journal", str(self.journal), "claim"]

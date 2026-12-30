@@ -11,6 +11,8 @@ if "--observe-only" not in sys.argv and "--print-cli-probe" not in sys.argv:
     os.makedirs("../mairon-orch", mode=0o700, exist_ok=True)
     fd=os.open("../mairon-orch/sender.lock",os.O_RDWR|os.O_CREAT,0o600)
     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    os.ftruncate(fd,0)
+    os.pwrite(fd,str(os.getpid()).encode(),0)
     os.set_inheritable(fd,True)
 os.execvp("node",["node","--input-type=module","-",*sys.argv[1:]])
 ' "$@" <<'NODE'

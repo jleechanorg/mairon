@@ -284,6 +284,7 @@ class ComparisonRoutineTests(unittest.TestCase):
                     print(json.dumps(dict(claim, attempt=n)), file=out)
                 print(json.dumps(dict(finish=n, evidence="ref", undelivered=True)), file=out)
         self.assertEqual(self.offer(feed)["idle_work"], {})
+        self.assertEqual(self.offer(feed)["unconsumed_jobs"], 1)
         job["retry_after_attempt"] = 1
         self.assertEqual(self.offer(feed)["idle_work"], {})
         job["retry_after_attempt"] = 2
@@ -386,3 +387,120 @@ class ComparisonRoutineTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dr.observe_work(receipt, held)
         self.assertEqual(tick()["action"], "inspect_now")
+
+    def scheduled(self, **states):
+        now = int(dt.datetime.now(dt.timezone.utc).timestamp())
+        window = dict(owner="cloud-sat", revision="trial", until=now+3600, anchor=now-10)
+        (self.root/"refill-live-window.json").write_text(json.dumps(window))
+        seats = {s:dict(s=v,observed=now) for s,v in states.items()}
+        (self.root/"cloud.json").write_text(json.dumps(dict(seats=seats)))
+        return self.root/"refill-idle.json"
+
+    def test_empty_feed_refills_once_excluding_open_and_held(self):
+        path = self.scheduled(G1="IDLE", G2="IDLE", Duet="IDLE")
+        (self.root/"p0.json").write_text('{"duet_dispatch_hold":"draft"}')
+        (self.root/"refill-live.jsonl").write_text(json.dumps(dict(attempt=1, job="active", seat="G2",
+            owner="coord", target="jleechanorg/worldarchitect.ai#2@old", **{"pass":self.now}))+"\n")
+        def rows(*args):
+            if args[3] != "jleechanorg/worldarchitect.ai":
+                return []
+            return [dict(number=n, headRefOid=("fcf0a093" if n==4 else "a"*40),
+                         labels=[{"name":"hold:operator"}] if n==3 else []) for n in [2,3,4,13055,12835,6]]
+        with patch.object(routine,"github",side_effect=rows) as api:
+            first = self.run_once()
+            self.assertEqual(first["fleet_actions"]["Duet"]["action"],"held")
+            self.assertEqual(set(first["idle_work"]), {"G1"})
+            self.assertEqual(first["idle_work"]["G1"]["target"], "jleechanorg/worldarchitect.ai#6@"+"a"*40)
+            self.assertEqual(len(json.loads(path.read_text())["jobs"]),1)
+            self.run_once()
+            self.assertEqual(api.call_count,3)
+        self.assertEqual(json.loads((self.root/"cloud-sat-anchor.json").read_text())["seats"],["Duet","G1","G2"])
+
+    def test_preserve_existing_work_and_handle_missing_first_action(self):
+        feed = self.idle_feed()
+        feed["jobs"][0].pop("first_action")
+        feed["jobs"][0]["eligible"].append("Duet")
+        path = self.scheduled(G1="IDLE")
+        with patch.object(routine, "github", side_effect=AssertionError):
+            self.assertIn("G1", self.offer(feed)["idle_work"])
+            self.assertEqual(json.loads(path.read_text()),feed)
+
+    def test_dot_activity_and_missing_heartbeat(self):
+        self.scheduled(**{"jlc-mini":"UNVERIFIED","jlc-wa":"UNVERIFIED","TestDot":"UNVERIFIED"})
+        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def evidence(command, path, *args):
+            if "/pulls?" in path:
+                return [dict(head=dict(ref="cloud/jlc-mini-feature"),created_at=now)]
+            return [[dict(body="Independent jlc-wa review",created_at=now)]]
+        with patch.object(routine, "github", side_effect=evidence):
+            actions = self.run_once()["fleet_actions"]
+            self.assertEqual([actions[s]["action"] for s in ("jlc-mini","jlc-wa","TestDot")],["busy","busy","unknown"])
+
+    def test_competing_refresh_wins_during_discovery(self):
+        feed = self.idle_feed()
+        path = self.scheduled(G1="IDLE")
+        def race(*args):
+            path.write_text(json.dumps(feed))
+            return [dict(number=5,headRefOid="b"*40,labels=[])]
+        with patch.object(routine,"github",side_effect=race):
+            self.run_once()
+        self.assertEqual(json.loads(path.read_text()),feed)
+
+    def test_single_rotation_after_proven_undelivered(self):
+        feed = self.idle_feed()
+        claim = dict(attempt=1,job="audit",seat="G1",owner="coord",target="repo@abc",**{"pass":self.now})
+        (self.root/"refill-live.jsonl").write_text(json.dumps(claim)+"\n"+json.dumps(
+            dict(finish=1,evidence="proof",undelivered=True))+"\n")
+        state = self.offer(feed)
+        self.assertEqual(state["DELIVERY_BLOCKED"], {"audit":["G1"]})
+        self.assertEqual(list(state["idle_work"]),["G2"])
+        self.assertEqual(state["idle_work"]["G2"]["retry_after_attempt"],1)
+
+    def test_held_unconsumed_work_prevents_replacement(self):
+        feed = self.idle_feed()
+        feed["jobs"][0]["eligible"] = ["Duet"]
+        path = self.scheduled(G1="IDLE", Duet="HELD")
+        with patch.object(routine, "github", side_effect=AssertionError):
+            self.assertEqual(self.offer(feed)["unconsumed_jobs"],1)
+        self.assertEqual(json.loads(path.read_text()),feed)
+
+    def test_empty_queue_can_see_past_one_hundred(self):
+        self.scheduled(G1="IDLE")
+        def pages(*args):
+            if args[3] != "jleechanorg/worldarchitect.ai":
+                return []
+            return [dict(number=n,headRefOid="a"*40,labels=[] if n==101 else [{"name":"hold:operator"}])
+                    for n in range(1, min(101,int(args[5]))+1)]
+        with patch.object(routine,"github",side_effect=pages):
+            result = self.run_once()
+        self.assertIn("#101@",result["idle_work"]["G1"]["target"])
+
+    def test_dot_recent_branch_on_second_page(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        def pages(cmd,path,*args):
+            if "/pulls?" not in path:
+                return [[]]
+            last = path.endswith("page=2")
+            return [dict(created_at=now.isoformat(),head=dict(ref="cloud/testdot-review" if last else "other"))] * (1 if last else 100)
+        with patch.object(routine,"github",side_effect=pages):
+            self.assertEqual(routine.dot_activity(now),{"TestDot"})
+
+    def test_duet_hold_rechecked_at_claim(self):
+        import mairon_fleet as fleet
+        self.scheduled(Duet="IDLE")
+        now = dt.datetime.now(dt.timezone.utc)
+        routine.renew_anchor(self.root,now)
+        (self.root/"p0.json").write_text('{"duet_dispatch_hold":"unsent draft"}')
+        with self.assertRaisesRegex(ValueError,"Duet dispatch held"):
+            fleet.admit(self.root,dict(seat="Duet",attempt=1,job="a",target="b"),int(now.timestamp()))
+
+    def test_same_pr_under_other_job_id_stays_reserved(self):
+        feed = self.idle_feed()
+        feed["jobs"][0]["target"]="org/repo#1"
+        claim = dict(attempt=1,job="other",seat="G1",owner="coord",target="org/repo#1@abcdef",**{"pass":self.now})
+        (self.root/"refill-live.jsonl").write_text(json.dumps(claim)+"\n")
+        self.scheduled(G1="IDLE", G2="IDLE")
+        with patch.object(routine, "github", side_effect=AssertionError):
+            state = self.offer(feed)
+        self.assertEqual(state["idle_work"],{})
+        self.assertEqual(state["unconsumed_jobs"],1)

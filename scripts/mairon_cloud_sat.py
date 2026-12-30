@@ -144,7 +144,7 @@ def read_seats(path: Path) -> dict[str, str]:
     return out
 
 
-def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
+def read_live_seats(path: Path, now: datetime, verified=None) -> dict[str, str]:
     """Live-read seat evidence (dots/grok/instinct/muse) written by a manual probe pass.
 
     Honoured only while fresh (<= LIVE_SEATS_MAX_AGE_MIN); never overrides G1/G2/G3.
@@ -173,6 +173,8 @@ def read_live_seats(path: Path, now: datetime) -> dict[str, str]:
         seat_ts = parse_iso_utc(seat_raw) if seat_raw is not None else top_ts
         if seat_ts is None or not timedelta(0) <= now - seat_ts <= max_age:
             continue
+        if verified is not None and seat_raw is not None:
+            verified[name] = int(seat_ts.timestamp())
         out[name] = state
     return out
 
@@ -518,7 +520,7 @@ def sync_orch_telemetry(
 ) -> None:
     """Refresh machine-owned telemetry inside p0.json/p1.json without masking coordinator liveness.
 
-    Preserves ``updated_at`` and file ``mtime`` so watchdog ``orch_age_min`` still
+    Preserves coordinator timestamps separately and file ``mtime`` so watchdog ``orch_age_min`` still
     detects a genuinely stalled coordinator while keeping embedded cloud/watchdog
     fields fresh on every headless cloud-sat tick. Uses bounded CAS retries so an
     intervening coordinator edit and timestamp survive intact.
@@ -570,6 +572,10 @@ def sync_orch_telemetry(
                 return
 
     def _update_p0(doc: dict[str, Any]) -> None:
+        if doc.get("updated_at") != doc.get("cloud_sat_synced_at"):
+            doc["coord_updated_at"] = doc.get("updated_at")
+        if parse_iso_utc(ts) and (parse_iso_utc(doc.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc)) <= parse_iso_utc(ts):
+            doc["updated_at"] = ts
         doc["cloud_sat_synced_at"] = ts
         doc["cloud_sat"] = f"{ts} util={util} alerts={alerts}" + (
             f" watchdog_ok={str(wd_ok).lower()}" if wd_ok is not None else ""
@@ -765,7 +771,8 @@ def run_once(
     approved_until = read_approved_until(gemini_dir / "config.json")
     receipts = read_receipts(gemini_dir / "receipts.jsonl")
     seats = read_seats(orch_dir / "seats.json")
-    live = read_live_seats(orch_dir / LIVE_SEATS_PATH, ts)
+    verified = {}
+    live = read_live_seats(orch_dir / LIVE_SEATS_PATH, ts, verified)
     for name, state in live.items():
         seats[name] = state
     audit_log = Path.home() / ".local" / "state" / "dot-door" / "audit.log"
@@ -801,6 +808,9 @@ def run_once(
         alerts=alerts,
         dot_hbs=dot_hbs,
     )
+    for name, observed in verified.items():
+        if snapshot["seats"][name]["s"] == live[name] == "IDLE":
+            snapshot["seats"][name]["observed"] = observed
     payload = encode_snapshot(snapshot)
     request_results = handle_requests(orch_dir, now=ts, receipts=receipts, runner=runner) if not dry_run else []
 

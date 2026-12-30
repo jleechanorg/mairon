@@ -89,12 +89,15 @@ def replay(path, *, finishes=None, retries=None, proofs=None, blocked=None):
 
 
 def claim(sample, targets, state):
-    _, seats, prior, reserved, count = state
+    active, seats, prior, reserved, count = state
     if not sample["pass"] <= time.time() // 60 < sample["check"]:
         raise ValueError("expired or future projection")
     if any(prior.get(key, value) != value for key, value in targets.items()):
         raise ValueError("job target changed")
-    sample["jobs"] = [j for j in sample["jobs"] if j["id"] not in reserved]
+    # Recheck the PR under the journal lock, even for competing feed revisions.
+    in_flight = {c["target"].split("@")[0] for c in active.values()}
+    sample["jobs"] = [j for j in sample["jobs"] if j["id"] not in reserved
+                      and targets[j["id"]].split("@")[0] not in in_flight]
     for seat in seats.intersection(sample["seats"]):
         sample["seats"][seat] = "pending"
     matches = {v[1]: s for s, v in refill.board(sample)["seats"].items() if v[0] == "propose"}

@@ -45,11 +45,11 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 15,093 | 2,300 |
-| `tests` | `tests/` | 15,729 | 2,600 |
+| `scripts` | `scripts/` | 15,163 | 2,300 |
+| `tests` | `tests/` | 15,780 | 2,600 |
 | `skills` | `.claude/` | 2,080 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
-| `extensions` | `extensions/` except generated copies | 12,651 | 1,750 |
+| `extensions` | `extensions/` except generated copies | 12,667 | 1,750 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
 | `rust-runtime` | `mairon/runtime/`, `mairon/bus/` | 27,500 | 2,100 |
 | `desktop` | `mairon/desktop/` | 16,600 | 2,250 |
@@ -65,4 +65,6 @@ The periodic idle handoff reuses the existing allocator and journal. Budget grow
 
 The December 29 coordinator loop adds 120 test lines and 578 skill lines for duration parsing, scheduling and forecast comparisons. Both area totals track the measured sizes after separating pull request matching. The 350-line skill file cap is unchanged.
 
-The fleet handoff adds 791 script lines for per-seat assessments, immutable receipts, missed-slot notifications and sender drain. The tests budget includes 674 lines for replay, handoff and notification regressions. Both totals reflect the measured branch, with all file caps unchanged. Explicit reporting of pending pauses adds three script lines. The final pause check and sender regression tests bring the extensions area to 12,651 lines.
+The fleet handoff adds 791 script lines for per-seat assessments, immutable receipts, missed-slot notifications and sender drain. The tests budget includes 674 lines for replay, handoff and notification regressions. Both totals reflect the measured branch, with all file caps unchanged. Explicit reporting of pending pauses adds three script lines. The final pause check and sender regression tests bring the extensions area to 12,651 lines before main's 16 extension test lines.
+
+December 30 completion checks and pending sender states add 70 script lines and 51 regression test lines. Both budgets track the combined measured totals; the extension budget also includes 16 main-side regression test lines.

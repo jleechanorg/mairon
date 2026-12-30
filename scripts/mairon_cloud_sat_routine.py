@@ -5,6 +5,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -77,7 +78,7 @@ def _assignments(directory):
             yield path.name, record.get("backlog_id"), record, record.get("dispatched_at")
 
 
-def _comparisons(now):
+def _comparisons(now, assignments=None):
     directory = ORCH / "dispatches"
     try:
         legacy = {item["file"] for item in dispatch.list_overdue_dispatches(
@@ -85,7 +86,8 @@ def _comparisons(now):
     except (OSError, ValueError, OverflowError, RecursionError):
         legacy = None
     minute = int(now.timestamp() // 60)
-    assignments = list(_assignments(directory))
+    if assignments is None:
+        assignments = list(_assignments(directory))
     tracked = {name: (key, rec.get("seat"), sent) for name, key, rec, sent in assignments
                if name != "p0-review-assignments.json" and "comparison" in rec}
     for source, key, record, sent_at in assignments:
@@ -152,12 +154,58 @@ def _work_alerts(rows):
     return alerts
 
 
+def _review_results(now, assignments):
+    """Jeffrey, Dec 30: reconcile results before refill. Only Cloud Sat closes claims."""
+    journal = ORCH / "refill-live.jsonl"
+    if not journal.exists():
+        return {}
+    with live.locked_journal(journal):
+        claims = live.replay(journal)[0]
+    if not claims:
+        return {}
+    results = {}
+    # Keep GitHub I/O outside the journal lock. Join the actual send, not a seat guess.
+    for name, _, record, _ in assignments:
+        comparison = record.get("comparison")
+        work = comparison.get("work") if isinstance(comparison, dict) else None
+        if not isinstance(work, dict) or work.get("expected") != "review" or work.get("attempt_id") != name:
+            continue
+        for attempt, claim in claims.items():
+            if any(record.get(k) != claim[k] or work.get(k) != claim[k] for k in ("owner", "seat")):
+                continue
+            if record.get("backlog_id") != claim["job"] or work.get("id") != claim["job"]:
+                continue
+            target = re.fullmatch(r"([\w.-]+/[\w.-]+)#([0-9]+)@([0-9a-f]{40})", claim["target"])
+            if not target or (work.get("repo"), work.get("head")) != (target[1], target[3]):
+                continue
+            sent = dispatch.parse_iso_utc(record.get("dispatched_at"))
+            if not sent or sent > now or int(sent.timestamp() // 60) != work.get("sent") or work["sent"] < claim["pass"]:
+                continue
+            marker = f"{claim['seat']}-LIVE-{attempt}"
+            endpoint = f"repos/{target[1]}/issues/{target[2]}/comments?since={sent.strftime('%Y-%m-%dT%H:%M:%SZ')}&per_page=100"
+            try:
+                raw = subprocess.check_output(["gh", "api", endpoint, "--paginate", "--slurp"],
+                                              text=True, stderr=subprocess.DEVNULL, timeout=20)
+                for page in json.loads(raw):
+                    for item in page:
+                        body = item["body"]
+                        if (sent <= dispatch.parse_iso_utc(item["created_at"]) <= now
+                                and body.partition("\n")[0].strip() == marker and target[3] in body):
+                            results[str(attempt)] = dict(seat=claim["seat"], target=claim["target"],
+                                                         source=item["html_url"], author=item["user"]["login"])
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+                results[str(attempt)] = dict(seat=claim["seat"], error="review lookup unverified")
+    with live.locked_journal(journal):
+        current = live.replay(journal)[0]
+    return {k: v for k, v in results.items() if current.get(int(k)) == claims[int(k)]}
+
+
 def _idle_handoff(cloud, now):
     """Advisory only. Coord owns the eligible edges; Cloud Sat verifies before claiming."""
     end = dispatch.parse_iso_utc(_load(ORCH / "refill-live-window.json").get("until"))
     seats = cloud.get("seats")
     if not end or now >= end:
-        return {}, {"idle_status": "inactive", "idle_work": {}}
+        return {}, {"idle_status": "inactive", "idle_work": {}, "lease_expired": bool(end)}
     journal = ORCH / "refill-live.jsonl"
     finishes, retries, idle = {}, {}, {}
     try:
@@ -211,9 +259,22 @@ def main() -> int:
     prev = _load(STAMP)
     changed = alarms != prev.get("alarms", [])
     health_due = alarms and (changed or prev.get("last_alert") != now[:16])
-    rows = list(_comparisons(tick))
+    assignments = list(_assignments(ORCH / "dispatches"))
+    rows = list(_comparisons(tick, assignments))
     alerts = _work_alerts(rows)
+    try:
+        results = _review_results(tick, assignments)
+    except (OSError, ValueError, TypeError, RecursionError):
+        results = {"journal": {"error": "unverified journal"}}
     idle, handoff = _idle_handoff(cloud, tick)
+    handoff["review_results"] = results
+    if handoff.get("lease_expired"):
+        alerts["lease"] = "refresh_sender_lease"
+    if handoff["idle_status"] == "refresh":
+        alerts["owner-feed"] = "refresh_owner_feed"
+    for attempt, evidence in results.items():
+        signature = hashlib.sha256(json.dumps([attempt, evidence], sort_keys=True).encode()).hexdigest()
+        alerts[signature] = "verify_review" if "source" in evidence else "check_receipt"
     prior = prev.get("idle_generation", {})
     prior = prior if isinstance(prior, dict) else {}
     idle_pending = sorted(seat for seat in idle if idle[seat] != prior.get(seat))
@@ -232,6 +293,12 @@ def main() -> int:
         if pending:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
             msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
+            if "refresh_sender_lease" in counts:
+                msg += " Renew the sole sender lease and ranked feed. Independent cloud work continues."
+            if "refresh_owner_feed" in counts:
+                msg += " Refresh the ranked owner feed even when all seats are reserved."
+            if "verify_review" in counts:
+                msg += " Cloud Sat: verify review_results against source, drain and finish matching attempts before refill."
         if idle_pending:
             offers = {seat: job["id"] for seat, job in handoff["idle_work"].items()}
             msg += (f" Cloud Sat idle_work in cloud-sat-routine.json: {offers}. "

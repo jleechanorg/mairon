@@ -478,6 +478,8 @@ def build_snapshot(
                     state = "UNVERIFIED"
                 elif isinstance(progressing, int) and progressing > 0:
                     state = "HEALTHY"
+                elif rec.get("action") in ("sent", "uncertain") and rec.get("active") == 0:
+                    state = "PENDING" if rec["action"] == "sent" else "UNVERIFIED"
                 elif rec.get("active") == 0:
                     state = "IDLE"
         seat_map[name] = {"s": state, "fb": "local"}
@@ -486,7 +488,7 @@ def build_snapshot(
             if state == "UNVERIFIED":
                 seat_map[name]["s"] = "HEALTHY"
     util = ",".join(
-        f"{name}:{rec.get('active') if fresh_gemini.get(name, False) and rec.get('action') != 'unverified' else '?'}"
+        f"{name}:{rec.get('active') if fresh_gemini.get(name, False) and rec.get('action') not in ('unverified', 'uncertain') and seat_map[name]['s'] != 'PENDING' else '?'}"
         for name, rec in sorted(receipts.items())
         if name in ("G1", "G2", "G3")
     )

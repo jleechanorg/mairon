@@ -86,15 +86,23 @@ test('customMessage overrides default, supports placeholders, trims and clamps',
   assert.equal(N.sanitize({ customMessage: 'a'.repeat(2500) }).customMessage.length, 2000);
 });
 
-test('message names the configured window and the centralized CLOUD_ASSISTANT_SOUL keep-working instruction', () => {
-  assert.equal(N.message({ windowHours: 4 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
-  assert.equal(N.message({ windowHours: 1 }), 'Look at your last 1 hour of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
+test('message makes the span a lookback and keeps standing authorized work moving', () => {
+  const message=N.message({windowHours:4});
+  assert.match(message,/last 4 hours.*cloud autonomy window stays open/);
+  assert.match(message,/merges and deployments already covered by repository or owner approval/);
+  assert.match(message,/Keep unblocked work moving when another task is held/);
+  assert.match(message,/specific live owner stop or a real approval gate/);
+  assert.match(message,/new spend, credentials, destructive changes, force-pushes or external sends/);
+  assert.match(message,/push your branch every 5 minutes/);
+  assert.doesNotMatch(message,/hold prod deploys/);
 });
 
-test('message with a workers count tells the main worker to delegate', () => {
-  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), 'Look at your last 4 hours of asks and keep working until goals are truly complete. The main worker should not do work; delegate to up to 6 internal workers (ceiling, not a quota). Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.');
-  assert.equal(N.message({ windowHours: 4 }, { workers: 'abc' }), N.message({ windowHours: 4 }));
-  assert.equal(N.message({ windowHours: 4 }, { workers: 0 }), N.message({ windowHours: 4 }));
+test('message with worker count delegates without abandoning main worker ownership', () => {
+  const message=N.message({windowHours:4},{workers:6});
+  assert.match(message,/up to 6 available internal workers/);
+  for (const workers of ['abc', 0]) assert.equal(N.message({ windowHours: 4 }, { workers }), N.message({ windowHours: 4 }));
+  assert.match(message,/still own and finish the primary work/);
+  assert.match(message,/last 4 hours.*cloud autonomy window stays open/);
 });
 
 test('sanitize clamps everyMin and windowHours and rejects bad values', () => {

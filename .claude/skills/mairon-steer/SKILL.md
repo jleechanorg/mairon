@@ -17,10 +17,10 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 2. **Role split (`mairon/surface-owners.json`):**
    - `coord` drives **P0** tasks (local + cloud agents).
    - `mairon p1` drives **P1** tasks (local + cloud agents).
-   - `cloud sat` owns **cloud-agent health & heartbeats only** (no feature dispatch).
+   - `cloud sat` owns **cloud health and heartbeats** and is sole live sender for coord-ranked refill. Reconcile completed attempts before assignment.
    - Check `python3 scripts/mairon_owner.py <area>` before routing.
 3. **Never steal focus.** Use headless `cmux` CLI for local surfaces and **background Aside** (`/browser`) for cloud assistants — record frontmost app (`lsappinfo front`) before and after the first interaction. Never activate a window or attach to personal Chrome.
-4. **Holds stay intact.** Never auto-approve payment/billing writes, prod deploys, force pushes, destructive deletes, secret/credential changes, or physical 2FA/passkeys.
+4. **Holds stay intact.** Never auto-approve payment/billing writes, unauthorized prod deploys, force pushes, destructive deletes, secret/credential changes, or physical 2FA/passkeys.
 5. **Proof over ACKs.** Count a steer as working only when a real artifact appears (branch SHA, PR comment, test output, or `nudgeSentCount` increment + cleared composer). ACKs alone never prove execution.
 6. **Remind cloud agents to push every 5 minutes.** Cloud VM local disk is not stable/persistent — every cloud dispatch and `nudgeAssignments` steer MUST instruct the agent to commit and push in-progress work to its own remote branch every 5 minutes (WIP commits are fine; never force-push).
 7. **Disk cleanup stays quiet and parallel.** Routine `diskm` maintenance uses existing scheduled jobs and owner checkpoints. It must not send inbox prompts, type into terminals, press Enter, wake, restart, or renew a worker. Preserve emergency disk recovery and its existing authority. Workers may check and clean their own eligible outputs at a natural checkpoint without pausing authorized work.
@@ -49,7 +49,7 @@ Use `aside repl --account <uN> [--profile <uuid>]` (run `aside account list` fir
 | Seat | Account / Route | Notes |
 |---|---|---|
 | **G1 / G2 / G3** | `u2` / `u4` via `~/.local/state/gemini-agent/config.json` (`https://gemini.google.com/agent`) | Check `receipts.jsonl` and inline `Allow` cards (never `Always allow`). |
-| **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `dot.sh --account <worldarchitect|jleechan|test>` in the dedicated Dot profile on Mac | One-shot coding / review only. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
+| **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `dot.sh --account <worldarchitect|jleechan|test>` in the dedicated Dot profile on Mac | Continuous authorized coding and review. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
 | **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Verify live usage against the authorized Duet cap ($480 of $500 unless explicitly superseded). For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
 | **Instinct** | `node ~/.claude/skills/instinct/scripts/instinct.mjs` (iMessage primary / WhatsApp fallback) | Always `--dry-run` first; never retarget handles. |
 

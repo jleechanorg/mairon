@@ -45,8 +45,8 @@ def request(tag):
             "From your own session use your existing authorized Tailscale POST /exec Mac then "
             "Ubuntu doors serially, once each, command hostname && date -u; rc=$?; echo REMOTE_EXIT=$rc. Report remote exit, not curl status. Reply with "
             f"{tag}, seat, each host, command, exit code and returned output or exact sanitized "
-            "failure. Never reveal URLs, keys or private settings. No changes, retries, "
-            "new access, spend, task assignments or additional scheduling.")
+            "failure. Never reveal URLs, keys or private settings. For this probe only, no changes, retries, "
+            "new access, spend, task assignments or additional scheduling. Continue authorized work independently.")
 
 
 def dot_request(tag):
@@ -55,8 +55,8 @@ def dot_request(tag):
             "command hostname && date -u; rc=$?; echo REMOTE_EXIT=$rc. Report remote exit, not curl status. "
             f"(B) Read-only Google/GH CLI checks via your existing authorized Tailscale POST /exec Mac door (not inside your container, where gcloud/bq are absent; once each, exit code + 1-line summary only, NO secrets/tokens): {CLI_PROBES}. "
             f"Reply with {tag}, seat, each check/host, exit code and 1-line sanitized summary or failure. "
-            "Never reveal URLs, tokens, keys or private settings. No changes, retries, "
-            "new access, spend, task assignments or additional scheduling.")
+            "Never reveal URLs, tokens, keys or private settings. For this probe only, no changes, retries, "
+            "new access, spend, task assignments or additional scheduling. Continue authorized work independently.")
 
 
 def clean(text, limit=1500):

@@ -412,10 +412,10 @@ class LiveSeatsTests(unittest.TestCase):
             seats={"G1": "IDLE", "G2": "IDLE", "G3": "IDLE"},
             alerts=[],
         )
-        self.assertEqual(snap["seats"]["G1"]["s"], "IDLE")
+        self.assertEqual(snap["seats"]["G1"]["s"], "PENDING")
         self.assertEqual(snap["seats"]["G2"]["s"], "BUSY_BLOCKED")
         self.assertEqual(snap["seats"]["G3"]["s"], "HEALTHY")
-        self.assertEqual(snap["util"], "G1:0,G2:1,G3:7")
+        self.assertEqual(snap["util"], "G1:?,G2:1,G3:7")
 
     def test_sync_orch_telemetry_preserves_updated_at_and_mtime(self) -> None:
         import os

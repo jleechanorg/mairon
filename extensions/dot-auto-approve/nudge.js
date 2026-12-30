@@ -7,8 +7,8 @@
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
   const DEFAULTS = { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} };
-  const DEFAULT_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.';
-  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = 'Look at your last {span} of asks and keep working until goals are truly complete. The main worker should not do work; delegate to up to {workers} internal workers (ceiling, not a quota). Act autonomously on internal reversible work per CLOUD_ASSISTANT_SOUL.md; hold prod deploys, payments, force-pushes, and external sends. Cloud VM disk is unstable/ephemeral: commit and push WIP to your own remote branch every 5 minutes (never force-push). Do not stop.';
+  const DEFAULT_MESSAGE_TEMPLATE = 'Review the last {span} of asks. Your cloud autonomy window stays open. Follow CLOUD_ASSISTANT_SOUL.md. Continue authorized work, including merges and deployments already covered by repository or owner approval. Keep unblocked work moving when another task is held. Respect a specific live owner stop or a real approval gate for new spend, credentials, destructive changes, force-pushes or external sends. All payments need authority. Commit and push your branch every 5 minutes.';
+  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = DEFAULT_MESSAGE_TEMPLATE + ' Use up to {workers} available internal workers. You still own and finish the primary work.';
   const LIMITS = {
     everyMinMin: 1,
     everyMinMax: 1440,

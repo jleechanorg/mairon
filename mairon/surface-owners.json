@@ -75,7 +75,7 @@
     "cloud-seat-health": {
       "surface": "cloud sat",
       "workspace": "------ P0",
-      "scope": "cloud-agent health and heartbeats only (reachability, auth, tailscale, dot-door, logins, seats.json); runs org.mairon.cloud-sat; does not dispatch feature tasks"
+      "scope": "cloud health and heartbeats via org.mairon.cloud-sat. Sole live refill operator for coord-ranked jobs. Reconcile results before dispatch."
     },
     "2d-graphics": {
       "surface": "2d-graphics (opus)",

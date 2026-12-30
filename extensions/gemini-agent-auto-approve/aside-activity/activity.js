@@ -3,7 +3,7 @@ var before=await sel();
 var initial=(await listBrowserTabs()).map(t=>t.targetId);
 var tab=await openTab(cfg.url);
 await sleep(6900);
-var same=async()=>before===await sel()&&(await listBrowserTabs()).some(t=>!t.active&&!initial.includes(t.targetId)&&t.url.split('?')[0]===cfg.url.split('?')[0])&&await tab.evaluate(c=>location.origin+location.pathname===c.url.split('?')[0]&&[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>e.ariaLabel.includes(c.email)),cfg);
+var same=async()=>before===await sel()&&(await listBrowserTabs()).some(t=>!t.active&&!initial.includes(t.targetId)&&t.url.split('?')[0]===cfg.url.split('?')[0])&&await tab.evaluate(c=>location.origin+location.pathname===c.url.split('?')[0]&&[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>e.ariaLabel.includes(c.email)),{url:cfg.url,email:cfg.email});
 var activity=async()=>{
  if(!await same())return {count:null,reason:'same_check_failed'};
  let open=tab.locator('button[aria-label$=", open activity"]');
@@ -134,6 +134,20 @@ var approveCards=async(r)=>{
  const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';
  return out({needsApprovalFound:found,approvedCount:approved,confirmedClicks:confirmed,clearedCount:cleared,replenishedCount:replenished,approvedTitles:titles.slice(0,8),needsApprovalRemaining:remaining,approvalAction:action,...(why?{approvalReason:why}:{}),...(confirmLabel?{approvalConfirm:confirmLabel}:{}),...(dialogHead?{approvalDialog:dialogHead}:{})});
 };
+var submit=async(box,msg)=>{
+ const button=tab.locator('button[aria-label="Send message"]');
+ for(let i=0;i<15&&await button.count()===0;i++)await sleep(300);
+ if(await button.count()!==1)return 'unsent';
+ if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==msg.replace(/\s+/g,' '))return 'unsent';
+ if(!cfg.pauseCheck)return 'unverified';
+ try{
+  const response=await fetch(cfg.pauseCheck,{cache:'no-store',credentials:'omit',redirect:'error'});
+  if(response.status!==204)return response.status===409?'paused':'unverified';
+ }catch{return 'unverified';}
+ if(Date.now()>=cfg.until*1000)return 'expired';
+ await button.click({timeout:4500});
+ return null;
+};
 var inspect=async()=>{
  var res=await activity(),count=res.count,r={agent:cfg.alias,active:count,action:'observe',...(res.authPrompts?{authPrompts:res.authPrompts}:{}),...(res.reason?{reason:res.reason}:{})};
  if(count===null||!await same())return {...r,action:'unverified',reason:res.reason||'same_check_after'};
@@ -150,10 +164,8 @@ var inspect=async()=>{
  let msg=cfg.live?cfg.marker+" "+cfg.instructions:cfg.marker+' '+(5-count)+' additional parallel activities needed. '+cfg.instructions;
  if(admission())return {...r,action:admission()};
  await box.fill(msg);
- if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==msg.replace(/\s+/g,' '))return {...r,action:'unsent'};
- if(admission())return {...r,action:admission()};
- if(admission())return {...r,action:admission()};
- await tab.locator('button[aria-label="Send message"]').click({timeout:4500});
+ const stopped=await submit(box,msg);
+ if(stopped)return {...r,action:stopped};
  if(!await same()||(await box.innerText()).trim()||!await tab.evaluate(m=>document.body.innerText.includes(m),cfg.marker))return {...r,action:'uncertain'};
  return {...r,action:'sent',marker:cfg.marker};
 };
@@ -167,8 +179,8 @@ var sendCliProbe=async(r)=>{
  let box=tab.locator('[contenteditable=true][aria-label="Ask Gemini"]');
  if(!await same()||await box.count()!==1||(await box.innerText()).trim())return {...r,cliProbeAction:'draft or unverified'};
  await box.fill(cfg.cliProbe.prompt);
- if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==cfg.cliProbe.prompt.replace(/\s+/g,' '))return {...r,cliProbeAction:'unsent'};
- await tab.locator('button[aria-label="Send message"]').click({timeout:4500});
+ const stopped=await submit(box,cfg.cliProbe.prompt);
+ if(stopped)return {...r,cliProbeAction:stopped};
  if(!await same()||(await box.innerText()).trim()||!await tab.evaluate(m=>document.body.innerText.includes(m),cfg.cliProbe.tag))return {...r,cliProbeAction:'uncertain',cliProbeTag:cfg.cliProbe.tag};
  return {...r,cliProbeAction:'sent',cliProbeTag:cfg.cliProbe.tag};
 };

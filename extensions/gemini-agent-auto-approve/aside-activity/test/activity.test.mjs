@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -232,7 +233,7 @@ function buildSyntheticDom({
   };
 }
 
-async function runActivityScript({ cfg, dom, onSleep }) {
+async function runActivityScript({ cfg, dom, onSleep, onFill, check = async () => ({status:204}) }) {
   const tabs = [
     {
       targetId: "user-active-tab",
@@ -286,6 +287,7 @@ async function runActivityScript({ cfg, dom, onSleep }) {
         async fill(text) {
           const el = dom.document.querySelector(selector);
           if (el) el._ownText = text;
+          onFill?.();
         },
       };
     },
@@ -319,10 +321,10 @@ async function runActivityScript({ cfg, dom, onSleep }) {
     "listBrowserTabs",
     "openTab",
     "sleep",
-    "console",
+    "console", "fetch",
     ACTIVITY_SRC
   );
-  await runner(cfg, listBrowserTabs, openTab, sleep, fakeConsole);
+  await runner(cfg, listBrowserTabs, openTab, sleep, fakeConsole, check);
 
   const line = logs.find((entry) => entry.startsWith("ACTIVITY_RECEIPT "));
   assert.ok(line, `expected ACTIVITY_RECEIPT log, got: ${JSON.stringify(logs)}`);
@@ -407,11 +409,16 @@ test("live send requires matching window identity, claim marker, and unpaused st
   const until = Math.floor(Date.now() / 1000) + 3600;
   const base = {
     alias: "G2", email: "agent-two@example.com", url: "https://gemini.google.com/u/2/agent",
-    marker: "G2-LIVE-42", fill: true, live: true, instructions: "review task",
+    marker: "G2-LIVE-42", fill: true, live: true, instructions: "review task", pauseCheck: "http://127.0.0.1:7777/probe",
     approve: false, until, liveOwner: "cloud-sat-274", liveRevision: "r1", liveUntil: until,
     window: { owner: "cloud-sat-274", revision: "r1", until, claim: "G2-LIVE-42", paused: false },
   };
   assert.equal((await runActivityScript({ cfg: base, dom })).action, "sent");
+  for (const check of [async()=>{throw Error("offline");},async()=>({status:503})]) {
+    const blocked=buildSyntheticDom({email:base.email,liveCards:[]});
+    assert.equal((await runActivityScript({cfg:base,dom:blocked,check})).action,"unverified");
+    assert.equal(blocked.document.querySelector('button[aria-label="Send message"]').clicked||0,0);
+  }
   for (const window of [
     { ...base.window, owner: "other" },
     { ...base.window, revision: "r0" },
@@ -421,6 +428,40 @@ test("live send requires matching window identity, claim marker, and unpaused st
   ]) {
     const receipt = await runActivityScript({ cfg: { ...base, window }, dom: buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] }) });
     assert.notEqual(receipt.action, "sent");
+  }
+});
+
+test("host pause endpoint tracks the physical file and retires after the attempt", async () => {
+  const dir=fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT||os.tmpdir(),"pause-"));
+  const source=fs.readFileSync(path.join(PKG_DIR,"check.sh"),"utf8").match(/const withPauseCheck=[\s\S]*?\n};/)[0];
+  const guard=new Function("http","crypto","fs",source+";return withPauseCheck;")(http,crypto,{
+    lstatSync:(file,opts)=>fs.lstatSync(path.join(dir,file),opts)
+  });
+  let endpoint;
+  await guard({fill:true},async ({pauseCheck})=>{
+    endpoint=pauseCheck;
+    assert.equal((await fetch(endpoint)).status,204);
+    fs.writeFileSync(path.join(dir,"paused"),"");
+    assert.equal((await fetch(endpoint)).status,409);
+  });
+  await assert.rejects(fetch(endpoint));
+});
+
+test("pause after composer fill prevents the actual send click on every send path", async () => {
+  for (const mode of ["live","refill","probe"]) {
+    const email = "operator@example.com", until = Date.now()/1000 + 60;
+    const dom = buildSyntheticDom({email,liveCards:[]});
+    const cfg = {alias:"G2",email,url:"https://gemini.google.com/agent",marker:"G2-LIVE-42",
+      fill:mode!=="probe",live:mode==="live",approve:false,until,instructions:"review",
+      pauseCheck:"http://127.0.0.1:7777/probe",liveOwner:"sat",liveRevision:"r",liveUntil:until,
+      window:{owner:"sat",revision:"r",until,claim:"G2-LIVE-42",paused:false}};
+    if(mode==="probe")cfg.cliProbe={tag:"health",prompt:"health"};
+    let paused=false;
+    const r = await runActivityScript({cfg,dom,onFill:()=>{paused=true;},
+      check:async()=>({status:paused?409:204})});
+    assert.ok(paused,mode);
+    assert.equal(dom.document.querySelector('button[aria-label="Send message"]').clicked||0,0,mode);
+    assert.equal(mode==="probe"?r.cliProbeAction:r.action,"paused",mode);
   }
 });
 
@@ -956,15 +997,15 @@ test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)
   assert.equal(receipt.approvalAction, "approved");
 });
 
-test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-attempt timeout", () => {
+test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-attempt timeout", async () => {
   const checkSh = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
   const match = checkSh.match(/(const runAside=[\s\S]*?\n};)/);
   assert.ok(match, "expected runAside helper in check.sh");
-  assert.match(checkSh, /const output=runAside\(\['repl',/);
+  assert.match(checkSh, /const output=await runAside\(\['repl',/);
   assert.doesNotMatch(checkSh, /timeout:330000/);
 
   const makeRunAside = (run) =>
-    new Function("run", `${match[1]}\nreturn runAside;`)(run);
+    new Function("execute","withPauseCheck", `${match[1]}\nreturn runAside;`)(async (...args)=>({stdout:run(...args)}),(cfg,invoke)=>invoke(cfg));
 
   // 1) Recovers when first attempt hits ETIMEDOUT and second succeeds.
   const calls1 = [];
@@ -977,7 +1018,7 @@ test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-atte
     }
     return "ACTIVITY_RECEIPT {\"agent\":\"G1\",\"active\":3,\"action\":\"observe\"}\n";
   });
-  const out = runAside1(["repl"],{fill:true,approveDryRun:false,cliProbe:{tag:"ping"}},"code");
+  const out = await runAside1(["repl"],{fill:true,approveDryRun:false,cliProbe:{tag:"ping"}},"code");
   assert.match(out, /ACTIVITY_RECEIPT/);
   assert.equal(calls1.length, 2);
   assert.match(calls1[0].args.at(-1), /"fill":true/);
@@ -995,7 +1036,7 @@ test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-atte
     err.code = "ETIMEDOUT";
     throw err;
   });
-  assert.throws(() => runAside2(["repl", "code"]), /ETIMEDOUT/);
+  await assert.rejects(() => runAside2(["repl", "code"]), /ETIMEDOUT/);
   assert.equal(calls2, 2);
 
   // 3) Does NOT retry on non-ETIMEDOUT errors.
@@ -1006,7 +1047,7 @@ test("check.sh retries aside repl read-only once on ETIMEDOUT with 150s per-atte
     err.code = "ENOENT";
     throw err;
   });
-  assert.throws(() => runAside3(["repl", "code"]), /Command failed/);
+  await assert.rejects(() => runAside3(["repl", "code"]), /Command failed/);
   assert.equal(calls3, 1);
 });
 

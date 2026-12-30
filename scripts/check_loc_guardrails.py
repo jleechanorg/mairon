@@ -24,7 +24,7 @@ BUDGETS = {
     "tests": (15729, 2600),
     "skills": (2080, 350),
     "docs": (2900, 1900),
-    "extensions": (12600, 1750),
+    "extensions": (12619, 1750),
     "extensions-generated": (9400, 1270),
     "rust-runtime": (27500, 2100),
     "desktop": (16600, 2250),

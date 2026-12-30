@@ -15,15 +15,33 @@ os.execvp("node",["node","--input-type=module","-",*sys.argv[1:]])
 ' "$@" <<'NODE'
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import {execFileSync as run} from 'node:child_process';
+import http from 'node:http';
+import {promisify} from 'node:util';
+import {execFile,execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
 const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
-const runAside=(args,cfg,code)=>{
- const attempt=settings=>run('aside',[...args,'var cfg='+JSON.stringify(settings)+';'+code],
-   {encoding:'utf8',timeout:150000,maxBuffer:500000,stdio:['ignore','pipe','pipe']});
- try{return attempt(cfg);}
+const execute=promisify(execFile);
+// Aside runs outside this filesystem. Retire the read-only check before retry.
+const withPauseCheck=async(settings,invoke)=>{
+ if(!settings.fill&&!settings.cliProbe)return invoke(settings);
+ const route='/'+crypto.randomUUID();
+ const server=http.createServer((req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  if(req.method!=='GET'||req.url!==route||req.headers.origin)return res.writeHead(404).end();
+  try{res.statusCode=fs.lstatSync('paused',{throwIfNoEntry:false})?409:204;}
+  catch{res.statusCode=503;}
+  res.end();
+ });
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+ try{return await invoke({...settings,pauseCheck:'http://127.0.0.1:'+server.address().port+route});}
+ finally{server.close();server.closeAllConnections();}
+};
+const runAside=async(args,cfg,code)=>{
+ const attempt=settings=>withPauseCheck(settings,async current=>(await execute('aside',
+  [...args,'var cfg='+JSON.stringify(current)+';'+code],{encoding:'utf8',timeout:150000,maxBuffer:500000})).stdout);
+ try{return await attempt(cfg);}
  catch(e){
-  if(e?.code!=='ETIMEDOUT')throw e;
+  if(e?.code!=='ETIMEDOUT'&&!(e?.killed&&e.signal==='SIGTERM'))throw e;
   // A timed-out command may already have sent a prompt or confirmed a card.
   return attempt({...cfg,fill:false,approveDryRun:true,cliProbe:null,recovery:true});
  }
@@ -126,7 +144,7 @@ for(const agent of base.agents){
     }
    }
   }
-  const output=runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
+  const output=await runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
   r=JSON.parse(row);
   if(r.agent!==agent.alias)throw Error();

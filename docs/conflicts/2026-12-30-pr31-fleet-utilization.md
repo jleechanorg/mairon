@@ -5,6 +5,7 @@ Merged main 6f4f9ecb7f6c044d2f30e4a7ae4fcce8fe17f513 into 28633798b2c181f53255e4
 ## `AGENTS.md`
 - Hunk group 1 (area budgets): **Combined** — sum independent deltas (scripts +794/+70, tests +674/+51, extensions +51/+16); retain all per-file limits.
 - Hunk group 2 (budget history): **Kept both** — both rationales and combined totals documented.
+- Hunk group 3 (surface naming): **Restored main** — exact December 29 “Surface naming” instruction at `6f4f9ecb` reinstated after independent review identified its omission; all other main/feature lines are retained except the combined budget rows and history above.
 
 ## `scripts/check_loc_guardrails.py`
 - Hunk group 1 (BUDGETS): **Combined** — same combined totals as AGENTS.md, no per-file relaxation.

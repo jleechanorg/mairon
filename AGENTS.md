@@ -36,6 +36,8 @@
 
 ## Steering cmux surfaces
 
+**Surface naming (Jeffrey, 2026-12-29):** Name every `cmux` surface by its **user-facing functionality** (plain words, optionally `· <CLI>`, e.g., `Combat Turn Order · AGY`, `First-Move Guide · Codex`, `Disk Cleanup · AGY`), never by raw PR numbers, prompt snippets, or bare CLI/shell defaults. Rename on creation and whenever a surface's focus changes.
+
 Use `/cmux-steer` for all surfaces, including `coord`. Ask `coord` to parallelize new work with existing assignments. Verify the workspace and surface, wait for an idle composer and preserve drafts. Send the instruction and explicitly press Enter once. Re-read that same surface after 5–15 seconds and record an acknowledgment as receipt only. Verify an actual task-specific action before reporting that work started. A transport receipt, queued input or unrelated spinner does not prove pickup.
 If only your exact unsent text remains, account for terminal wrapping and follow the skill’s one-Enter recovery. Check again. If ownership or submission is uncertain, report it without resending. Never press Enter on an unrelated draft, shell or approval prompt.
 

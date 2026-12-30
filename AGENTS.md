@@ -47,8 +47,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 14,368 | 2,300 |
-| `tests` | `tests/` | 15,096 | 2,600 |
+| `scripts` | `scripts/` | 14,369 | 2,300 |
+| `tests` | `tests/` | 15,106 | 2,600 |
 | `skills` | `.claude/` | 2,080 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,600 | 1,750 |
@@ -67,4 +67,4 @@ The periodic idle handoff reuses the existing allocator and journal. Budget grow
 
 The December 29 coordinator loop adds 120 test lines and 578 skill lines for duration parsing, scheduling and forecast comparisons. Both area totals track the measured sizes after separating pull request matching. The 350-line skill file cap is unchanged.
 
-December 30 completion checks and pending sender states add 69 script lines and 41 regression test lines. Both budgets track the measured totals.
+December 30 completion checks and pending sender states add 70 script lines and 51 regression test lines. Both budgets track the measured totals.

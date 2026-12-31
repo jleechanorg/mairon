@@ -112,7 +112,7 @@ for(const agent of base.agents){
    const extId=agent.extensionId||base.extensionId||null,extPath=agent.extensionPath||base.extensionPath||null;
    try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath,homeDir:process.env.HOME||null});}catch(e){console.error('tab_health_ext_id_error',agent.alias,e?.message||e);}
   }
-const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalUrl?{canonicalUrl,isQueryProbe}:{}),...(extensionId?{extensionId}:{}),approve:!process.argv.includes('--no-approve'),approveDryRun:observeOnly||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
+  const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalUrl?{canonicalUrl,isQueryProbe}:{}),...(extensionId?{extensionId}:{}),approve:!process.argv.includes('--no-approve'),approveDryRun:observeOnly||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
   const staged=agent.instructions.includes('[REFILL-LIVE ');
   const windowFile='../mairon-orch/refill-live-window.json';
   const ownerWindow=fs.existsSync(windowFile)?JSON.parse(fs.readFileSync(windowFile,"utf8")):null;
@@ -171,9 +171,9 @@ const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalU
    const thParts=repairOut.split('TAB_HEALTH_RECEIPT ');
    if(thParts.length>1){
     try{tabHealth=JSON.parse(thParts.at(-1).split('\n')[0]);}
-    catch(e){console.error('tab_health_parse_error',agent.alias,e?.message||e);tabHealth={agent:agent.alias,action:'unverified',reason:'invalid_tab_health_receipt',focusPreserved:true};}
+    catch(e){console.error('tab_health_parse_error',agent.alias,e?.message||e);tabHealth={agent:agent.alias,action:'unverified',reason:'invalid_tab_health_receipt',focusPreserved:null};}
    }else{
-    tabHealth={agent:agent.alias,action:'unverified',reason:'missing_tab_health_receipt',focusPreserved:true};
+    tabHealth={agent:agent.alias,action:'unverified',reason:'missing_tab_health_receipt',focusPreserved:null};
    }
    if(tabHealth.action==='restored'&&tabHealth.sameAccount===true&&typeof tabHealth.targetId==='string'&&tabHealth.targetId.length>0){
     ownedMap[ownedKey]=[...new Set([...ownedTargetIds,tabHealth.targetId])];
@@ -193,6 +193,7 @@ const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalU
   if(['sent','already sent','uncertain'].includes(r.cliProbeAction)){fs.writeFileSync(agent.alias+'.cli-hb',String(hourSlot));r.cliProbeVerified=false;}
   const after=before?focus():null;
   if(tabHealth&&tabHealth.focusPreserved===false)r.focusPreserved=false;
+  else if(tabHealth&&tabHealth.focusPreserved===null&&r.focusPreserved!==false)r.focusPreserved=null;
   if(before&&after){if(before!==after||!r.focusPreserved)r.focusPreserved=false;}else{r.osFocus='unavailable';}
  }catch(e){r.action='unverified';r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':'aside_probe_failed';}
  const line=JSON.stringify({time:new Date().toISOString(),...r});

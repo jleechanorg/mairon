@@ -51,7 +51,7 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | `tests` | `tests/` | 16,401 | 2,600 |
 | `skills` | `.claude/` | 2,307 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
-| `extensions` | `extensions/` except generated copies | 15,138 | 2,060 |
+| `extensions` | `extensions/` except generated copies | 15,261 | 2,060 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
 | `rust-runtime` | `mairon/runtime/`, `mairon/bus/` | 27,500 | 2,100 |
 | `desktop` | `mairon/desktop/` | 16,600 | 2,250 |
@@ -85,4 +85,4 @@ December 31 Dot submit-draft-vs-block (using CSS-aware `innerText` with `visibil
 
 December 31 Duet credit-aware nudging (`DUET-CREDIT-1005` + `DUET-CREDIT-REVIEW-4FAF` fail-closed/freshness/P0/P1 fixes) adds `credit.js`, `mairon_duet_credit.py`, credit gates in `nudge-mode.js`/`semantic-approver.js`/`mairon_fleet.py`/`mairon_cloud_sat_routine.py`, regression tests, and isolated Chromium MV3 E2E tests (`scripts` 15,617; `tests` 16,401; `extensions` 14,307 with `nudge.test.js` at 2,057 -> per-file cap 2,060).
 
-December 31 persistent Gemini Agent tab health & recovery (`GEMINI-TAB-HEALTH-1123`) adds `tab-health.mjs`, `tab-health.test.mjs`, and minimal wiring in `activity.js`, `check.sh`, and `install.sh` (`extensions` 15,138 after removing duplicate `ensurePersistentTab`, switching to `attachBrowserTab`/`closeTab`, bounded email matching, strict draft checks, and faithful Aside REPL tests; all per-file caps unchanged).
+December 31 persistent Gemini Agent tab health & recovery (`GEMINI-TAB-HEALTH-1123`) adds `tab-health.mjs`, `tab-health.test.mjs`, and minimal wiring in `activity.js`, `check.sh`, and `install.sh` (`extensions` 15,261 after removing duplicate `ensurePersistentTab`, switching to `attachBrowserTab`/`closeTab`, bounded email matching, strict draft checks, and faithful Aside REPL tests; all per-file caps unchanged).

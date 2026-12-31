@@ -245,7 +245,7 @@ if(cfg.paused){
  if(healthy){
   out={...out,action:'reused',targetId:healthy.tab.targetId,duplicates:Math.max(0,sameAccount.length-1),badgeHealth:{ok:Boolean(healthy.info.badge&&healthy.info.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...healthy.info.badge}};
  }else if(sameAccount.length>0){
-  const cand=sameAccount[0];
+  const cand=sameAccount.find(e=>owned.has(e.tab.targetId))||sameAccount[0];
   const badgeHealth={ok:Boolean(cand.info.badge&&cand.info.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...cand.info.badge};
   if(readOnly){
    out={...out,action:'observe_broken',targetId:cand.tab.targetId,reason:cand.info.reason||'unhealthy',hasDraft:cand.info.hasDraft,draftCheck:cand.info.draftCheck,badgeHealth};
@@ -265,6 +265,8 @@ if(cfg.paused){
   }
  }else if(readOnly){
   out={...out,action:'observe_missing',...(inspected.length>0?{reason:inspected[0].info.reason||'wrong_account_tab_present'}:{})};
+ }else if(inspected.length>0&&inspected.every(e=>e.info.reason==='email_mismatch')){
+  out={...out,action:'restore_aborted',reason:'email_mismatch'};
  }else if(!String(cfg.email||'').trim()){
   out={...out,action:'restore_aborted',reason:'missing_email'};
  }else if(!cfg.extensionId){
@@ -273,56 +275,71 @@ if(cfg.paused){
   out={...out,action:'restore_aborted',reason:'focus_changed',focusPreserved:false};
  }else{
   const popupUrl='chrome-extension://'+cfg.extensionId+'/popup.html';
-  let popupTab=null,popupClosed=false;
+  let popupTab=null,popupTargetId=null,popupClosed=false;
+  const prePopupIds=new Set(tabs.map(t=>t.targetId));
   try{
-   popupTab=await openTab(popupUrl,{active:false});
+   const opened=await openTab(popupUrl);
    await sleep(cfg.popupWaitMs||500);
-   const meta=await popupTab.evaluate(async()=>{
-    const m=(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.getManifest)?chrome.runtime.getManifest():{};
-    const cur=(typeof chrome!=='undefined'&&chrome.tabs&&chrome.tabs.getCurrent)?await chrome.tabs.getCurrent():null;
-    return {
-     runtimeId:(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.id)||null,
-     name:m.name||null,
-     tabActive:cur?cur.active:null
-    };
-   });
-   const liveTabs=await listBrowserTabs();
-   const popupEntry=liveTabs.find(t=>t.targetId===popupTab.targetId)||popupTab;
-   const asideInactive=popupEntry.active===false;
-   if(meta.runtimeId!==cfg.extensionId){
-    out={...out,action:'restore_aborted',reason:'popup_runtime_id_mismatch'};
-   }else if(meta.name!==cfg.extensionName){
-    out={...out,action:'restore_aborted',reason:'popup_name_mismatch'};
-   }else if(meta.tabActive!==false||!asideInactive){
-    out={...out,action:'restore_aborted',reason:'popup_not_inactive'};
-   }else if(before!==await sel()){
-    out={...out,action:'restore_aborted',reason:'focus_changed',focusPreserved:false};
+   const afterPopupTabs=await listBrowserTabs();
+   const popupAdded=afterPopupTabs.filter(t=>!prePopupIds.has(t.targetId)&&String(t.url||'').startsWith(popupUrl));
+   if(popupAdded.length===1){
+    popupTargetId=popupAdded[0].targetId;
+   }else if(opened&&typeof opened.targetId==='string'&&!prePopupIds.has(opened.targetId)){
+    popupTargetId=opened.targetId;
    }else{
-    const preCreateIds=new Set((await listBrowserTabs()).map(t=>t.targetId));
-    const created=await popupTab.evaluate((url)=>chrome.tabs.create({url,active:false}),cfg.canonicalUrl);
-    const chromeTabId=(created&&typeof created.id==='number')?created.id:null;
-    await sleep(cfg.waitMs||6900);
-    const postTabs=await listBrowserTabs();
-    const added=postTabs.filter(t=>{const n=normUrl(t.url);return !preCreateIds.has(t.targetId)&&t.targetId!==popupTab.targetId&&t.active===false&&n.base===cfg.canonicalUrl&&!n.hasQuery;});
-    if(added.length!==1){
-     out={...out,action:'restore_unverified',reason:'new_target_count_'+added.length,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true};
+    out={...out,action:'restore_aborted',reason:'popup_target_count_'+popupAdded.length};
+   }
+   if(popupTargetId){
+    popupTab=(opened&&typeof opened.evaluate==='function'&&opened.targetId===popupTargetId)?opened:await attachBrowserTab(popupTargetId);
+    const meta=await popupTab.evaluate(async()=>{
+     const m=(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.getManifest)?chrome.runtime.getManifest():{};
+     const cur=(typeof chrome!=='undefined'&&chrome.tabs&&chrome.tabs.getCurrent)?await chrome.tabs.getCurrent():null;
+     return {
+      runtimeId:(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.id)||null,
+      name:m.name||null,
+      tabActive:cur?cur.active:null
+     };
+    });
+    const popupEntry=afterPopupTabs.find(t=>t.targetId===popupTargetId)||popupTab;
+    const asideInactive=popupEntry.active===false;
+    if(meta.runtimeId!==cfg.extensionId){
+     out={...out,action:'restore_aborted',reason:'popup_runtime_id_mismatch'};
+    }else if(meta.name!==cfg.extensionName){
+     out={...out,action:'restore_aborted',reason:'popup_name_mismatch'};
+    }else if(meta.tabActive!==false||!asideInactive){
+     out={...out,action:'restore_aborted',reason:'popup_not_inactive'};
+    }else if(before!==await sel()){
+     out={...out,action:'restore_aborted',reason:'focus_changed',focusPreserved:false};
     }else{
-     const boundTargetId=added[0].targetId;
-     const newHandle=await attachBrowserTab(boundTargetId);
-     const verified=await inspectExistingTab(newHandle);
-     const badgeHealth={ok:Boolean(verified.badge&&verified.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...verified.badge};
-     if(!verified.sameAccount){
-      out={...out,action:'restore_unverified',sameAccount:false,reason:verified.reason||'identity_mismatch',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true,badgeHealth};
-     }else if(!badgeHealth.ok){
-      out={...out,action:'restore_unverified',sameAccount:true,reason:'badge_missing_after_restore',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true,badgeHealth};
+     const preCreateIds=new Set((await listBrowserTabs()).map(t=>t.targetId));
+     const created=await popupTab.evaluate((url)=>chrome.tabs.create({url,active:false}),cfg.canonicalUrl);
+     const chromeTabId=(created&&typeof created.id==='number')?created.id:null;
+     await sleep(cfg.waitMs||6900);
+     const postTabs=await listBrowserTabs();
+     const added=postTabs.filter(t=>{const n=normUrl(t.url);return !preCreateIds.has(t.targetId)&&t.targetId!==popupTargetId&&t.active===false&&n.base===cfg.canonicalUrl&&!n.hasQuery;});
+     if(added.length!==1){
+      out={...out,action:'restore_unverified',reason:'new_target_count_'+added.length,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true};
      }else{
-      out={...out,action:'restored',sameAccount:true,targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true,badgeHealth};
+      const boundTargetId=added[0].targetId;
+      const newHandle=await attachBrowserTab(boundTargetId);
+      const verified=await inspectExistingTab(newHandle);
+      const badgeHealth={ok:Boolean(verified.badge&&verified.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...verified.badge};
+      if(!verified.sameAccount){
+       out={...out,action:'restore_unverified',sameAccount:false,reason:verified.reason||'identity_mismatch',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true,badgeHealth};
+      }else if(!badgeHealth.ok){
+       out={...out,action:'restore_unverified',sameAccount:true,reason:'badge_missing_after_restore',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true,badgeHealth};
+      }else{
+       out={...out,action:'restored',sameAccount:true,targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,mutated:true,badgeHealth};
+      }
      }
     }
    }
+  }catch(err){
+   out={...out,action:'restore_aborted',reason:'popup_error',error:String(err&&err.message||err)};
   }finally{
-   if(popupTab){
-    try{await closeTab(popupTab);popupClosed=true;}catch(e){console.error('popup_close_failed',e&&e.message||e);}
+   const closeArg=popupTab||popupTargetId;
+   if(closeArg){
+    try{await closeTab(closeArg);popupClosed=true;}catch(e){console.error('popup_close_failed',e&&e.message||e);}
    }
   }
   out.popupClosed=popupClosed;

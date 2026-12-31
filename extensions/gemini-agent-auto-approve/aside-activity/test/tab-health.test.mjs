@@ -442,3 +442,108 @@ test("P1-13: check.sh persists targetId ONLY when action==='restored' and sameAc
   assert.ok(!src.includes("['restored','restore_unverified'].includes(tabHealth.action)"));
   assert.ok(src.includes("pathToFileURL"));
 });
+
+test("P1-1: 1-arg openTab(popupUrl) returning undefined is diff-bound via listBrowserTabs, attached via attachBrowserTab, closed via closeTab, and measures focusPreserved", async () => {
+  const extId = expectedIdForPath("/ext");
+  const tabsRef = { current: [{ targetId: "u1", url: "https://example.com", active: true, focusedWindow: 1 }] };
+  const counters = {};
+  const openCalls = [];
+  const h = makeFaithfulAsideHarness({ tabsRef, counters, domState: { extId } });
+  const cfg = {
+    alias: "G9",
+    canonicalUrl: "https://gemini.google.com/u/2/agent",
+    email: "dyn@example.com",
+    extensionId: extId,
+    extensionName: DEFAULT_EXTENSION_NAME,
+    badgeSelector: BADGE_SELECTOR,
+    ownedTargetIds: [],
+  };
+  const lines = [];
+  const ctx = h.ctx(cfg);
+  ctx.console = { log: (l) => lines.push(l), error: () => {} };
+  ctx.openTab = async (...args) => {
+    openCalls.push(args);
+    counters.popupOpens++;
+    tabsRef.current = [...tabsRef.current, { targetId: "diff-popup-99", url: args[0], active: false, focusedWindow: 1 }];
+    return undefined; // 1-arg openTab returning void/undefined
+  };
+  await vm.runInNewContext(`(async () => {\n${buildRepairScript()}\n})()`, ctx);
+  const r = JSON.parse(lines.find((l) => l.startsWith("TAB_HEALTH_RECEIPT ")).slice("TAB_HEALTH_RECEIPT ".length));
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0].length, 1, "must call 1-arg openTab(popupUrl)");
+  assert.equal(r.action, "restored");
+  assert.equal(r.targetId, "aside-target-g9");
+  assert.equal(r.popupClosed, true);
+  assert.equal(r.focusPreserved, true);
+  assert.equal(counters.popupCloses, 1);
+  assert.equal(tabsRef.current.some((t) => t.targetId === "diff-popup-99"), false);
+});
+
+test("P1-2: throws inside openTab / attachBrowserTab / chrome.tabs.create still emit TAB_HEALTH_RECEIPT with real popupClosed & focusPreserved", async () => {
+  const extId = expectedIdForPath("/ext");
+  const cfg = {
+    alias: "G9",
+    canonicalUrl: "https://gemini.google.com/u/2/agent",
+    email: "dyn@example.com",
+    extensionId: extId,
+    extensionName: DEFAULT_EXTENSION_NAME,
+    badgeSelector: BADGE_SELECTOR,
+    ownedTargetIds: [],
+  };
+  for (const mode of ["open_throws", "attach_throws", "create_throws"]) {
+    const tabsRef = { current: [{ targetId: "u1", url: "https://example.com", active: true, focusedWindow: 1 }] };
+    const counters = {};
+    const h = makeFaithfulAsideHarness({ tabsRef, counters, domState: { extId } });
+    const lines = [];
+    const ctx = h.ctx(cfg);
+    ctx.console = { log: (l) => lines.push(l), error: () => {} };
+    if (mode === "open_throws") {
+      ctx.openTab = async () => { throw new Error("boom_open"); };
+    } else if (mode === "attach_throws") {
+      ctx.openTab = async (url) => {
+        tabsRef.current = [...tabsRef.current, { targetId: "popup-att", url, active: false, focusedWindow: 1 }];
+        return undefined;
+      };
+      ctx.attachBrowserTab = async () => { throw new Error("boom_attach"); };
+    } else if (mode === "create_throws") {
+      ctx.openTab = async (url) => {
+        const nt = { targetId: "popup-crt", url, active: false, focusedWindow: 1 };
+        tabsRef.current = [...tabsRef.current, nt];
+        return {
+          targetId: nt.targetId,
+          active: false,
+          evaluate: async (fn, arg) => {
+            if (arg) throw new Error("boom_create");
+            return { runtimeId: extId, name: DEFAULT_EXTENSION_NAME, tabActive: false };
+          },
+        };
+      };
+    }
+    await vm.runInNewContext(`(async () => {\n${buildRepairScript()}\n})()`, ctx);
+    const row = lines.find((l) => l.startsWith("TAB_HEALTH_RECEIPT "));
+    assert.ok(row, mode);
+    const r = JSON.parse(row.slice("TAB_HEALTH_RECEIPT ".length));
+    assert.equal(r.action, "restore_aborted", mode);
+    assert.equal(r.reason, "popup_error", mode);
+    assert.equal(r.focusPreserved, true, mode);
+    assert.equal(r.popupClosed, mode !== "open_throws", mode);
+  }
+});
+
+test("P1-2/P2: check.sh does not synthesize focusPreserved:true on missing receipt; skips restore on all email_mismatch", async () => {
+  const checkSrc = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
+  assert.ok(checkSrc.includes("reason:'missing_tab_health_receipt',focusPreserved:null"));
+  assert.ok(checkSrc.includes("reason:'invalid_tab_health_receipt',focusPreserved:null"));
+  assert.ok(checkSrc.includes("  const cfg={...agent,marker,fill,cliProbe"));
+
+  const extId = expectedIdForPath("/ext");
+  const mismatchTabs = { current: [{ targetId: "other-acct", url: "https://gemini.google.com/u/2/agent", active: false, focusedWindow: 1 }] };
+  const counters = {};
+  const r = await runRepair(
+    { alias: "G9", canonicalUrl: "https://gemini.google.com/u/2/agent", email: "dyn@example.com", extensionId: extId, extensionName: DEFAULT_EXTENSION_NAME, badgeSelector: BADGE_SELECTOR, ownedTargetIds: [] },
+    makeFaithfulAsideHarness({ tabsRef: mismatchTabs, counters, domState: { extId, accountLabel: "Google Account: other@example.com" } }),
+  );
+  assert.equal(r.action, "restore_aborted");
+  assert.equal(r.reason, "email_mismatch");
+  assert.equal(counters.popupOpens, 0);
+});

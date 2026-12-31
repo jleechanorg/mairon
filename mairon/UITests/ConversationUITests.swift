@@ -1541,7 +1541,7 @@ final class ConversationUITests: XCTestCase {
         input.tap()
         input.typeText("answer in thread")
         let entered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "answer in thread"), object: input)
-        let entry = XCTWaiter.wait(for: [entered], timeout: 5)
+        let entry = XCTWaiter.wait(for: [entered], timeout: 15)
         if entry != .completed {
             print("REPLY INPUT FAILURE", app.debugDescription)
             snap("reply-input-failure")

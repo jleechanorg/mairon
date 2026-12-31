@@ -163,14 +163,13 @@ const NudgeMode = (() => {
     const tier3 = [];
     const tier4 = [];
     for (const [key, msg] of entries) {
-      const isUrl = /^https?:\/\//.test(key);
-      const isPath = key.startsWith('/');
+      const isUrl = /^https?:\/\//.test(key), isPath = key.startsWith('/'), isPrefixed = /^(?:telegram|whatsapp):/.test(key);
       if ((pk && key === pk) || (!urlOnly && targetKey && key === targetKey)) {
         tier1.push({ key, message: msg });
       } else if (urlOnly) {
         continue;
       } else if (exactMatch) {
-        if (!isUrl && !isPath && titleNorm && key === titleNorm) tier4.push({ key, message: msg });
+        if (!isUrl && !isPath && !isPrefixed && titleNorm && key === titleNorm) tier4.push({ key, message: msg });
       } else if (pk && isUrl && pk.startsWith(key + '/')) {
         tier2.push({ key, message: msg });
       } else if (isPath && pathname && (pathname === key || key === '/' || pathname.startsWith(key + '/'))) {
@@ -333,8 +332,9 @@ const NudgeMode = (() => {
       try { el.dispatchEvent({ type, ...(init || {}) }); } catch (__) {}
     }
   }
-  function setComposerText(el, text) {
+  function setComposerText(el, text, allowWrite) {
     el.focus();
+    if (typeof allowWrite === 'function' && !allowWrite()) return false;
     const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
     const expected = String(text || '').replace(/\s+/g, ' ').trim();
     // Prefer a real edit command: React/ProseMirror chat composers only enable Send for
@@ -362,6 +362,7 @@ const NudgeMode = (() => {
         }
       }
     } catch (_) { /* fall back to direct write below */ }
+    if (typeof allowWrite === 'function' && !allowWrite()) return false;
     if (isField) {
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -474,7 +475,8 @@ const NudgeMode = (() => {
         return { ok: false, reason: typed ? 'composer draft' : 'chat changed' };
       }
     }
-    try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
+    const allowWrite = () => (!pending || (composer.isConnected && pending.active())) && (typeof opts.canWrite !== 'function' || opts.canWrite());
+    try { if (setComposerText(composer, text, allowWrite) === false) { if (pending) await pending.forget(); return { ok: false, reason: 'chat changed' }; } } catch (e) { return { ok: false, reason: 'composer write failed' }; }
     const expectedText = composerText(composer);
     // The Send button may be disabled for a tick after the input event.
     const button = await whenSendEnabled(opts, 3500);

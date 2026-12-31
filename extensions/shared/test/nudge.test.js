@@ -2038,11 +2038,11 @@ test('exact-match requireAssignment, Dot URL-only, Muse root-only, TG/WA prefixe
   assert.equal(N.resolveAssignment(s, { url: 'https://web.telegram.org/?q=instinct', title: 'Other', requireAssignment: true }), null);
   assert.equal(N.resolveAssignment(s, { targetKey: 'telegram:instinct', exactMatch: true })?.key, 'telegram:instinct');
   assert.equal(N.resolveAssignment(s, { targetKey: 'whatsapp:instinct', exactMatch: true })?.key, 'whatsapp:instinct');
-  assert.equal(N.resolveAssignment(s, { targetKey: 'telegram:fake instinct', exactMatch: true }), null);
+  assert.equal(N.resolveAssignment(s, { targetKey: 'telegram:fake instinct', exactMatch: true }), null); assert.equal(N.resolveAssignment(s, { title: 'telegram:instinct', targetKey: 'telegram:telegram:instinct', exactMatch: true }), null);
   assert.equal(N.resolveAssignment(s, { url: 'https://chatgpt.com/dots/pinned?x=1', matchByExactUrlOnly: true })?.key, 'https://chatgpt.com/dots/pinned');
   assert.equal(N.resolveAssignment(s, { url: 'https://chatgpt.com/dots/unassigned', title: 'Instinct', matchByExactUrlOnly: true }), null);
   const museSrc = fs.readFileSync(path.join(SHARED_DIR, '..', 'muse-auto-approve', 'content.js'), 'utf8');
-  assert.match(museSrc, /u\.origin === 'https:\/\/muse\.ai' && u\.pathname === '\/'/);
+  const mm = museSrc.match(/function isAllowedNudgeUrl\(href\) \{[\s\S]*?\n  \}/); const museOk = (u) => vm.runInNewContext(mm[0] + '; isAllowedNudgeUrl(u)', { URL, u }); assert.deepEqual(['https://muse.ai/', 'https://muse.ai/?x=1', 'https://muse.ai/chat', 'https://muse.ai/chat/abc', 'http://muse.ai/'].map(museOk), [true, true, false, false, false]);
   const dotCfg = require(path.join(SHARED_DIR, '..', 'dot-auto-approve', 'approver.config.js'));
   assert.equal(dotCfg.requireNudgeAssignment, true);
   assert.match(fs.readFileSync(path.join(SHARED_DIR, '..', 'telegram-nudger', 'content.js'), 'utf8'), /targetKey: 'telegram:' \+ chat/);

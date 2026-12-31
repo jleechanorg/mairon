@@ -287,7 +287,6 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   assert.equal(badgeNodes[0].dataset.nudges, '1');
   if (typeof sandbox.window.__telegramNudgerCleanup === 'function') sandbox.window.__telegramNudgerCleanup();
 });
-
 test('scanAutoApprove sends AUTO_APPROVE_REPLY with (options, text) order on assigned chat permission asks', async () => {
   const phSrc = read('payment-hold.js');
   const rtSrc = read('approval-runtime.js');
@@ -303,7 +302,6 @@ test('scanAutoApprove sends AUTO_APPROVE_REPLY with (options, text) order on ass
   const localStore = { tgAutoApproveEnabled: true, tgAutoApprovedCount: 0, tgAutoApprovedIds: [] };
   const sent = [];
   const intervals = [];
-
   const comp = {
     tagName: 'DIV',
     isConnected: true,
@@ -376,12 +374,10 @@ test('scanAutoApprove sends AUTO_APPROVE_REPLY with (options, text) order on ass
   await new Promise((r) => setTimeout(r, 15));
   for (const fn of intervals) fn();
   await new Promise((r) => setTimeout(r, 50));
-
   assert.deepEqual(sent, [T.AUTO_APPROVE_REPLY]);
   assert.equal(localStore.tgAutoApprovedCount, 1);
   if (typeof sandbox.window.__telegramNudgerCleanup === 'function') sandbox.window.__telegramNudgerCleanup();
 });
-
 test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ignored and keeps badge clear of composer', async () => {
   const phSrc = read('payment-hold.js');
   const rtSrc = read('approval-runtime.js');
@@ -397,7 +393,6 @@ test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ig
   const localStore = {};
   const sent = [];
   const btnEvents = [];
-
   const comp = {
     tagName: 'DIV',
     isConnected: true,
@@ -467,7 +462,6 @@ test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ig
   sandbox.window.top = sandbox.window;
   vm.runInNewContext(phSrc + '\n' + rtSrc + '\n' + nudgeSrc + '\n' + contentSrc, sandbox);
   await new Promise((r) => setTimeout(r, 10));
-
   const res = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(res.ok, true);
   assert.equal(res.method, 'button');
@@ -520,8 +514,11 @@ test('Instinct send path blocks wrong handle & late hash switch; exact Instinct 
   for (const f of ['payment-hold.js', 'approval-runtime.js', 'nudge.js', 'content.js']) vm.runInContext(read(f), ctx);
   await new Promise((r) => setTimeout(r, 10));
   const fire = () => new Promise((r) => onMsg({ type: 'nudge-now' }, {}, r));
-  assert.equal((await fire()).ok, false); hash = '#@instinct_telegram_bot';
-  comp.focus = () => { hash = '#@other_bot'; }; assert.equal((await fire()).ok, false); assert.equal(sent.length, 0); assert.equal(Object.keys(localStore.nudgePendingSend || {}).length, 0); comp.focus = () => {}; comp.textContent = '';
+  assert.equal((await fire()).ok, false); hash = ''; assert.equal((await fire()).ok, false);
+  header = 'instinct'; hash = '#@instinct_telegram_bot'; assert.equal((await fire()).ok, false);
+  header = 'telegram:instinct'; hash = '#@other_bot'; assert.equal((await fire()).ok, false);
+  header = 'Instinct'; hash = '#@instinct_telegram_bot';
+  comp.focus = () => { hash = '#@other_bot'; }; assert.equal((await fire()).ok, false); assert.equal(comp.textContent, ''); assert.equal(sent.length, 0); assert.equal(Object.keys(localStore.nudgePendingSend || {}).length, 0); comp.focus = () => {};
   hash = '#@instinct_telegram_bot'; assert.equal((await fire()).ok, true);
   assert.equal(sent.pop(), 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.');
   header = 'Helper Bot'; hash = '#@helper_bot'; assert.equal((await fire()).ok, true);

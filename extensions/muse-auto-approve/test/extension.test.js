@@ -215,7 +215,7 @@ function findChrome() {
 const CHROME = findChrome();
 const noBrowser = !CHROME || typeof WebSocket !== "function";
 
-async function withPage(html, fn) {
+async function withPage(html, fn, pageUrl = "https://muse.ai/") {
   const profile = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "maa-chrome-"));
   const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
@@ -229,15 +229,16 @@ async function withPage(html, fn) {
     const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
     let seq = 0; const pending = new Map();
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } else if (m.method === 'Fetch.requestPaused') { send(m.params.request.url === pageUrl ? 'Fetch.fulfillRequest' : 'Fetch.failRequest', m.params.request.url === pageUrl ? { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html; charset=utf-8' }], body: Buffer.from(html).toString('base64') } : { requestId: m.params.requestId, errorReason: 'Aborted' }); } };
     const send = (method, params = {}) => new Promise((res) => { const id = ++seq; pending.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
     const evaluate = async (expression) => {
       const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (r.result && r.result.exceptionDetails) throw new Error("page error: " + JSON.stringify(r.result.exceptionDetails));
       return r.result.result.value;
     };
-    const ft = await send("Page.getFrameTree");
-    await send("Page.setDocumentContent", { frameId: ft.result.frameTree.frame.id, html });
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    await send("Page.navigate", { url: pageUrl });
+    await sleep(300);
     await fn({ evaluate });
     ws.close();
   } finally {

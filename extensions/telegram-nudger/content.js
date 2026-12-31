@@ -114,7 +114,7 @@
   const isInstinctTarget = (ctx) => curHash() === '#@instinct_telegram_bot' && String((ctx && ctx.title) || '').trim() === 'Instinct';
   const verifiedTitle = () => {
     const t = String(activeChatTitle(document) || '').trim();
-    return (t.toLowerCase() === 'instinct' && !(curHash() === '#@instinct_telegram_bot' && t === 'Instinct')) ? '' : t;
+    return (t.toLowerCase() === 'instinct' && !isInstinctTarget({ title: t })) ? '' : t;
   };
   const nudge = N.attachContentScript({
     marker: MARKER, composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, requireAssignment: true, matchByTitleOnly: true,
@@ -166,7 +166,7 @@
       return (!cur || cur !== chat) ? { allow: false, reason: 'chat changed' }
         : (N.resolveAssignment(settings, { url: '', title: cur, targetKey: 'telegram:' + cur, exactMatch: true }) ? { allow: true } : { allow: false, reason: 'chat unassigned' });
     };
-    Promise.resolve(N.sendMessage({ composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, beforeSubmit }, AUTO_APPROVE_REPLY)).then((res) => {
+    Promise.resolve(N.sendMessage({ composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, beforeSubmit, canWrite: () => beforeSubmit().allow }, AUTO_APPROVE_REPLY)).then((res) => {
       if (res && res.ok) {
         autoApprovedCount++;
         lastAutoAction = 'auto-approved ' + msg.id;

@@ -1108,7 +1108,7 @@ function stuckComposerPage(opts = {}) {
       InputEvent: function InputEvent(t) { this.type = t; },
       KeyboardEvent: function KeyboardEvent(t, init) { this.type = t; this.key = init.key; },
     });
-    const handle = mod.exports.attachContentScript({ marker: 'dot-auto-approve' });
+    const handle = mod.exports.attachContentScript({ marker: 'dot-auto-approve', ...(opts.attach || {}) });
     await page.settle();
     return {
       invalidate: () => { delete chrome.runtime.id; },
@@ -2031,7 +2031,7 @@ test('P1#1b: attachContentScript skips checkCredit and backs off when non-owned 
   }
 });
 
-test('exact-match requireAssignment, Dot URL-only, Muse root-only, TG/WA prefixed keys, recipient recheck', () => {
+test('exact-match requireAssignment, Dot URL-only, Muse root-only, TG/WA prefixed keys, recipient recheck', async () => {
   const s = { assignments: { Instinct: 'x', 'telegram:instinct': 'y', 'whatsapp:instinct': 'w', 'https://chatgpt.com/dots/pinned': 'd' } };
   assert.equal(N.resolveAssignment(s, { title: 'Instinct', matchByTitleOnly: true })?.key, 'instinct');
   assert.equal(N.resolveAssignment(s, { title: 'Fake Instinct', matchByTitleOnly: true }), null);
@@ -2041,6 +2041,8 @@ test('exact-match requireAssignment, Dot URL-only, Muse root-only, TG/WA prefixe
   assert.equal(N.resolveAssignment(s, { targetKey: 'telegram:fake instinct', exactMatch: true }), null); assert.equal(N.resolveAssignment(s, { title: 'telegram:instinct', targetKey: 'telegram:telegram:instinct', exactMatch: true }), null);
   assert.equal(N.resolveAssignment(s, { url: 'https://chatgpt.com/dots/pinned?x=1', matchByExactUrlOnly: true })?.key, 'https://chatgpt.com/dots/pinned');
   assert.equal(N.resolveAssignment(s, { url: 'https://chatgpt.com/dots/unassigned', title: 'Instinct', matchByExactUrlOnly: true }), null);
+  assert.equal(N.resolveAssignment({ assignments: { 'whatsapp:instinct': 'w' } }, { title: 'Instinct', url: 'https://web.whatsapp.com/whatsapp:instinct' }), null); assert.equal(N.resolveAssignment({ assignments: { 'telegram:instinct': 'y' } }, { title: 'telegram:instinct', url: 'https://web.telegram.org/k/#telegram:instinct' }), null);
+  const dp = stuckComposerPage({ sync: { nudgeAssignments: { 'https://chatgpt.com/dots/pinned': 'd' } }, attach: { requireAssignment: true, matchByExactUrlOnly: true } }); dp.url = 'https://chatgpt.com/dots/unassigned'; const dt = await dp.mount(); await dt.after(25); assert.equal(dp.sent.length, 0); assert.equal((await dt.sendNow()).ok, false); assert.equal(dp.sent.length, 0); dt.stop();
   const museSrc = fs.readFileSync(path.join(SHARED_DIR, '..', 'muse-auto-approve', 'content.js'), 'utf8');
   const mm = museSrc.match(/function isAllowedNudgeUrl\(href\) \{[\s\S]*?\n  \}/); const museOk = (u) => vm.runInNewContext(mm[0] + '; isAllowedNudgeUrl(u)', { URL, u }); assert.deepEqual(['https://muse.ai/', 'https://muse.ai/?x=1', 'https://muse.ai/chat', 'https://muse.ai/chat/abc', 'http://muse.ai/'].map(museOk), [true, true, false, false, false]);
   const dotCfg = require(path.join(SHARED_DIR, '..', 'dot-auto-approve', 'approver.config.js'));

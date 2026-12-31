@@ -164,7 +164,7 @@
     const beforeSubmit = () => {
       const cur = verifiedTitle();
       return (!cur || cur !== chat) ? { allow: false, reason: 'chat changed' }
-        : (N.resolveAssignment(settings, { url: '', title: cur, targetKey: 'telegram:' + cur, exactMatch: true }) ? { allow: true } : { allow: false, reason: 'chat unassigned' });
+        : (N.resolveAssignment(settings, { url: '', title: cur, targetKey: 'telegram:' + cur, exactMatch: true }) ? { allow: true } : { allow: false, reason: 'chat changed' });
     };
     Promise.resolve(N.sendMessage({ composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, beforeSubmit, canWrite: () => beforeSubmit().allow }, AUTO_APPROVE_REPLY)).then((res) => {
       if (res && res.ok) {

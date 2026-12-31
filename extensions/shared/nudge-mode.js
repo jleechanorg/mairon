@@ -174,9 +174,9 @@ const NudgeMode = (() => {
         tier2.push({ key, message: msg });
       } else if (isPath && pathname && (pathname === key || key === '/' || pathname.startsWith(key + '/'))) {
         tier3.push({ key, message: msg });
-      } else if (!isUrl && !isPath && hrefLower && hrefLower.includes(key)) {
+      } else if (!isUrl && !isPath && !isPrefixed && hrefLower && hrefLower.includes(key)) {
         tier3.push({ key, message: msg });
-      } else if (!isUrl && !isPath && titleLower && titleLower.includes(key)) {
+      } else if (!isUrl && !isPath && !isPrefixed && titleLower && titleLower.includes(key)) {
         tier4.push({ key, message: msg });
       }
     }
@@ -333,36 +333,28 @@ const NudgeMode = (() => {
     }
   }
   function setComposerText(el, text, allowWrite) {
+    const emptyBefore = !composerText(el), can = () => typeof allowWrite !== 'function' || allowWrite();
     el.focus();
-    if (typeof allowWrite === 'function' && !allowWrite()) return false;
+    if (!can() || (emptyBefore && composerText(el))) return false;
     const isField = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT';
     const expected = String(text || '').replace(/\s+/g, ' ').trim();
-    // Prefer a real edit command: React/ProseMirror chat composers only enable Send for
-    // real text insertion (execCommand), not for a plain value/textContent write.
     try {
       if (isField) {
         const prev = el.value;
         if (typeof document.execCommand === 'function') {
-          el.select && el.select();
-          if (document.execCommand('insertText', false, text)) {
-            if (el.value !== prev || el.value === text) {
-              el.dispatchEvent(new Event('input', { bubbles: true }));
-              el.dispatchEvent(new Event('change', { bubbles: true }));
-              return;
-            }
+          el.select && el.select(); if (!can()) return false;
+          if (document.execCommand('insertText', false, text) && (el.value !== prev || el.value === text)) {
+            el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return;
           }
         }
       } else {
-        placeCaretAtEnd(el);
-        if (typeof document.execCommand === 'function') {
-          if (document.execCommand('insertText', false, text)) {
-            const after = composerText(el);
-            if (after.length > 0 && (!expected || after.includes(expected))) return;
-          }
+        placeCaretAtEnd(el); if (!can()) return false;
+        if (typeof document.execCommand === 'function' && document.execCommand('insertText', false, text)) {
+          const after = composerText(el); if (after.length > 0 && (!expected || after.includes(expected))) return;
         }
       }
     } catch (_) { /* fall back to direct write below */ }
-    if (typeof allowWrite === 'function' && !allowWrite()) return false;
+    if (!can()) return false;
     if (isField) {
       const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -475,7 +467,7 @@ const NudgeMode = (() => {
         return { ok: false, reason: typed ? 'composer draft' : 'chat changed' };
       }
     }
-    const allowWrite = () => (!pending || (composer.isConnected && pending.active())) && (typeof opts.canWrite !== 'function' || opts.canWrite());
+    const allowWrite = () => composer.isConnected && (!pending || pending.active()) && (typeof opts.canWrite !== 'function' || opts.canWrite());
     try { if (setComposerText(composer, text, allowWrite) === false) { if (pending) await pending.forget(); return { ok: false, reason: 'chat changed' }; } } catch (e) { return { ok: false, reason: 'composer write failed' }; }
     const expectedText = composerText(composer);
     // The Send button may be disabled for a tick after the input event.

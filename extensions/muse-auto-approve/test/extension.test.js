@@ -228,17 +228,19 @@ async function withPage(html, fn, pageUrl = "https://muse.ai/") {
     const targets = await (await fetch("http://127.0.0.1:" + port + "/json")).json();
     const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-    let seq = 0; const pending = new Map();
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } else if (m.method === 'Fetch.requestPaused') { send(m.params.request.url === pageUrl ? 'Fetch.fulfillRequest' : 'Fetch.failRequest', m.params.request.url === pageUrl ? { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html; charset=utf-8' }], body: Buffer.from(html).toString('base64') } : { requestId: m.params.requestId, errorReason: 'Aborted' }); } };
+    let seq = 0, onLoad = null; const pending = new Map();
+    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } else if (m.method === 'Page.loadEventFired' && onLoad) { onLoad(); onLoad = null; } else if (m.method === 'Fetch.requestPaused') { send(m.params.request.url === pageUrl ? 'Fetch.fulfillRequest' : 'Fetch.failRequest', m.params.request.url === pageUrl ? { requestId: m.params.requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/html; charset=utf-8' }], body: Buffer.from(html).toString('base64') } : { requestId: m.params.requestId, errorReason: 'Aborted' }); } };
     const send = (method, params = {}) => new Promise((res) => { const id = ++seq; pending.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
     const evaluate = async (expression) => {
       const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (r.result && r.result.exceptionDetails) throw new Error("page error: " + JSON.stringify(r.result.exceptionDetails));
       return r.result.result.value;
     };
+    const loaded = new Promise((res) => { onLoad = res; setTimeout(res, 5000); });
+    await send("Page.enable");
     await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     await send("Page.navigate", { url: pageUrl });
-    await sleep(300);
+    await loaded;
     await fn({ evaluate });
     ws.close();
   } finally {
@@ -411,7 +413,7 @@ test("popup.html loads shared.js and popup.js with valid closing script tags", (
 });
 
 test("browser: nudge sends the message into the chat composer with no toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000, nudgeLastAtByKey: { "https://muse.ai": Date.now() - 120000 } } })
     .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
   await withPage(html, async ({ evaluate }) => {
@@ -420,7 +422,6 @@ test("browser: nudge sends the message into the chat composer with no toast", { 
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
     assert.equal(sent[0], "Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.");
-
   });
 });
 

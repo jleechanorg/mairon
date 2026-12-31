@@ -629,3 +629,20 @@ test("P1-2: outer try/catch guarantees TAB_HEALTH_RECEIPT on throws in sel, list
     }
   }
 });
+
+test("P1: buildRepairScript double-escapes email regex metacharacters and rejects spoofed emails", () => {
+  const script = buildRepairScript();
+  const expectedLine = "const escaped=email.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&');";
+  assert.ok(script.includes(expectedLine), `rendered script missing expected regex line: ${expectedLine}`);
+  const match = script.match(/const escaped=email\.replace\([^;]+;/);
+  assert.ok(match, "escaped assignment must exist in rendered script");
+  const testEmail = new Function("email", "label", `
+    ${match[0]}
+    const re=new RegExp('(^|[^A-Za-z0-9._%+-])'+escaped+'($|[^A-Za-z0-9.-])','i');
+    return re.test(String(label||''));
+  `);
+  assert.equal(testEmail("a.b+tag@example.com", "Google Account: User (a.b+tag@example.com)"), true);
+  assert.equal(testEmail("a.b+tag@example.com", "Google Account: User (aXb+tag@example.com)"), false);
+  assert.equal(testEmail("a.b+tag@example.com", "Google Account: User (a.b+tag@exampleXcom)"), false);
+  assert.equal(testEmail("dyn@example.com", "Google Account: User (dyn@exampleXcom)"), false);
+});

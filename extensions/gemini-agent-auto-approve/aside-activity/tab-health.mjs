@@ -191,7 +191,7 @@ var inspectExistingTab=async(t)=>{
   const email=String(c.email||'').trim();
   let hasEmail=false;
   if(email){
-   const escaped=email.replace(/[.*+?^\${}()|[\]\\]/g,'\\$&');
+   const escaped=email.replace(/[.*+?^\${}()|[\\]\\\\]/g,'\\\\$&');
    const re=new RegExp('(^|[^A-Za-z0-9._%+-])'+escaped+'($|[^A-Za-z0-9.-])','i');
    hasEmail=[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>re.test(String(e.ariaLabel||'')));
   }
@@ -353,7 +353,7 @@ try{
         const remaining=await listBrowserTabs();
         popupClosed=!remaining.some(t=>t.targetId===popupTargetId);
        }else{
-        popupClosed=true;
+        popupClosed=false;
        }
       }catch(e){
        popupClosed=false;
@@ -372,7 +372,7 @@ try{
 }
 var after=await safeSel();
 if(before===null||after===null){
- out.focusPreserved=null;
+ if(out.focusPreserved!==false)out.focusPreserved=null;
 }else{
  out.focusPreserved=(before===after)&&out.focusPreserved!==false;
 }

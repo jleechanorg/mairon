@@ -141,15 +141,24 @@ def paused(root, obj):
     )
 
 
-def admit(root, row, now, *, journal_count=None):
+def admit(root, row, now, *, journal_count=None, duet_credit=None):
     """Bind the sender to this window before the journal append under its lock."""
     from mairon_fleet_archive import _bytes, _exclusive
 
     obj = anchor(root)
     if not obj["anchor"] <= now < end(root, obj) or paused(root, obj) or row["seat"] not in obj["seats"]:
         raise ValueError("inactive sender or seat")
-    if row["seat"] == "Duet" and (root / "p0.json").exists() and read(root / "p0.json").get("duet_dispatch_hold"):
-        raise ValueError("Duet dispatch held")
+    if row["seat"] == "Duet":
+        if (root / "p0.json").exists() and read(root / "p0.json").get("duet_dispatch_hold"):
+            raise ValueError("Duet dispatch held")
+        probe = duet_credit
+        if probe is None and (root / "duet-credit.json").exists():
+            probe = read(root / "duet-credit.json")
+        if probe is not None:
+            import mairon_duet_credit
+            decision = mairon_duet_credit.evaluate_credit({**probe, "held": False, "automatic": True})
+            if not decision["allow"]:
+                raise ValueError(f"Duet credit denied: {decision['reason']}")
     proof = {**identity(obj), **{k: row[k] for k in ("attempt", "seat", "target", "job")}}
     directory = archive(root, obj)
     path = directory / f"claim-{row['attempt']}.json"

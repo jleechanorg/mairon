@@ -115,3 +115,12 @@ class DuetCreditContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DuetSeatStateTests(unittest.TestCase):
+    def test_exhausted_maps_to_held_without_rewriting_human_hold(self):
+        self.assertEqual(credit.duet_seat_state(BASE, held=False), "held")
+        self.assertEqual(credit.duet_seat_state(patch(spentCents=49499, planFallback=False), held=True), "held")
+        self.assertEqual(credit.duet_seat_state(patch(spentCents=49499, planFallback=False), held=False), "idle")
+        self.assertEqual(credit.duet_seat_state(patch(sameAccount=False), held=False), "unknown")
+        self.assertEqual(credit.duet_seat_state(None, held=False), "unknown")

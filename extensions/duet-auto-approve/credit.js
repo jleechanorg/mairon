@@ -126,6 +126,8 @@ const DuetCredit = (() => {
         chrome.runtime.sendMessage({ type: CHECK_MESSAGE, ...(payload || {}) }, (res) => {
           const err = chrome.runtime && chrome.runtime.lastError;
           if (err || !res || typeof res !== 'object') return resolve({ allow: false, reason: 'unknown' });
+          if (res.fresh === false) return resolve({ allow: false, reason: typeof res.reason === 'string' ? res.reason : 'unknown' });
+          if (typeof res.ageSeconds === 'number' && !isValidAge(res.ageSeconds)) return resolve({ allow: false, reason: 'unknown' });
           resolve({ allow: res.allow === true, reason: typeof res.reason === 'string' ? res.reason : 'unknown' });
         });
       } catch (_) {
@@ -192,38 +194,35 @@ const DuetCredit = (() => {
     return results && results[0] && results[0].result ? results[0].result : null;
   }
 
-  // Request-bound MV3 background reader: reuses an existing usage tab or opens a
-  // single inactive tab, verifies official URL + section + identity, and closes
-  // ONLY a tab it created.
+  // Request-bound MV3 background reader: ALWAYS performs a fresh independent load
+  // in a new inactive usage tab (never reuses a stale open usage tab DOM), observes
+  // the official redirect, requires the exact section and same account/workspace,
+  // enforces ageSeconds < MAX_AGE_SECONDS, and closes only the tab it created.
   async function probeCreditBackground(msg) {
     const enabled = msg && typeof msg.enabled === 'boolean' ? msg.enabled : true;
     const held = !!(msg && msg.held === true);
     const automatic = msg && msg.automatic === false ? false : true;
-    if (held) return { allow: false, reason: 'held' };
-    if (automatic && !enabled) return { allow: false, reason: 'paused' };
+    if (held) return { allow: false, reason: 'held', fresh: false };
+    if (automatic && !enabled) return { allow: false, reason: 'paused', fresh: false };
     const expectedId = msg && msg.identity ? msg.identity : null;
-    const observedAt = Date.now();
+    const loadStartedAt = Date.now();
     let createdTabId = null;
     try {
-      const tabs = await chrome.tabs.query({});
-      let usageTab = tabs.find((t) => isAllowedUsageUrl(t.url || ''));
-      if (!usageTab) {
-        const created = await chrome.tabs.create({ url: USAGE_URL, active: false });
-        createdTabId = created.id;
-        const ok = await waitTabComplete(createdTabId, 10000);
-        if (!ok) return { allow: false, reason: 'unknown' };
-        usageTab = await chrome.tabs.get(createdTabId);
-      }
+      const created = await chrome.tabs.create({ url: USAGE_URL, active: false });
+      createdTabId = created.id;
+      const ok = await waitTabComplete(createdTabId, 10000);
+      if (!ok) return { allow: false, reason: 'unknown', fresh: false };
+      const usageTab = await chrome.tabs.get(createdTabId);
       if (!usageTab || !isAllowedUsageUrl(usageTab.url || '')) {
-        return { allow: false, reason: 'unknown' };
+        return { allow: false, reason: 'unknown', fresh: false };
       }
       const snap = await readUsageInTab(usageTab.id);
-      if (!snap || !isAllowedUsageUrl(snap.url)) return { allow: false, reason: 'unknown' };
+      if (!snap || !isAllowedUsageUrl(snap.url)) return { allow: false, reason: 'unknown', fresh: false };
       const parsed = parseUsageSection(snap.sectionText);
-      if (!parsed.found) return { allow: false, reason: 'unknown' };
+      if (!parsed.found) return { allow: false, reason: 'unknown', fresh: false };
       const sameAccount = expectedId ? sameIdentity(expectedId, snap.identity) : false;
-      const ageSeconds = Math.max(0, (Date.now() - observedAt) / 1000);
-      return evaluateCredit({
+      const ageSeconds = (Date.now() - loadStartedAt) / 1000;
+      const decision = evaluateCredit({
         enabled,
         held,
         automatic,
@@ -234,8 +233,9 @@ const DuetCredit = (() => {
         capCents: DEFAULT_CAP_CENTS,
         planFallback: parsed.planFallback,
       });
+      return { ...decision, ageSeconds, fresh: isValidAge(ageSeconds) };
     } catch (_) {
-      return { allow: false, reason: 'unknown' };
+      return { allow: false, reason: 'unknown', fresh: false };
     } finally {
       if (createdTabId !== null) {
         try { await chrome.tabs.remove(createdTabId); } catch (_) {}

@@ -504,3 +504,29 @@ class ComparisonRoutineTests(unittest.TestCase):
             state = self.offer(feed)
         self.assertEqual(state["idle_work"],{})
         self.assertEqual(state["unconsumed_jobs"],1)
+
+    def test_duet_credit_exhausted_or_unknown_blocks_duet_and_keeps_other_worker(self):
+        import mairon_fleet as fleet
+        self.scheduled(G1="IDLE", Duet="IDLE")
+        now = dt.datetime.now(dt.timezone.utc)
+        routine.renew_anchor(self.root, now)
+        (self.root / "p0.json").write_text(json.dumps({"duet_dispatch_hold": False}))
+        # Exhausted probe -> Duet admission denied without rewriting p0.json.
+        (self.root / "duet-credit.json").write_text(json.dumps({
+            "enabled": True, "held": False, "automatic": True, "sameAccount": True,
+            "ageSeconds": 0, "spentCents": 50000, "grantCents": 50000, "capCents": 49500, "planFallback": True,
+        }))
+        with self.assertRaisesRegex(ValueError, "Duet credit denied: exhausted"):
+            fleet.admit(self.root, dict(seat="Duet", attempt=1, job="a", target="b"), int(now.timestamp()))
+        self.assertFalse(json.loads((self.root / "p0.json").read_text())["duet_dispatch_hold"])
+        # Stale probe -> unknown at admit.
+        with self.assertRaisesRegex(ValueError, "Duet credit denied: unknown"):
+            fleet.admit(
+                self.root,
+                dict(seat="Duet", attempt=1, job="a", target="b"),
+                int(now.timestamp()),
+                duet_credit={
+                    "enabled": True, "held": False, "automatic": True, "sameAccount": True,
+                    "ageSeconds": 60, "spentCents": 0, "grantCents": 50000, "capCents": 49500, "planFallback": False,
+                },
+            )

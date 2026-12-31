@@ -488,8 +488,12 @@ def main() -> int:
                 if kind in ("idle","busy") and not (active and fleet.slot(obj,clock) <= rec.get("observed",-1) <= clock):
                     kind = "unknown"
                 observed[seat] = kind
-            if "Duet" in observed and _load(ORCH / "p0.json").get("duet_dispatch_hold"):
-                observed["Duet"] = "held"
+            if "Duet" in observed:
+                if _load(ORCH / "p0.json").get("duet_dispatch_hold"):
+                    observed["Duet"] = "held"
+                elif observed["Duet"] == "idle" and (ORCH / "duet-credit.json").exists():
+                    import mairon_duet_credit
+                    observed["Duet"] = mairon_duet_credit.duet_seat_state(_load(ORCH / "duet-credit.json"), held=False)
             dots = {"jlc-mini","jlc-wa","TestDot"}.intersection(observed)
             if active and any(observed[s] in ("idle", "unknown") for s in dots):
                 try:

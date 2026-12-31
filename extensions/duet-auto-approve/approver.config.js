@@ -20,4 +20,5 @@ module.exports = {
   allowedOrigins: ['https://claude.ai'],
   allowedPathPattern: /^\/duet\/?$/i,
   composerSelectors: ['textarea[aria-label="Message Claude Duet"]'],
+  creditCheck: true,
 };

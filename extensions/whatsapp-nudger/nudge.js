@@ -462,6 +462,11 @@ const NudgeMode = (() => {
       // Wait for the button first, so the one attempt is only used when we are about to press.
       const button = await whenSendEnabled(opts, 3500);
       if (!unchanged()) return draft;
+      if (typeof opts.beforeSubmit === 'function') {
+        const gate = await opts.beforeSubmit({ composer, button, recovery: true });
+        if (!gate || gate.allow !== true) return { ok: false, reason: (gate && gate.reason) || 'unknown', recovered: true };
+        if (!unchanged()) return draft;
+      }
       const claimed = await pending.claim(leftover);
       if (!claimed) return draft;
       if (!claimed.ok) return { ok: false, reason: 'stuck composer' };
@@ -479,7 +484,16 @@ const NudgeMode = (() => {
     }
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
     // The Send button may be disabled for a tick after the input event.
-    return submitComposer(composer, await whenSendEnabled(opts, 3500), opts, () => true);
+    const button = await whenSendEnabled(opts, 3500);
+    if (typeof opts.beforeSubmit === 'function') {
+      const gate = await opts.beforeSubmit({ composer, button, recovery: false });
+      if (!gate || gate.allow !== true) {
+        if (pending) await pending.forget();
+        return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+      }
+    }
+    const stillActive = () => !pending || (composer.isConnected && pending.active());
+    return submitComposer(composer, button, opts, stillActive);
   }
 
   // Submit what is in the composer, Send button first. Recovery passes mayPress, checked right
@@ -660,12 +674,50 @@ const NudgeMode = (() => {
       return !!composer && ownsText(pk, composerText(composer));
     }
 
+    async function runCreditCheck(automatic, ctx, pk) {
+      if (typeof opts.checkCredit !== 'function') return { allow: true, reason: 'available' };
+      try {
+        const res = await opts.checkCredit({ automatic: automatic !== false, enabled: !!settings.enabled, ctx, pk });
+        if (res && res.allow === true) return { allow: true, reason: res.reason || 'available' };
+        return { allow: false, reason: (res && typeof res.reason === 'string' && res.reason) || 'unknown' };
+      } catch (_) {
+        return { allow: false, reason: 'unknown' };
+      }
+    }
+
+    function withSendLock(pk, fn) {
+      if (typeof opts.checkCredit !== 'function') return fn();
+      const locks = typeof navigator !== 'undefined' && navigator.locks;
+      return locks ? locks.request('nudge-send:' + (pk || 'default'), fn) : fn();
+    }
+
     // One nudge for this chat: send the text, or submit our own leftover instead.
     async function sendNudge(ctx, pk, text, automatic) {
       warnStaleContext();
       if (sending) return { ok: false, reason: 'send in progress' };
       sending = true;
       try {
+        return await withSendLock(pk, async () => {
+          const isAuto = automatic !== false;
+          if (isAuto && !settings.enabled) return { ok: false, reason: 'paused' };
+          if (isAuto && pk && typeof opts.checkCredit === 'function') {
+            try {
+              const rawLocal = await store.local.get({ [KEYS.lastAt]: 0, [KEYS.lastAtByKey]: {} });
+              const freshMap = sanitizeLastAtMap(rawLocal && rawLocal[KEYS.lastAtByKey]);
+              const freshLast = (hasOwn(freshMap, pk) ? Number(freshMap[pk]) : 0) || 0;
+              if (freshLast > 0) lastAtByKey = freshMap;
+              if (!due(settings, freshLast || readLastAt(pk), Date.now()) && !recoveryDue(currentContext(), pk)) {
+                return { ok: false, reason: 'not due' };
+              }
+            } catch (_) {}
+          }
+          const preCheck = await runCreditCheck(isAuto, currentContext(), pk);
+          if (!preCheck.allow) return { ok: false, reason: preCheck.reason };
+          const curAfterPre = currentContext();
+          if (activePageKey(curAfterPre) !== pk || !urlAllowed(curAfterPre)) {
+            return { ok: false, reason: 'chat changed' };
+          }
+          if (isAuto && !settings.enabled) return { ok: false, reason: 'paused' };
         const pending = {
           owns: (leftover) => ownsText(pk, leftover),
           claim: async (leftover) => {
@@ -686,16 +738,27 @@ const NudgeMode = (() => {
             try { await updatePending((map) => { map[pk] = { text: value, at: Date.now(), attempts: 1 }; }); } catch (_) {}
           },
           forget: () => forgetPending(pk),
-          active: () => activePageKey(currentContext()) === pk && (!automatic || settings.enabled),
+          active: () => {
+            const c = currentContext();
+            return activePageKey(c) === pk && urlAllowed(c) && (!isAuto || settings.enabled);
+          },
         };
-        const result = await sendMessage({ ...ctx, pending }, text);
+        const beforeSubmit = async () => {
+          const c = currentContext();
+          if (activePageKey(c) !== pk || !urlAllowed(c)) return { allow: false, reason: 'chat changed' };
+          if (isAuto && !settings.enabled) return { allow: false, reason: 'paused' };
+          return runCreditCheck(isAuto, c, pk);
+        };
+        const result = await sendMessage({ ...ctx, pending, beforeSubmit }, text);
         if (result.ok) {
           await forgetPending(pk);
           await recordSent(pk);
+          writeLastAt(pk, Date.now());
         }
         const left = livePendingFor(pk);
         if (left && !result.ok && result.reason === 'send not confirmed') heldAt = left.at;
         return result;
+        });
       } finally { sending = false; }
     }
 
@@ -724,7 +787,7 @@ const NudgeMode = (() => {
           if (result.ok) writeLastAt(pk, Date.now());
         }).catch(() => {});
       } else if (due(settings, currentLast, Date.now())) {
-        writeLastAt(pk, Date.now());
+        if (typeof opts.checkCredit !== 'function') writeLastAt(pk, Date.now());
         if (recoveryWaiting(ctx, pk)) return; // the leftover is this interval's nudge
         // No visible toast: the sent message itself (in the chat) is the feedback.
         sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk }), true).catch(() => {});
@@ -788,7 +851,7 @@ const NudgeMode = (() => {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }
-        sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk })).then((result) => {
+        sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk }), false).then((result) => {
           if (result.ok) writeLastAt(pk, Date.now());
           sendResponse({ ok: result.ok, method: result.method || null, reason: result.reason || null, recovered: !!result.recovered });
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));

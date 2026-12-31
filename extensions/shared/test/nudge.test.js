@@ -1622,3 +1622,174 @@ test('invalidated extension context warns only once without changing timer or di
   assert.equal(page.clicks + page.enters, 0);
   mounted.stop();
 });
+
+test('credit check: denies before typing without advancing lastAt or saving pending', async () => {
+  const page = stuckComposerPage();
+  let calls = 0;
+  // Pass checkCredit via mount options if supported; verify direct attachContentScript contract too.
+  let savedPending = null;
+  let lastAtWrites = 0;
+  const origSet = globalThis.chrome;
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: 'Keep going' };
+  const localStore = { nudgeLastAt: 10_000_000, nudgeLastAtByKey: { 'https://claude.ai/duet': 10_000_000 } };
+  const mk = (obj, onSet) => ({
+    get: (q, cb) => {
+      const out = typeof q === 'object' && q ? { ...q } : {};
+      for (const k of Object.keys(obj)) out[k] = obj[k];
+      if (cb) { cb(out); return; }
+      return Promise.resolve(out);
+    },
+    set: (o, cb) => { Object.assign(obj, o); if (onSet) onSet(o); if (cb) cb(); return Promise.resolve(); },
+  });
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const savedChrome = globalThis.chrome;
+  const savedNow = Date.now;
+  let clicks = 0;
+  const ta = {
+    tagName: 'TEXTAREA', value: '', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {}, dispatchEvent() {},
+  };
+  const btn = {
+    tagName: 'BUTTON', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 40, height: 24 }),
+    click() { clicks++; },
+  };
+  globalThis.window = { location: { href: 'https://claude.ai/duet' } };
+  globalThis.document = {
+    title: 'Duet',
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+    getElementById: () => null,
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  globalThis.chrome = {
+    runtime: { id: 'test', onMessage: { addListener() {}, removeListener() {} } },
+    storage: {
+      sync: mk(syncStore),
+      local: mk(localStore, (o) => {
+        if ('nudgePendingSend' in o) savedPending = o.nudgePendingSend;
+        if ('nudgeLastAt' in o || 'nudgeLastAtByKey' in o) lastAtWrites++;
+      }),
+      onChanged: { addListener() {} },
+    },
+  };
+  Date.now = () => 10_000_000 + 25 * 60 * 1000;
+  try {
+    const h = NudgeMode.attachContentScript({
+      marker: 'duet-test',
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      checkCredit: async () => { calls++; return { allow: false, reason: 'exhausted' }; },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    h.check();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(calls >= 1, 'checkCredit must be called');
+    assert.equal(ta.value, '');
+    assert.equal(clicks, 0);
+    assert.equal(lastAtWrites, 0);
+    assert.equal(savedPending, null);
+    h.stop();
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+    globalThis.chrome = savedChrome;
+    Date.now = savedNow;
+  }
+  assert.ok(page);
+});
+
+test('credit check: denial after typing stops submit and preserves draft without pending retry', async () => {
+  const savedDoc = globalThis.document;
+  const savedGCS = globalThis.getComputedStyle;
+  let clicks = 0;
+  let enters = 0;
+  let forgot = false;
+  const ta = {
+    tagName: 'TEXTAREA', value: '', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {},
+    dispatchEvent(evt) { if (evt && evt.type === 'keydown' && evt.key === 'Enter') enters++; },
+  };
+  const btn = {
+    tagName: 'BUTTON', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 40, height: 24 }),
+    click() { clicks++; },
+  };
+  globalThis.document = {
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+    execCommand: (_cmd, _ui, val) => { ta.value = val; return true; },
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  let checks = 0;
+  try {
+    const result = await NudgeMode.sendMessage({
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      beforeSubmit: async () => { checks++; return { allow: false, reason: 'exhausted' }; },
+      pending: {
+        owns: () => false,
+        claim: async () => ({ ok: true }),
+        save: async () => {},
+        forget: async () => { forgot = true; },
+        active: () => true,
+      },
+    }, 'draft text');
+    assert.equal(checks, 1);
+    assert.deepEqual(result, { ok: false, reason: 'exhausted' });
+    assert.equal(clicks, 0);
+    assert.equal(enters, 0);
+    assert.equal(forgot, true);
+    assert.equal(ta.value, 'draft text');
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.getComputedStyle = savedGCS;
+  }
+});
+
+test('credit check: manual Send now passes automatic=false and still requires credit', async () => {
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const savedChrome = globalThis.chrome;
+  const savedGCS = globalThis.getComputedStyle;
+  let listener = null;
+  const seen = [];
+  const syncStore = { nudgeEnabled: false, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: 'Keep going' };
+  const localStore = {};
+  const mk = (obj) => ({
+    get: (q, cb) => {
+      const out = typeof q === 'object' && q ? { ...q } : {};
+      for (const k of Object.keys(obj)) out[k] = obj[k];
+      if (cb) { cb(out); return; }
+      return Promise.resolve(out);
+    },
+    set: (o, cb) => { Object.assign(obj, o); if (cb) cb(); return Promise.resolve(); },
+  });
+  globalThis.window = { location: { href: 'https://claude.ai/duet' } };
+  globalThis.document = { title: 'Duet', querySelectorAll: () => [], getElementById: () => null };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  globalThis.chrome = {
+    runtime: { id: 'test', onMessage: { addListener(fn) { listener = fn; }, removeListener() {} } },
+    storage: { sync: mk(syncStore), local: mk(localStore), onChanged: { addListener() {} } },
+  };
+  try {
+    const h = NudgeMode.attachContentScript({
+      marker: 'duet-test',
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      checkCredit: async (info) => { seen.push(info.automatic); return { allow: false, reason: 'exhausted' }; },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const res = await new Promise((resolve) => listener({ type: NudgeMode.SEND_NOW_TYPE }, {}, resolve));
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'exhausted');
+    assert.equal(seen[0], false);
+    h.stop();
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+    globalThis.chrome = savedChrome;
+    globalThis.getComputedStyle = savedGCS;
+  }
+});

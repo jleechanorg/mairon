@@ -31,8 +31,8 @@ test("manifest is MV3 v1.2.0 for claude.ai/duet with storage + popup", () => {
   assert.equal(manifest.action.default_popup, "popup.html");
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, ["https://claude.ai/duet*"]);
-  assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "task-discovery.js"]);
-  for (const f of ["payment-hold.js", "approval-runtime.js", "shared.js", "nudge.js", "content.js", "task-discovery.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
+  assert.deepEqual(manifest.content_scripts[0].js, ["payment-hold.js", "approval-runtime.js", "credit.js", "shared.js", "nudge.js", "content.js", "task-discovery.js"]);
+  for (const f of ["payment-hold.js", "approval-runtime.js", "credit.js", "shared.js", "nudge.js", "content.js", "task-discovery.js", "popup.html", "popup.js", "README.md"]) assert.ok(fs.existsSync(path.join(ROOT, f)), f);
 });
 
 test("manifest icons and action.default_icon reference valid PNGs of the right size", () => {

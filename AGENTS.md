@@ -51,7 +51,7 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | `tests` | `tests/` | 16,136 | 2,600 |
 | `skills` | `.claude/` | 2,277 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
-| `extensions` | `extensions/` except generated copies | 12,887 | 1,750 |
+| `extensions` | `extensions/` except generated copies | 12,975 | 1,750 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
 | `rust-runtime` | `mairon/runtime/`, `mairon/bus/` | 27,500 | 2,100 |
 | `desktop` | `mairon/desktop/` | 16,600 | 2,250 |
@@ -78,3 +78,5 @@ The combined extension sources and tests total 12,885 lines after integrating Du
 December 30 open-review refill adds scheduled GitHub discovery, roster and sender checks, plus regression coverage. Scripts, tests and extension totals reflect this change. File caps stay unchanged.
 
 December 30 Aside worker transport adds 197 net skill lines for account binding, draft protection and one-shot dispatch and 127 test lines for routing and delivery checks. Both area budgets match the measured totals. Per-file caps stay unchanged.
+
+The `/duet` path/composer scope guard, warn-only stale-tab context check, and Chrome `Fetch.fulfillRequest` browser test fix bring the `extensions` area to 12,975 lines (all file caps unchanged).

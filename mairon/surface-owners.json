@@ -1,6 +1,6 @@
 {
   "_doc": "Single-owner routing map: one area -> one cmux surface NAME (ids change across restarts; resolve by name). Check with `python3 scripts/mairon_owner.py <area>` before routing work. Distinct from ~/.local/state/mairon-audit/owners.json (commit attribution ledger).",
-  "updated": "2026-12-29",
+  "updated": "2026-12-30",
   "areas": {
     "living-world-pr-b-c": {
       "surface": "agy world",
@@ -58,8 +58,8 @@
       "scope": "wa#13037 only (zero-IO /health, disabled alert drafts) - follow-up alerting PR is Grok Alerting"
     },
     "payments": {
-      "surface": "agy",
-      "workspace": "payments",
+      "surface": "Payments & Release \u00b7 Claude",
+      "workspace": "payments + release",
       "scope": "payments/subscriptions readiness; Prod sales OFF hold"
     },
     "p0-coord": {
@@ -78,17 +78,17 @@
       "scope": "cloud health and heartbeats via org.mairon.cloud-sat. Sole live refill operator for coord-ranked jobs. Reconcile results before dispatch."
     },
     "2d-graphics": {
-      "surface": "2d-graphics (opus)",
-      "workspace": "2d + autobattle",
+      "surface": "Battler Graphics \u00b7 Opus",
+      "workspace": "battler",
       "scope": "worldai_2d art after 2d-coord close: necks/heads, anime look, skeleton/foes, coats, arena drawing, recordings, review page"
     },
     "2d-gameplay": {
-      "surface": "2d-gameplay (opus)",
-      "workspace": "2d + autobattle",
+      "surface": "battle coord",
+      "workspace": "battler",
       "scope": "worldai_2d gameplay after 2d-coord close: difficulty slider, boss retune, terrain height rules, look critics, non-art 2d-autobattle beads"
     },
     "ai-pet": {
-      "surface": "aipet-loop (opus)",
+      "surface": "pet coord",
       "workspace": "pet",
       "scope": "ai_pet main CI, loop"
     },

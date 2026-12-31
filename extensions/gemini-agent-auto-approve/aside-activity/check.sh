@@ -103,14 +103,14 @@ for(const agent of base.agents){
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
   const observeOnly=process.argv.includes('--observe-only')||Boolean(agent.observe_only);
-let canonicalUrl=null,isQueryProbe=false,extensionId=null;
-if(tabHealthMod){
- const rawUrl=agent.canonicalUrl||agent.url||tabHealthMod.CONFIGURED_ROUTES[agent.alias]?.canonicalUrl||null;
- if(rawUrl){try{canonicalUrl=tabHealthMod.canonicalAgentUrl(rawUrl);}catch{}}
- if(agent.url){isQueryProbe=tabHealthMod.isEphemeralProbeUrl(agent.url);}
- const extId=agent.extensionId||base.extensionId||null,extPath=agent.extensionPath||base.extensionPath||null;
- if(extId||extPath){try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath});}catch{}}
-}
+  let canonicalUrl=null,isQueryProbe=false,extensionId=null,routeInfo=null;
+  if(tabHealthMod){
+   try{routeInfo=tabHealthMod.resolveAgentRoute(agent,base);}catch{}
+   canonicalUrl=routeInfo?.canonicalUrl||null;
+   isQueryProbe=Boolean(routeInfo?.isQueryProbe);
+   const extId=agent.extensionId||base.extensionId||null,extPath=agent.extensionPath||base.extensionPath||null;
+   if(extId||extPath){try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath});}catch{}}
+  }
 const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalUrl?{canonicalUrl,isQueryProbe}:{}),...(extensionId?{extensionId}:{}),approve:!process.argv.includes('--no-approve'),approveDryRun:observeOnly||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
   const staged=agent.instructions.includes('[REFILL-LIVE ');
   const windowFile='../mairon-orch/refill-live-window.json';
@@ -158,13 +158,31 @@ const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalU
     }
    }
   }
+  const asideArgs=['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile];
+  let tabHealth=null;
+  if(tabHealthMod&&canonicalUrl&&agent.tabHealth!==false&&!fs.existsSync('paused')){
+   const ownedPath='tab-health-owned.json';
+   const ownedMap=fs.existsSync(ownedPath)?JSON.parse(fs.readFileSync(ownedPath,'utf8')):{};
+   const ownedKey=(agent.profile||base.profile||'')+'|'+canonicalUrl;
+   const ownedTargetIds=Array.isArray(ownedMap[ownedKey])?ownedMap[ownedKey]:[];
+   const repairCfg={alias:agent.alias,canonicalUrl,email:agent.email||'',extensionId,extensionName:agent.extensionName||base.extensionName||tabHealthMod.DEFAULT_EXTENSION_NAME,badgeSelector:tabHealthMod.BADGE_SELECTOR,ownedTargetIds,observeOnly,paused:fs.existsSync('paused')};
+   const repairOut=await runAside(asideArgs,repairCfg,tabHealthMod.buildRepairScript());
+   const thLine=repairOut.split('TAB_HEALTH_RECEIPT ').at(-1).split('\n')[0];
+   tabHealth=JSON.parse(thLine);
+   if(tabHealth.action==='restored'&&tabHealth.targetId){
+    ownedMap[ownedKey]=[...new Set([...ownedTargetIds,tabHealth.targetId])];
+    fs.writeFileSync(ownedPath,JSON.stringify(ownedMap,null,2)+'\n');
+   }
+  }
   const output=await runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
   r=JSON.parse(row);
   if(r.agent!==agent.alias)throw Error();
+  if(tabHealth)r.tabHealth=tabHealth;
   if(['sent','uncertain','unsent'].includes(r.action))fs.writeFileSync(agent.alias+'.sent',String(Date.now()));
   if(['sent','already sent','uncertain'].includes(r.cliProbeAction)){fs.writeFileSync(agent.alias+'.cli-hb',String(hourSlot));r.cliProbeVerified=false;}
   const after=before?focus():null;
+  if(tabHealth&&tabHealth.focusPreserved===false)r.focusPreserved=false;
   if(before&&after){if(before!==after||!r.focusPreserved)r.focusPreserved=false;}else{r.osFocus='unavailable';}
  }catch(e){r.action='unverified';r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':'aside_probe_failed';}
  const line=JSON.stringify({time:new Date().toISOString(),...r});

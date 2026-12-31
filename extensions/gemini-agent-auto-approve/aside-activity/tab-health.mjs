@@ -2,26 +2,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 
 export const DEFAULT_EXTENSION_NAME = "Gemini Agent Auto-Approve";
-
-// Configured routes only — NO hardcoded account emails.
-// Live account identity is always verified against the active DOM/config at runtime.
-export const CONFIGURED_ROUTES = Object.freeze({
-  G1: Object.freeze({
-    profile: "u2",
-    path: "/u/1/agent",
-    canonicalUrl: "https://gemini.google.com/u/1/agent",
-  }),
-  G2: Object.freeze({
-    profile: "u2",
-    path: "/agent",
-    canonicalUrl: "https://gemini.google.com/agent",
-  }),
-  G3: Object.freeze({
-    profile: "u4",
-    path: "/agent",
-    canonicalUrl: "https://gemini.google.com/agent",
-  }),
-});
+export const BADGE_SELECTOR = "#gemini-agent-auto-approve-badge";
 
 const AGENT_PATH_RE = /^\/(?:u\/\d+\/)?agent\/?$/;
 const EXT_ID_RE = /^[a-p]{32}$/;
@@ -51,6 +32,25 @@ export function isEphemeralProbeUrl(rawUrl) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Resolve an agent's route dynamically from live config (supports any alias,
+ * with zero hardcoded G1/G2/G3 enumeration or hardcoded emails).
+ */
+export function resolveAgentRoute(agent, baseConfig = {}) {
+  const rawUrl = agent?.canonicalUrl || agent?.url || null;
+  const canonicalUrl = rawUrl ? canonicalAgentUrl(rawUrl) : null;
+  const probeUrl = agent?.url || null;
+  return {
+    alias: agent?.alias || null,
+    account: agent?.account || baseConfig?.account || null,
+    profile: agent?.profile || baseConfig?.profile || null,
+    email: agent?.email || null,
+    canonicalUrl,
+    probeUrl,
+    isQueryProbe: probeUrl ? isEphemeralProbeUrl(probeUrl) : false,
+  };
 }
 
 /**
@@ -125,7 +125,7 @@ export function classifyProfileTabs(tabs, rawCanonicalUrl) {
 }
 
 /**
- * Evaluate extension badge health separately from persistent tab health.
+ * Evaluate #gemini-agent-auto-approve-badge health separately from persistent tab health.
  * A missing badge on a query-string probe route (e.g. ?pageId=none) does NOT
  * mark the canonical persistent tab broken.
  */
@@ -144,10 +144,13 @@ export function evaluateBadgeHealth({
     return {
       ok: true,
       status: "healthy",
+      selector: BADGE_SELECTOR,
       canonicalPresent: true,
+      text: canonicalBadge?.text ?? null,
+      version: canonicalBadge?.version ?? null,
+      waitingCount: canonicalBadge?.waitingCount ?? null,
       probePresent,
       probeMissingExpected,
-      waitingCount: canonicalBadge?.waitingCount ?? null,
       note: probeMissingExpected
         ? "canonical_badge_healthy;missing_badge_on_query_probe_expected"
         : "canonical_badge_healthy",
@@ -157,10 +160,13 @@ export function evaluateBadgeHealth({
   return {
     ok: false,
     status: "missing_on_canonical",
+    selector: BADGE_SELECTOR,
     canonicalPresent: false,
+    text: null,
+    version: null,
+    waitingCount: null,
     probePresent,
     probeMissingExpected,
-    waitingCount: null,
     note: probeMissingExpected
       ? "canonical_badge_missing;missing_badge_on_query_probe_expected"
       : "canonical_badge_missing",
@@ -315,19 +321,15 @@ export async function ensurePersistentTab({
     };
   }
 
-  // Missing canonical same-account tab.
-  if (inspected.length > 0 && sameAccount.length === 0) {
-    // A canonical tab exists, but belongs to the wrong account — never reload or hijack it.
-    if (observeOnly) {
-      const afterFocus = focusSnapshot(await listBrowserTabs());
-      return {
-        ...base,
-        action: "observe_missing",
-        mutated: false,
-        focusPreserved: beforeFocus === afterFocus,
-        reason: "wrong_account_tab_present",
-      };
-    }
+  if (inspected.length > 0 && sameAccount.length === 0 && observeOnly) {
+    const afterFocus = focusSnapshot(await listBrowserTabs());
+    return {
+      ...base,
+      action: "observe_missing",
+      mutated: false,
+      focusPreserved: beforeFocus === afterFocus,
+      reason: "wrong_account_tab_present",
+    };
   }
 
   if (observeOnly) {
@@ -355,7 +357,6 @@ export async function ensurePersistentTab({
 
   const popupUrl = `chrome-extension://${extId}/popup.html`;
   let popup = null;
-  let popupClosed = false;
   try {
     popup = await openPopup(popupUrl, { active: false });
     const meta = (await popup.verify()) || {};
@@ -423,8 +424,126 @@ export async function ensurePersistentTab({
   } finally {
     if (popup && typeof popup.close === "function") {
       await popup.close();
-      popupClosed = true;
     }
-    void popupClosed;
   }
+}
+
+/**
+ * Build the self-contained Aside REPL script invoked by check.sh on scheduled
+ * ticks so missing or broken persistent Gemini Agent tabs are actually repaired
+ * in the real Aside browser context (respecting observeOnly, paused, focus,
+ * user tabs, owned targets, and drafts).
+ */
+export function buildRepairScript() {
+  return `
+var sel=async()=>JSON.stringify((await listBrowserTabs()).filter(t=>t.active).map(t=>[t.targetId,t.focusedWindow??null]));
+var probeBadgeInTab=async(t)=>{
+ if(!t||typeof t.evaluate!=='function')return {present:false,text:null,version:null,waitingCount:null};
+ return await t.evaluate((selector)=>{
+  const el=document.querySelector(selector);
+  if(!el)return {present:false,text:null,version:null,waitingCount:null};
+  return {
+   present:true,
+   text:(el.textContent||'').trim(),
+   version:(el.dataset&&el.dataset.version)||el.getAttribute('data-version')||null,
+   waitingCount:el.getAttribute('data-sidebar-waiting')!==null?Number(el.getAttribute('data-sidebar-waiting')):null
+  };
+ },cfg.badgeSelector||'${BADGE_SELECTOR}');
+};
+var inspectExistingTab=async(t)=>{
+ const info=await t.evaluate((c)=>{
+  const urlMatch=location.origin+location.pathname.replace(/\\/+$/,'')===c.canonicalUrl;
+  const hasEmail=!c.email||[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>(e.ariaLabel||'').includes(c.email));
+  const box=document.querySelector('[contenteditable=true][aria-label="Ask Gemini"]');
+  const hasDraft=!!(box&&(box.innerText||'').trim().length>0);
+  const openBtn=document.querySelector('button[aria-label$=", open activity"]');
+  const badge=document.querySelector(c.badgeSelector);
+  return {
+   urlMatch,
+   sameAccount:urlMatch&&hasEmail,
+   healthy:urlMatch&&hasEmail&&!!openBtn,
+   hasDraft,
+   badge:badge?{present:true,text:(badge.textContent||'').trim(),version:(badge.dataset&&badge.dataset.version)||badge.getAttribute('data-version')||null,waitingCount:badge.getAttribute('data-sidebar-waiting')!==null?Number(badge.getAttribute('data-sidebar-waiting')):null}:{present:false,text:null,version:null,waitingCount:null},
+   reason:openBtn?null:'open_activity_missing'
+  };
+ },{canonicalUrl:cfg.canonicalUrl,email:cfg.email||'',badgeSelector:cfg.badgeSelector||'${BADGE_SELECTOR}'});
+ return {...info,active:t.active===true};
+};
+var before=await sel();
+var tabs=await listBrowserTabs();
+var owned=new Set(cfg.ownedTargetIds||[]);
+var canonicalTabs=tabs.filter(t=>t.url===cfg.canonicalUrl);
+var probeTabs=tabs.filter(t=>typeof t.url==='string'&&t.url.startsWith(cfg.canonicalUrl)&&(t.url.includes('?')||t.url.includes('#')));
+var out={agent:cfg.alias,canonicalUrl:cfg.canonicalUrl,profileTabCount:tabs.length,probeTabCount:probeTabs.length,duplicates:Math.max(0,canonicalTabs.length-1),action:'unverified',mutated:false,focusPreserved:true};
+if(cfg.paused){
+ out={...out,action:'paused'};
+}else{
+ var inspected=[];
+ for(const t of canonicalTabs){
+  const handle=typeof attachTab==='function'?await attachTab(t.targetId):t;
+  inspected.push({tab:t,handle,info:await inspectExistingTab(handle)});
+ }
+ var sameAccount=inspected.filter(e=>e.info.sameAccount===true);
+ var healthy=sameAccount.find(e=>e.info.healthy===true);
+ if(healthy){
+  out={...out,action:'reused',targetId:healthy.tab.targetId,duplicates:Math.max(0,sameAccount.length-1),badgeHealth:{ok:Boolean(healthy.info.badge&&healthy.info.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...healthy.info.badge}};
+ }else if(sameAccount.length>0){
+  const cand=sameAccount[0];
+  const badgeHealth={ok:Boolean(cand.info.badge&&cand.info.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...cand.info.badge};
+  if(cfg.observeOnly||cfg.recovery){
+   out={...out,action:'observe_broken',targetId:cand.tab.targetId,reason:cand.info.reason||'unhealthy',badgeHealth};
+  }else if(!owned.has(cand.tab.targetId)){
+   out={...out,action:'reload_refused',targetId:cand.tab.targetId,refusedReason:'unowned_tab',badgeHealth};
+  }else if(cand.tab.active===true||cand.info.active===true){
+   out={...out,action:'reload_refused',targetId:cand.tab.targetId,refusedReason:'active_tab',badgeHealth};
+  }else if(cand.info.hasDraft!==false){
+   out={...out,action:'reload_refused',targetId:cand.tab.targetId,refusedReason:'draft_present',badgeHealth};
+  }else if(before!==await sel()){
+   out={...out,action:'reload_refused',targetId:cand.tab.targetId,refusedReason:'focus_changed',badgeHealth,focusPreserved:false};
+  }else{
+   await cand.handle.reload({waitUntil:'domcontentloaded'});
+   await sleep(cfg.waitMs||6900);
+   const post=await inspectExistingTab(cand.handle);
+   out={...out,action:'reloaded',targetId:cand.tab.targetId,mutated:true,recovered:post.healthy===true,badgeHealth:{ok:Boolean(post.badge&&post.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...post.badge}};
+  }
+ }else if(cfg.observeOnly||cfg.recovery){
+  out={...out,action:'observe_missing',...(inspected.length>0?{reason:'wrong_account_tab_present'}:{})};
+ }else if(!cfg.extensionId){
+  out={...out,action:'restore_aborted',reason:'missing_extension_id'};
+ }else if(before!==await sel()){
+  out={...out,action:'restore_aborted',reason:'focus_changed',focusPreserved:false};
+ }else{
+  const popupUrl='chrome-extension://'+cfg.extensionId+'/popup.html';
+  let popupTab=null;
+  try{
+   popupTab=await openTab(popupUrl,{active:false});
+   await sleep(cfg.popupWaitMs||500);
+   const meta=await popupTab.evaluate(()=>{
+    const m=(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.getManifest)?chrome.runtime.getManifest():{};
+    return {runtimeId:(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.id)||null,name:m.name||null};
+   });
+   const liveTabs=await listBrowserTabs();
+   const popupEntry=liveTabs.find(t=>t.targetId===popupTab.targetId)||popupTab;
+   const isInactive=popupEntry.active===false;
+   if(meta.runtimeId!==cfg.extensionId){
+    out={...out,action:'restore_aborted',reason:'popup_runtime_id_mismatch',popupClosed:true};
+   }else if(meta.name!==cfg.extensionName){
+    out={...out,action:'restore_aborted',reason:'popup_name_mismatch',popupClosed:true};
+   }else if(!isInactive){
+    out={...out,action:'restore_aborted',reason:'popup_not_inactive',popupClosed:true};
+   }else if(before!==await sel()){
+    out={...out,action:'restore_aborted',reason:'focus_changed',popupClosed:true,focusPreserved:false};
+   }else{
+    const created=await popupTab.evaluate((url)=>chrome.tabs.create({url,active:false}),cfg.canonicalUrl);
+    await sleep(cfg.waitMs||6900);
+    out={...out,action:'restored',targetId:(created&&(created.targetId||created.id))||null,extensionId:cfg.extensionId,popupUrl,popupClosed:true,mutated:true};
+   }
+  }finally{
+   if(popupTab&&typeof popupTab.close==='function')await popupTab.close();
+  }
+ }
+}
+out.focusPreserved=(before===await sel())&&out.focusPreserved!==false;
+console.log('TAB_HEALTH_RECEIPT '+JSON.stringify(out));
+`.trim();
 }

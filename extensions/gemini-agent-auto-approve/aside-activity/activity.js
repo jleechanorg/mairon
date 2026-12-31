@@ -200,10 +200,11 @@ if(receipt.action==='sent'&&await same()){
 var badgeHealth=null;
 try{
  const b=await tab.evaluate(()=>{
-  const el=document.querySelector('[data-gaa-badge],#gaa-badge,[data-sidebar-waiting]');
-  return {present:!!el,waitingCount:el&&el.getAttribute('data-sidebar-waiting')!==null?Number(el.getAttribute('data-sidebar-waiting')):null};
+  const el=document.querySelector('#gemini-agent-auto-approve-badge');
+  if(!el)return {present:false,text:null,version:null,waitingCount:null};
+  return {present:true,text:(el.textContent||'').trim(),version:(el.dataset&&el.dataset.version)||el.getAttribute('data-version')||null,waitingCount:el.getAttribute('data-sidebar-waiting')!==null?Number(el.getAttribute('data-sidebar-waiting')):null};
  });
  const isQuery=/[?#]/.test(String(cfg.url||''));
- badgeHealth={present:!!b.present,waitingCount:b.waitingCount,route:isQuery?'query_probe':'canonical',probeMissingExpected:isQuery&&!b.present};
-}catch{badgeHealth={present:false,waitingCount:null,route:'unknown',probeMissingExpected:false};}
+ badgeHealth={selector:'#gemini-agent-auto-approve-badge',present:!!b.present,text:b.text,version:b.version,waitingCount:b.waitingCount,route:isQuery?'query_probe':'canonical',probeMissingExpected:isQuery&&!b.present};
+}catch{badgeHealth={selector:'#gemini-agent-auto-approve-badge',present:false,text:null,version:null,waitingCount:null,route:'unknown',probeMissingExpected:false};}
 console.log('ACTIVITY_RECEIPT '+JSON.stringify({...receipt,badgeHealth,focusPreserved:before===await sel()}));

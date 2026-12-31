@@ -93,7 +93,7 @@ for(const agent of base.agents){
  if(process.argv.includes('--g1-only')&&agent.alias!=='G1')continue;
  const only=(process.argv.find(a=>a.startsWith('--only='))||'').slice(7);
  if(only&&agent.alias!==only)continue;
- let r={agent:agent.alias,active:null,action:'unverified'};
+ let r={agent:agent.alias,active:null,action:'unverified'},tabHealth=null;
  try{
   const before=focus();
   const marker=agent.alias+'-REFILL-'+slot;
@@ -160,7 +160,6 @@ for(const agent of base.agents){
    }
   }
   const asideArgs=['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile];
-  let tabHealth=null;
   if(tabHealthMod&&canonicalUrl&&agent.tabHealth!==false&&!fs.existsSync('paused')){
    const ownedPath='tab-health-owned.json';
    const ownedMap=fs.existsSync(ownedPath)?JSON.parse(fs.readFileSync(ownedPath,'utf8')):{};
@@ -180,8 +179,8 @@ for(const agent of base.agents){
     fs.writeFileSync(ownedPath,JSON.stringify(ownedMap,null,2)+'\n');
    }
   }
-  if(tabHealth&&tabHealth.focusPreserved===false){
-   r={agent:agent.alias,active:null,action:'focus_lost',focusPreserved:false,tabHealth};
+  if(tabHealth&&tabHealth.focusPreserved!==true){
+   r={agent:agent.alias,active:null,action:tabHealth.focusPreserved===false?'focus_lost':(tabHealth.reason||'focus_unknown'),focusPreserved:tabHealth.focusPreserved===false?false:null,tabHealth};
   }else{
    const output=await runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
    const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
@@ -194,10 +193,10 @@ for(const agent of base.agents){
   const after=before?focus():null;
   if(tabHealth&&tabHealth.focusPreserved===false)r.focusPreserved=false;
   else if(tabHealth&&tabHealth.focusPreserved===null&&r.focusPreserved!==false)r.focusPreserved=null;
-  if(before&&after){if(before!==after||!r.focusPreserved)r.focusPreserved=false;}else{r.osFocus='unavailable';}
+  if(before&&after){if(before!==after||r.focusPreserved===false)r.focusPreserved=false;}else{r.osFocus='unavailable';}
  }catch(e){r.action='unverified';r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':'aside_probe_failed';}
  const line=JSON.stringify({time:new Date().toISOString(),...r});
  console.log(line);fs.appendFileSync('receipts.jsonl',line+'\n');
- if(r.focusPreserved===false)break;
+ if(r.focusPreserved===false||(tabHealth&&r.focusPreserved!==true))break;
 }
 NODE

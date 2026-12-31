@@ -20,7 +20,7 @@ const button={getClientRects:()=>[1],click(){
   clicks++;
   const txt=editor.innerText;
   sentTexts.push(txt);
-  if(!(test.noReceiptOn===clicks)) body+="\\n"+(test.inlineReceipt?txt.split(" ").join(""):txt);
+  if(!(test.noReceiptOn===clicks)) body+="\\n"+txt;
   if(!(test.stickDraftOn===clicks)) editor.innerText="";
   if(test.focusAfterClick===clicks) focus=true;
 }};
@@ -132,6 +132,9 @@ class AsideDot(unittest.TestCase):
         self.assertEqual(self.effects[:3],[1,"new draft",0])
         with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_FOCUS_CHANGED"):
             self.probe("run task",draft="prior",focusAfterClick=1,expect_replay_blocked=True)
+        self.assertEqual(self.effects[0],1)
+        with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_FOCUS_CHANGED"):
+            self.probe("run task",focusAfterClick=1,expect_replay_blocked=True)
         self.assertEqual(self.effects[0],1)
 
     def test_stale_attachment_and_lost_receipts(self):

@@ -28,7 +28,7 @@ async ({url, pinned, front, expected, limit, message}) => {
     await unchanged();
     const inspect = async (action, target = message, preCount = 0, onSubmit = null) => {
       stage = action.toUpperCase();
-      if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted};
+      if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted && action !== "receipt"};
       if (onSubmit) onSubmit();
       const state = await tab.evaluate(({field, expected, url, pinned, action, target, limit, preCount}) => {
         const here = location.href;

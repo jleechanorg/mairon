@@ -9,7 +9,15 @@
   if (!M) return;
   const VERSION = M.VERSION;
   const MARKER = 'muse-auto-approve';
-  const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER }) : null;
+  function isAllowedNudgeUrl(href) {
+    try {
+      const u = new URL(href || (typeof location !== 'undefined' ? location.href : ''));
+      return u.origin === 'https://muse.ai' && /^\/(?:$|chat(?:\/|$))/i.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+  const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, isAllowedUrl: isAllowedNudgeUrl }) : null;
 
   const MAX_DEPTH = 6;
   const MAX_CONTEXT_TEXT = 1500;

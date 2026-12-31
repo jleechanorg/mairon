@@ -2032,3 +2032,22 @@ test('P1#1b: attachContentScript skips checkCredit and backs off when non-owned 
     Date.now = savedNow;
   }
 });
+
+test('exact-match requireAssignment rejects substrings/URL injection, rechecks recipient, and enforces route guards', () => {
+  const s = { assignments: { Instinct: 'x', 'telegram:instinct': 'y' } };
+  assert.equal(N.resolveAssignment(s, { title: 'Instinct', matchByTitleOnly: true })?.key, 'instinct');
+  assert.equal(N.resolveAssignment(s, { title: '  instinct  ', requireAssignment: true })?.key, 'instinct');
+  assert.equal(N.resolveAssignment(s, { title: 'Fake Instinct', matchByTitleOnly: true }), null);
+  assert.equal(N.resolveAssignment(s, { title: 'Instinct Personal', requireAssignment: true }), null);
+  assert.equal(N.resolveAssignment(s, { url: 'https://web.telegram.org/?q=instinct', title: 'Other', requireAssignment: true }), null);
+  assert.equal(N.resolveAssignment(s, { targetKey: 'telegram:instinct', exactMatch: true })?.key, 'telegram:instinct');
+  assert.equal(N.resolveAssignment(s, { targetKey: 'telegram:fake instinct', exactMatch: true }), null);
+  const museSrc = fs.readFileSync(path.join(SHARED_DIR, '..', 'muse-auto-approve', 'content.js'), 'utf8');
+  assert.match(museSrc, /isAllowedUrl:\s*isAllowedNudgeUrl/);
+  assert.match(museSrc, /u\.origin === 'https:\/\/muse\.ai'/);
+  const gemSrc = fs.readFileSync(path.join(SHARED_DIR, '..', 'gemini-agent-auto-approve', 'content.js'), 'utf8');
+  assert.match(gemSrc, /\^\\\/\(\?:u\\\/\\d\+\\\/\)\?agent\(\?:\\\/\|\$\)/);
+  assert.match(SRC, /function recipientAllowed\(ctx, expectedPk\)/);
+  assert.match(SRC, /if \(!recipientAllowed\(c, pk\)\) return \{ allow: false, reason: 'chat changed' \}/);
+  assert.equal(N.DEFAULT_MESSAGE_TEMPLATE, GENERIC_MSG);
+});

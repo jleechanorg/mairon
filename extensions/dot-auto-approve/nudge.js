@@ -144,9 +144,11 @@ const NudgeMode = (() => {
     const title = typeof opts.title === 'string' ? opts.title.trim() : '';
     const targetKey = normalizeTargetKey(opts.targetKey);
     if (!url && !title && !targetKey) return null;
-    const pk = pageKey(url);
+    const exactMatch = opts.exactMatch === true || opts.matchByTitleOnly === true || opts.requireAssignment === true;
+    const pk = exactMatch ? '' : pageKey(url);
     const hrefLower = url.toLowerCase();
     const titleLower = title.toLowerCase();
+    const titleNorm = title.replace(/\s+/g, ' ').toLowerCase();
     let pathname = '';
     if (pk) {
       try {
@@ -164,6 +166,10 @@ const NudgeMode = (() => {
       const isPath = key.startsWith('/');
       if ((pk && key === pk) || (targetKey && key === targetKey)) {
         tier1.push({ key, message: msg });
+      } else if (exactMatch) {
+        if (!isUrl && !isPath && titleNorm && key === titleNorm) {
+          tier4.push({ key, message: msg });
+        }
       } else if (pk && isUrl && pk.startsWith(key + '/')) {
         tier2.push({ key, message: msg });
       } else if (isPath && pathname && (pathname === key || (key === '/' ? true : pathname.startsWith(key + '/')))) {
@@ -175,13 +181,6 @@ const NudgeMode = (() => {
       }
     }
     return pickBestMatch(tier1) || pickBestMatch(tier2) || pickBestMatch(tier3) || pickBestMatch(tier4);
-  }
-
-  function applyPlaceholders(template, windowHours, span, workers) {
-    return template
-      .replace(/\{hours\}/g, String(windowHours))
-      .replace(/\{span\}/g, span)
-      .replace(/\{workers\}/g, workers > 0 ? String(workers) : '');
   }
 
   // Recurring automatic and popup nudges always send the generic standing message.
@@ -737,7 +736,7 @@ const NudgeMode = (() => {
             return { ok: false, reason: preCheck.reason };
           }
           const curAfterPre = currentContext();
-          if (activePageKey(curAfterPre) !== pk || !urlAllowed(curAfterPre)) {
+          if (!recipientAllowed(curAfterPre, pk)) {
             return { ok: false, reason: 'chat changed' };
           }
           if (isAuto && !settings.enabled) return { ok: false, reason: 'paused' };
@@ -763,12 +762,12 @@ const NudgeMode = (() => {
           forget: () => forgetPending(pk),
           active: () => {
             const c = currentContext();
-            return activePageKey(c) === pk && urlAllowed(c) && (!isAuto || settings.enabled);
+            return recipientAllowed(c, pk) && (!isAuto || settings.enabled);
           },
         };
         const beforeSubmit = async () => {
           const c = currentContext();
-          if (activePageKey(c) !== pk || !urlAllowed(c)) return { allow: false, reason: 'chat changed' };
+          if (!recipientAllowed(c, pk)) return { allow: false, reason: 'chat changed' };
           if (isAuto && !settings.enabled) return { allow: false, reason: 'paused' };
           return runCreditCheck(isAuto, c, pk);
         };
@@ -793,6 +792,14 @@ const NudgeMode = (() => {
       return !!opts.isAllowedUrl(ctx && ctx.url);
     }
 
+    function recipientAllowed(ctx, expectedPk) {
+      if (!urlAllowed(ctx)) return false;
+      const curPk = activePageKey(ctx);
+      if (expectedPk && curPk !== expectedPk) return false;
+      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: curPk, exactMatch: true })) return false;
+      return true;
+    }
+
     function check() {
       warnStaleContext();
       if (!loaded || sending) return;
@@ -800,7 +807,7 @@ const NudgeMode = (() => {
       const pk = activePageKey(ctx);
       if (emptySeen && !emptySeen.gone && emptySeen.pk !== pk) emptySeen = null; // left the chat
       if (!urlAllowed(ctx)) return;
-      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk })) return;
+      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true })) return;
       const currentLast = readLastAt(pk);
       if (!currentLast) {
         // First run for this assistant/page: start the clock now instead of firing immediately.
@@ -871,7 +878,7 @@ const NudgeMode = (() => {
         }
         settings = sanitize(patch);
         const pk = activePageKey(ctx);
-        if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk })) {
+        if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true })) {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }

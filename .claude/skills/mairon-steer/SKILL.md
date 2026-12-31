@@ -79,7 +79,7 @@ All six Mairon browser extensions share `extensions/shared/nudge-mode.js`:
 **Generic-only policy (Jeffrey, 2026-12-31 12:05 PM PT):**
 All recurring automatic and popup nudges send **only** this exact generic message (custom per-URL and global reminder text is retired):
 ```text
-Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.
+Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.
 ```
 
 **Storage keys (kept intact for scoping, cadence, counters, and safety):**

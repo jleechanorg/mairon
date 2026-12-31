@@ -141,7 +141,7 @@ test('WhatsApp nudger refuses personal chats and URL-only keys; nudges only expl
   currentHeader = 'Instinct WhatsApp\nBusiness Account';
   const ok = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(ok.ok, true);
-  assert.deepEqual(sent, ['Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.']);
+  assert.deepEqual(sent, ['Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.']);
   assert.equal(localStore.nudgeSentCount, 1);
   assert.equal(localStore.nudgeSentByKey['whatsapp:instinct whatsapp'], 1);
   if (typeof sandbox.window.__whatsappNudgerCleanup === 'function') sandbox.window.__whatsappNudgerCleanup();

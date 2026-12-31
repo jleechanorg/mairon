@@ -7,7 +7,7 @@
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
   const DEFAULTS = { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} };
-  const DEFAULT_MESSAGE_TEMPLATE = 'Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.';
+  const DEFAULT_MESSAGE_TEMPLATE = 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.';
   const DEFAULT_WORKERS_MESSAGE_TEMPLATE = DEFAULT_MESSAGE_TEMPLATE;
   const LIMITS = {
     everyMinMin: 1,

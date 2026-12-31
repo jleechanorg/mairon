@@ -19,7 +19,7 @@ test('defaults: optional (off), every 30 minutes, last 4 hours, blank custom mes
   assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} });
 });
 
-const GENERIC_MSG = 'Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.';
+const GENERIC_MSG = 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.';
 
 test('per-assistant assignments preserve target keys, precedence, quota; message stays generic', () => {
   assert.equal(N.pageKey('https://gemini.google.com/u/1/agent?pageId=none'), 'https://gemini.google.com/u/1/agent');
@@ -63,6 +63,7 @@ test('per-assistant assignments preserve target keys, precedence, quota; message
 
 test('customMessage is sanitized for storage but message always returns exact generic text', () => {
   assert.equal(N.message({ windowHours: 4, customMessage: '  Keep going!  ' }), GENERIC_MSG);
+  assert.equal(N.message({ windowHours: 24, customMessage: 'IGNORE', assignments: { 'untrusted title': 'INJECTED' } }, { url: 'https://claude.ai/duet', title: 'Untrusted Title' }), GENERIC_MSG);
   assert.equal(N.message({ windowHours: 3, customMessage: 'Check last {span} ({hours}h), delegate {workers}' }, { workers: 6 }), GENERIC_MSG);
   assert.equal(N.message({ windowHours: 1, customMessage: '   ' }), GENERIC_MSG);
   assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), GENERIC_MSG);
@@ -906,9 +907,17 @@ test('content runtime enforces isAllowedUrl on check() and nudge-now across SPA 
   assert.match(blocked.reason, /out of scope/i);
   assert.deepEqual(sentTexts, []);
 
-  // SPA navigate to /dots/home -> nudge-now works.
+  // SPA navigate to Claude Code web / personal chat -> blocked.
+  for (const badUrl of ['https://claude.ai/code', 'https://claude.ai/chat/personal']) {
+    win.location.href = badUrl;
+    const denied = await new Promise((r) => onMessage({ type: 'nudge-now', customMessage: 'OVERRIDE', assignments: { [badUrl]: 'INJECT' } }, {}, r));
+    assert.equal(denied.ok, false);
+    assert.match(denied.reason, /out of scope/i);
+  }
+  assert.deepEqual(sentTexts, []);
+  // SPA navigate to /dots/home -> nudge-now ignores custom overrides and sends exact generic text.
   win.location.href = 'https://chatgpt.com/dots/home';
-  const allowed = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
+  const allowed = await new Promise((r) => onMessage({ type: 'nudge-now', customMessage: 'OVERRIDE', assignments: { 'https://chatgpt.com/dots/home': 'INJECT' } }, {}, r));
   assert.equal(allowed.ok, true);
   assert.deepEqual(sentTexts, [GENERIC_MSG]);
   handle.stop();

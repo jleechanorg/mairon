@@ -1,4 +1,4 @@
-"""Exercise Mairon's actual Aside statement against a disposable in-memory tab."""
+"""Exercise Mairon's actual Aside statement against a disposable in-memory DOM."""
 import json, os, subprocess, sys, unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +15,7 @@ let body = test.body ?? "history", clicks=0, inserts=0, focus=false;
 const sentTexts = [];
 const editor={innerText:test.draft||"",getClientRects:()=>[1],
   querySelector:()=>test.rich?{}:null,
+  contains:n=>n.owner===editor,
   focus(){document.activeElement=editor}};
 const button={getClientRects:()=>[1],click(){
   clicks++;
@@ -22,10 +23,15 @@ const button={getClientRects:()=>[1],click(){
   sentTexts.push(txt);
   if(!(test.noReceiptOn===clicks)) body+="\\n"+txt;
   if(!(test.stickDraftOn===clicks)) editor.innerText="";
-  if(test.injectDraftAfter===clicks) editor.innerText=test.injectDraft;
   if(test.focusAfterClick===clicks) focus=true;
 }};
-const document={body:{get innerText(){return body+"\\n"+(test.seat||"worker")}},
+const document={
+  body:{get innerText(){return [body,editor.innerText,test.seat||"worker"].filter(Boolean).join("\\n")}},
+  createTreeWalker(root,what){
+    const nodes=[{nodeValue:body,owner:null},{nodeValue:editor.innerText,owner:editor},{nodeValue:test.seat||"worker",owner:null}];
+    let i=0;
+    return {nextNode:()=>i<nodes.length&&what===4?nodes[i++]:null};
+  },
   querySelectorAll:s=>s.startsWith("button")?[button]:[editor]};
 const location={href:test.redirect||url};
 const listBrowserTabs=async()=>[{url,active:focus,focusedWindow:focus,targetId:"test"}];
@@ -33,7 +39,9 @@ const sleep=async()=>{};
 const attachBrowserTab=async()=>{if(test.stale) throw Error("timeout");focus=!!test.focus;return {
   evaluate:(fn,args)=>{
     if(test.mutateDraftOnAction===args.action) editor.innerText=test.mutatedDraft;
-    return fn(args);
+    const out=fn(args);
+    if(test.focusAfterAction===args.action) focus=true;
+    return out;
   },
   keyboard:{insertText:async text=>{inserts++;editor.innerText=text;}}}};
 const openTab=async()=>({evaluate:(fn,args)=>fn(args)});
@@ -61,6 +69,10 @@ class AsideDot(unittest.TestCase):
             try:
                 return dot.invoke("test",msg,1000)
             finally:
+                if case.get("retry_after_unsent"):
+                    case.clear()
+                    self.assertEqual(dot.invoke("test",msg,1000),"DOT_SENT_VERIFIED")
+                    self.assertEqual(self.effects[:3],[1,"",1])
                 if case.get("expect_replay_blocked"):
                     with self.assertRaisesRegex(SystemExit,"ALREADY_ATTEMPTED"):
                         dot.invoke("test",msg,1000)
@@ -70,16 +82,19 @@ class AsideDot(unittest.TestCase):
         self.assertEqual(self.effects[:3],[0,"unsent note",0])
 
     def test_send_empty_same_and_different_draft(self):
-        self.assertEqual(self.probe('hello "test"\nsecond line'),"DOT_SENT_VERIFIED")
+        self.assertEqual(self.probe('hello "test"\nsecond line',expect_replay_blocked=True),"DOT_SENT_VERIFIED")
         self.assertEqual(self.effects[:4],[1,"",1,['hello "test"\nsecond line']])
-        self.assertEqual(self.probe("run task",draft="run task"),"DOT_SENT_VERIFIED")
+        self.assertEqual(self.probe("run task",draft="run task",expect_replay_blocked=True),"DOT_SENT_VERIFIED")
         self.assertEqual(self.effects[:4],[1,"",0,["run task"]])
         self.assertEqual(self.probe("run task",draft="prior draft",expect_replay_blocked=True),"DOT_SENT_VERIFIED")
         self.assertEqual(self.effects[:4],[2,"",1,["prior draft","run task"]])
+        self.assertEqual(self.probe("run task",draft="do not run task",expect_replay_blocked=True),"DOT_SENT_VERIFIED")
+        self.assertEqual(self.effects[:4],[2,"",1,["do not run task","run task"]])
 
     def test_no_effect_on_mismatch_or_rich_draft(self):
-        for reason,case in [("IDENTITY",dict(seat="other")),("DRAFT",dict(rich=True,draft="img")),
-                            ("FOCUS_CHANGED",dict(focus=True)),("ALREADY_PRESENT",dict(body="run task")),
+        for reason,case in [("IDENTITY",dict(seat="other")),("IDENTITY",dict(seat="other",draft="worker")),
+                            ("DRAFT",dict(rich=True,draft="img")),("FOCUS_CHANGED",dict(focus=True)),
+                            ("ALREADY_PRESENT",dict(body="run task")),
                             ("ALREADY_PRESENT",dict(body="run task",draft="run task")),
                             ("DESTINATION",dict(redirect="https://chatgpt.com/dots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa~bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))]:
             with self.subTest(reason=reason,case=case),self.assertRaisesRegex(SystemExit,"DOT_ASIDE_"+reason):
@@ -88,10 +103,14 @@ class AsideDot(unittest.TestCase):
 
     def test_draft_change_and_partial_failure_safety(self):
         with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_DRAFT_UNVERIFIED"):
-            self.probe("run task",draft="prior",mutateDraftOnAction="submit",mutatedDraft="changed")
-        self.assertEqual(self.effects[:2],[0,"changed"])
+            self.probe("run task",draft="prior",mutateDraftOnAction="submit",mutatedDraft="changed",retry_after_unsent=True)
+        with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_FOCUS_CHANGED"):
+            self.probe("run task",draft="prior",focusAfterAction="classify",retry_after_unsent=True)
         with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_DRAFT_SEND_UNVERIFIED"):
             self.probe("run task",draft="prior",noReceiptOn=1,expect_replay_blocked=True)
+        self.assertEqual(self.effects[0],1)
+        with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_DRAFT_SEND_UNVERIFIED"):
+            self.probe("run task",draft="prior",body="history prior",noReceiptOn=1,expect_replay_blocked=True)
         self.assertEqual(self.effects[0],1)
         with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_DRAFT_SEND_UNVERIFIED"):
             self.probe("run task",draft="prior",stickDraftOn=1,expect_replay_blocked=True)

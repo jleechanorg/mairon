@@ -48,8 +48,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
 | `scripts` | `scripts/` | 15,406 | 2,300 |
-| `tests` | `tests/` | 16,136 | 2,600 |
-| `skills` | `.claude/` | 2,277 | 350 |
+| `tests` | `tests/` | 16,162 | 2,600 |
+| `skills` | `.claude/` | 2,296 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,975 | 1,750 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
@@ -80,3 +80,5 @@ December 30 open-review refill adds scheduled GitHub discovery, roster and sende
 December 30 Aside worker transport adds 197 net skill lines for account binding, draft protection and one-shot dispatch and 127 test lines for routing and delivery checks. Both area budgets match the measured totals. Per-file caps stay unchanged.
 
 The `/duet` path/composer scope guard, warn-only stale-tab context check, and Chrome `Fetch.fulfillRequest` browser test fix bring the `extensions` area to 12,975 lines (all file caps unchanged).
+
+December 31 Dot submit-draft-vs-block adds 27 net skill lines in `dot_aside.{js,py}` and 32 net test lines in `tests/test_mairon_aside_dot.py`; `skills` (2,296) and `tests` (16,162) budgets match measured totals with all per-file caps unchanged.

@@ -83,9 +83,13 @@ def invoke(account, message, limit):
         require("MAIRON_DOT=" in out, "NO_RECEIPT")
         result = json.JSONDecoder().raw_decode(out.split("MAIRON_DOT=", 1)[1])[0]
         if "error" in result:
-            if message is not None and result.get("unsent") is True:
-                with intent.open("a") as file:
-                    file.write("unsent\n")
+            if message is not None:
+                if result.get("draftSubmitted") is True:
+                    with intent.open("a") as file:
+                        file.write("draft_sent\n")
+                elif result.get("unsent") is True:
+                    with intent.open("a") as file:
+                        file.write("unsent\n")
             require(False, result["error"])
         if message is not None:
             require(result.get("sent") is True, "SEND_UNVERIFIED")

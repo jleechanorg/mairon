@@ -13,8 +13,8 @@ class OwnerMapTests(unittest.TestCase):
     def test_lookup_routes_known_areas_to_single_surface(self):
         self.assertEqual(list(mo.lookup("wa#12906").values())[0]["surface"], "wa-12906-zfc-slim")
         self.assertEqual(list(mo.lookup("saved-turn adoption").values())[0]["surface"], "ios-fe-testing")
-        self.assertEqual(mo.lookup("2d-graphics")["2d-graphics"]["surface"], "2d-graphics (opus)")
-        self.assertEqual(mo.lookup("2d-gameplay")["2d-gameplay"]["surface"], "2d-gameplay (opus)")
+        self.assertEqual(mo.lookup("2d-graphics")["2d-graphics"]["surface"], "Battler Graphics · Opus")
+        self.assertEqual(mo.lookup("2d-gameplay")["2d-gameplay"]["surface"], "battle coord")
         self.assertNotIn("2d-coord (opus)", {v["surface"] for v in mo.load().values()})
         self.assertEqual(mo.lookup("fleet-orchestration-p1")["fleet-orchestration-p1"]["surface"], "mairon p1")
         self.assertEqual(mo.lookup("p0-coord")["p0-coord"]["surface"], "coord")

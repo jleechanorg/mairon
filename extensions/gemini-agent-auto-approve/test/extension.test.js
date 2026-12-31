@@ -404,9 +404,7 @@ test("browser: nudge sends the message into the Gemini composer with no toast", 
     assert.equal(await evaluate("document.getElementById('gemini-agent-auto-approve-nudge') ? 'shown' : null"), null, "no toast element rendered");
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
-    assert.match(sent[0], /last 4 hours.*cloud autonomy window stays open/);
-    assert.match(sent[0], /payments need authority/);
-    assert.match(sent[0], /CLOUD_ASSISTANT_SOUL\.md/);
+    assert.equal(sent[0], "Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.");
   });
 });
 

@@ -359,7 +359,7 @@ test("browser: badge click toggles enabled off and on (stored in sync.enabled); 
 test("browser: nudge sends the message into the chat composer with no toast", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   // lastAt far in the past + enabled + 1 minute interval: the next 5 s check fires the nudge.
   const staleAt = Date.now() - 120000;
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4, nudgeAssignments: { "https://chatgpt.com/dots/home": "Pinned" } }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
     .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
   await withPage(html, async ({ evaluate }) => {
@@ -368,16 +368,14 @@ test("browser: nudge sends the message into the chat composer with no toast", { 
     assert.equal(toast, null, "no toast element rendered");
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message was sent into the chat");
-    assert.match(sent[0], /last 4 hours.*cloud autonomy window stays open/);
-    assert.match(sent[0], /payments need authority/);
-    assert.match(sent[0], /CLOUD_ASSISTANT_SOUL\.md/);
+    assert.equal(sent[0], "Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.");
     assert.equal(await evaluate("window.__store.local.nudgeSentCount"), 1, "sent counter incremented");
 
   });
 });
 
 test("browser: nudge does not overwrite an unsent composer draft", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: Date.now() - 120000 } })
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4, nudgeAssignments: { "https://chatgpt.com/dots/home": "Pinned" } }, local: { nudgeLastAt: Date.now() - 120000 } })
     .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px">my draft</div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
   await withPage(html, async ({ evaluate }) => {
@@ -400,7 +398,7 @@ test("browser: nudge mode is off by default and sends nothing", { skip: noBrowse
 
 test("browser: nudge inserts into ProseMirror composer and clicks Send once enabled after input", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   const staleAt = Date.now() - 120000;
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4, nudgeAssignments: { "https://chatgpt.com/dots/home": "Pinned" } }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
     .replace("<body>", '<body><div class="ProseMirror" role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"><p><br class="ProseMirror-trailingBreak"></p></div><button id="send" type="button" aria-label="Send" aria-disabled="true" disabled style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];window.__events=[];' +
       'const __c=document.getElementById("composer"),__b=document.getElementById("send");' +
@@ -411,9 +409,7 @@ test("browser: nudge inserts into ProseMirror composer and clicks Send once enab
     await sleep(3000);
     const sent = await evaluate("window.__sent.slice()");
     assert.equal(sent.length, 1, "message sent into ProseMirror composer");
-    assert.match(sent[0], /last 4 hours.*cloud autonomy window stays open/);
-    assert.match(sent[0], /payments need authority/);
-    assert.match(sent[0], /CLOUD_ASSISTANT_SOUL\.md/);
+    assert.equal(sent[0], "Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.");
     assert.equal(await evaluate("window.__store.local.nudgeSentCount"), 1, "sent counter incremented");
     assert.equal(await evaluate("(document.getElementById('composer').innerText || '').trim()"), "", "composer cleared after send");
   });
@@ -421,7 +417,7 @@ test("browser: nudge inserts into ProseMirror composer and clicks Send once enab
 
 test("browser: nudge falls back when execCommand returns true without populating ProseMirror", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   const staleAt = Date.now() - 120000;
-  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
+  const html = pageHtml("", { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4, nudgeAssignments: { "https://chatgpt.com/dots/home": "Pinned" } }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/dots/home": staleAt } } })
     .replace("<body>", '<body><div class="ProseMirror" role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"><p><br class="ProseMirror-trailingBreak"></p></div><button id="send" type="button" aria-label="Send" aria-disabled="true" disabled style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];window.__events=[];window.__execCalls=0;' +
       'document.execCommand=()=>{window.__execCalls++;return true;};' +
@@ -435,14 +431,14 @@ test("browser: nudge falls back when execCommand returns true without populating
     assert.ok(s.execCalls >= 1, "execCommand attempted");
     assert.ok(s.events.includes("beforeinput") && s.events.includes("input") && s.events.includes("change"), "fallback dispatched beforeinput, input, change: " + JSON.stringify(s.events));
     assert.equal(s.sent.length, 1, "message sent via ProseMirror fallback");
-    assert.match(s.sent[0], /last 4 hours of asks/);
+    assert.equal(s.sent[0], "Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.");
     assert.equal(s.count, 1, "sent counter incremented");
   });
 });
 
 test("browser: normal /c/123 ChatGPT page is ignored (no auto-approve, no badge, no nudge)", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
   const staleAt = Date.now() - 120000;
-  const html = pageHtml(card("c1", "Gmail wants to search your mail", ["Deny", "Allow"]), { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4 }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/c/123": staleAt } } })
+  const html = pageHtml(card("c1", "Gmail wants to search your mail", ["Deny", "Allow"]), { sync: { nudgeEnabled: true, nudgeEveryMin: 1, nudgeWindowHours: 4, nudgeAssignments: { "https://chatgpt.com/dots/home": "Pinned" } }, local: { nudgeLastAt: staleAt, nudgeLastAtByKey: { "https://chatgpt.com/c/123": staleAt } } })
     .replace("<body>", '<body><div role="textbox" contenteditable="true" id="composer" style="min-width:120px;min-height:40px"></div><button id="send" aria-label="Send" style="min-width:60px;min-height:24px">Send</button>' +
       '<script>window.__sent=[];document.getElementById("send").addEventListener("click",()=>{const c=document.getElementById("composer");window.__sent.push(c.textContent);c.textContent="";});</script>');
   await withPage(html, async ({ evaluate }) => {

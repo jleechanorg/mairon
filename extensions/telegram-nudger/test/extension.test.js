@@ -522,3 +522,11 @@ test('latestIncomingMessage ignores an ask that already has an outgoing reply', 
   assert.ok(T.latestIncomingMessage(doc([ask])));
   assert.equal(T.latestIncomingMessage(doc([ask, bubble(true, 'No')])), null);
 });
+
+test('Instinct Telegram policy suffix requires #@instinct_telegram_bot + exact Instinct + telegram:instinct', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+  assert.ok(src.includes('Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.'));
+  const m = src.match(/function isInstinctTarget\(ctx\) \{[\s\S]*?\n  \}/);
+  const chk = (h, t) => vm.runInNewContext(m[0] + '; isInstinctTarget(ctx)', { window: { location: { hash: h } }, ctx: { title: t } });
+  assert.deepEqual([chk('#@instinct_telegram_bot', 'Instinct'), chk('#@other_bot', 'Instinct'), chk('#@instinct_telegram_bot', 'Fake Instinct'), chk('#@instinct_telegram_bot', 'instinct'), chk('', 'Instinct')], [true, false, false, false, false]);
+});

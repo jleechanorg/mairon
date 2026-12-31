@@ -109,15 +109,16 @@
       })
     : { gen: 1, superseded: () => false, setCleanup: (fn) => { window.__telegramNudgerCleanup = fn; } };
 
+  const INSTINCT_MSG = 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.';
+  function isInstinctTarget(ctx) {
+    const t = String((ctx && ctx.title) || '').trim();
+    const h = (typeof window !== 'undefined' && window.location && window.location.hash) || '';
+    return h === '#@instinct_telegram_bot' && t === 'Instinct' && ('telegram:' + t).toLowerCase() === 'telegram:instinct';
+  }
   const nudge = N.attachContentScript({
-    marker: MARKER,
-    composerSelectors: COMPOSER_SELECTORS,
-    sendButtonSelectors: SEND_SELECTORS,
-    sendOnMouseDown: true,
-    requireAssignment: true,
-    matchByTitleOnly: true,
-    getTitle: () => activeChatTitle(document),
-    getTargetKey: (ctx) => (ctx && ctx.title ? 'telegram:' + ctx.title : ''),
+    marker: MARKER, composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, requireAssignment: true, matchByTitleOnly: true,
+    getTitle: () => activeChatTitle(document), getTargetKey: (ctx) => (ctx && ctx.title ? 'telegram:' + ctx.title : ''),
+    resolveMessage: (ctx) => (isInstinctTarget(ctx) ? INSTINCT_MSG : N.DEFAULT_MESSAGE_TEMPLATE),
   });
 
   const store = (typeof chrome !== 'undefined' && chrome.storage) ? chrome.storage : null;
@@ -158,11 +159,12 @@
     if (store && store.local) {
       try { store.local.set({ tgAutoApprovedIds: autoApprovedIds }); } catch (_) {}
     }
-    Promise.resolve(N.sendMessage({
-      composerSelectors: COMPOSER_SELECTORS,
-      sendButtonSelectors: SEND_SELECTORS,
-      sendOnMouseDown: true,
-    }, AUTO_APPROVE_REPLY)).then((res) => {
+    const beforeSubmit = () => {
+      const cur = activeChatTitle(document);
+      return (!cur || cur !== chat) ? { allow: false, reason: 'chat changed' }
+        : (N.resolveAssignment(settings, { url: '', title: cur, targetKey: 'telegram:' + cur, exactMatch: true }) ? { allow: true } : { allow: false, reason: 'chat unassigned' });
+    };
+    Promise.resolve(N.sendMessage({ composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, beforeSubmit }, AUTO_APPROVE_REPLY)).then((res) => {
       if (res && res.ok) {
         autoApprovedCount++;
         lastAutoAction = 'auto-approved ' + msg.id;

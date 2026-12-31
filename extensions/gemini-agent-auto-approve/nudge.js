@@ -165,14 +165,21 @@ const NudgeMode = (() => {
     for (const [key, msg] of entries) {
       const isUrl = /^https?:\/\//.test(key);
       const isPath = key.startsWith('/');
-      if ((pk && key === pk) || (!urlOnly && targetKey && key === targetKey)) tier1.push({ key, message: msg });
-      else if (urlOnly) continue;
-      else if (exactMatch) { if (!isUrl && !isPath && titleNorm && key === titleNorm) tier4.push({ key, message: msg }); }
-      else if (pk && isUrl && pk.startsWith(key + '/')) {
+      if ((pk && key === pk) || (!urlOnly && targetKey && key === targetKey)) {
+        tier1.push({ key, message: msg });
+      } else if (urlOnly) {
+        continue;
+      } else if (exactMatch) {
+        if (!isUrl && !isPath && titleNorm && key === titleNorm) tier4.push({ key, message: msg });
+      } else if (pk && isUrl && pk.startsWith(key + '/')) {
         tier2.push({ key, message: msg });
-      } else if (isPath && pathname && (pathname === key || (key === '/' ? true : pathname.startsWith(key + '/')))) tier3.push({ key, message: msg });
-      else if (!isUrl && !isPath && hrefLower && hrefLower.includes(key)) tier3.push({ key, message: msg });
-      else if (!isUrl && !isPath && titleLower && titleLower.includes(key)) tier4.push({ key, message: msg });
+      } else if (isPath && pathname && (pathname === key || key === '/' || pathname.startsWith(key + '/'))) {
+        tier3.push({ key, message: msg });
+      } else if (!isUrl && !isPath && hrefLower && hrefLower.includes(key)) {
+        tier3.push({ key, message: msg });
+      } else if (!isUrl && !isPath && titleLower && titleLower.includes(key)) {
+        tier4.push({ key, message: msg });
+      }
     }
     return pickBestMatch(tier1) || pickBestMatch(tier2) || pickBestMatch(tier3) || pickBestMatch(tier4);
   }
@@ -624,9 +631,11 @@ const NudgeMode = (() => {
       return !!(emptySeen && emptySeen.gone && emptySeen.pk === pk && emptySeen.sent === entry.at);
     }
 
+    const nudgeText = (c) => (typeof opts.resolveMessage === 'function' ? String(opts.resolveMessage(c) || DEFAULT_MESSAGE_TEMPLATE) : DEFAULT_MESSAGE_TEMPLATE);
     function matchesPending(entry, text) {
       const key = pendingTextKey(text);
-      return !!(entry && key && key === pendingTextKey(entry.text));
+      const allowed = key && (key === pendingTextKey(DEFAULT_MESSAGE_TEMPLATE) || key === pendingTextKey(nudgeText(currentContext())));
+      return !!(entry && allowed && key === pendingTextKey(entry.text));
     }
 
     // True when text is this chat's own unsent nudge, so callers need not treat it as a human
@@ -810,12 +819,12 @@ const NudgeMode = (() => {
       }
       if (recoveryDue(ctx, pk)) {
         // A recovered nudge is this interval's nudge (sendNudge persists lastAt on ok).
-        sendNudge(ctx, pk, livePendingFor(pk).text, true).catch(() => {});
+        sendNudge(ctx, pk, nudgeText(ctx), true).catch(() => {});
       } else if (due(settings, currentLast, Date.now())) {
         if (typeof opts.checkCredit !== 'function') writeLastAt(pk, Date.now());
         if (recoveryWaiting(ctx, pk)) return; // the leftover is this interval's nudge
         // No visible toast: the sent message itself (in the chat) is the feedback.
-        sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk }), true).catch(() => {});
+        sendNudge(ctx, pk, nudgeText(ctx), true).catch(() => {});
       }
     }
 
@@ -865,18 +874,12 @@ const NudgeMode = (() => {
           sendResponse({ ok: false, reason: 'page URL out of scope' });
           return true;
         }
-        const patch = { ...settings };
-        if (typeof msg.customMessage === 'string') patch.customMessage = msg.customMessage;
-        if (msg.assignments && typeof msg.assignments === 'object' && !Array.isArray(msg.assignments)) {
-          patch.assignments = msg.assignments;
-        }
-        settings = sanitize(patch);
         const pk = activePageKey(ctx);
         if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }
-        sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk }), false).then((result) => {
+        sendNudge(ctx, pk, nudgeText(ctx), false).then((result) => {
           sendResponse({ ok: result.ok, method: result.method || null, reason: result.reason || null, recovered: !!result.recovered });
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;

@@ -215,7 +215,6 @@ test('headless-style mock: content mount sends only after the interval, never re
   handle.stop();
 });
 
-
 test('attachPopup binds #nudgeEnabled, #nudgeEveryMin, #nudgeWindowHours to sync storage', () => {
   const els = {};
   const el = (id) => (els[id] = els[id] || { id, checked: false, value: '', textContent: '', listeners: {}, addEventListener(t, f) { this.listeners[t] = f; } });
@@ -618,7 +617,6 @@ test('nudge-sent counter: starts at 0, increments only on confirmed send, tracks
   assert.equal(syncStore.nudgeSentByKey, undefined);
   handle.stop();
 });
-
 
 test('sendMessage: writes the composer, clicks the send button, and never overwrites a draft', async () => {
   const M = require(path.join(SHARED_DIR, 'nudge-mode.js'));

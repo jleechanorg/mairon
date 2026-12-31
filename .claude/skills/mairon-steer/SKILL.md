@@ -47,7 +47,7 @@ Use `aside repl --account <uN> [--profile <uuid>]` (run `aside account list` fir
 
 | Seat | Account / Route | Notes |
 |---|---|---|
-| **G1 / G2 / G3** | `u2` / `u4` via `~/.local/state/gemini-agent/config.json` (`https://gemini.google.com/agent`) | Check `receipts.jsonl` and inline `Allow` cards (never `Always allow`). |
+| **G1 / G2 / G3** | G1 primary `u0` / `u2` / `u4` via `~/.local/state/gemini-agent/config.json` (`https://gemini.google.com/agent`) | Check `receipts.jsonl` and inline `Allow` cards (never `Always allow`). |
 | **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `python3 -B ~/.claude/skills/mairon-babysit/dot_aside.py --account <worldarchitect|jleechan|test> read 10000` via background Aside | Continuous authorized coding and review. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
 | **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Verify fresh same-account dedicated **Claude Duet credit** (`$495` cap, `<60s` old, never general weekly `%`) before claim/typing and again immediately before sending. Keep `nudgeEnabled=false` even after reset unless operator re-enables. For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
 | **Instinct** | `node ~/.claude/skills/instinct/scripts/instinct.mjs` (iMessage primary / WhatsApp fallback) | Always `--dry-run` first; never retarget handles. |
@@ -77,13 +77,13 @@ All six Mairon browser extensions share `extensions/shared/nudge-mode.js`:
 - `dot-auto-approve/` · `gemini-agent-auto-approve/` · `muse-auto-approve/` · `duet-auto-approve/` · `whatsapp-nudger/` · `telegram-nudger/`
 
 **Generic-only policy (Jeffrey, 2026-12-31 12:05 PM PT):**
-All recurring automatic and popup nudges send **only** this exact generic message (custom per-URL and global reminder text is retired):
+All recurring automatic and popup nudges send **only** this exact generic message (exception: Instinct Telegram `#@instinct_telegram_bot` + exact `Instinct` + `telegram:instinct`, 20-min interval, appends the `AGENT STOP APPROVED` SOUL rule — quoting the phrase is not approval):
 ```text
 Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.
 ```
 
 **Storage keys (kept intact for scoping, cadence, counters, and safety):**
-- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 30), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (target keys kept intact for `requireAssignment` scoping on WhatsApp/Telegram; message bodies are ignored when sending).
+- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 30), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (exact-URL pin required for Dot; exact title/prefixed keys for WhatsApp/Telegram `requireAssignment`; message bodies are ignored when sending).
 - `chrome.storage.local`: `nudgeSentCount`, `nudgeLastAt`, `nudgeLastAtByKey`, `nudgePendingSend`.
 
 **Verify live after editing code or popup settings:**

@@ -109,7 +109,7 @@ for(const agent of base.agents){
    canonicalUrl=routeInfo?.canonicalUrl||null;
    isQueryProbe=Boolean(routeInfo?.isQueryProbe);
    const extId=agent.extensionId||base.extensionId||null,extPath=agent.extensionPath||base.extensionPath||null;
-   if(extId||extPath){try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath});}catch{}}
+   try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath,homeDir:process.env.HOME||null});}catch{}
   }
 const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalUrl?{canonicalUrl,isQueryProbe}:{}),...(extensionId?{extensionId}:{}),approve:!process.argv.includes('--no-approve'),approveDryRun:observeOnly||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
   const staged=agent.instructions.includes('[REFILL-LIVE ');
@@ -169,7 +169,7 @@ const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalU
    const repairOut=await runAside(asideArgs,repairCfg,tabHealthMod.buildRepairScript());
    const thLine=repairOut.split('TAB_HEALTH_RECEIPT ').at(-1).split('\n')[0];
    tabHealth=JSON.parse(thLine);
-   if(tabHealth.action==='restored'&&tabHealth.targetId){
+   if(['restored','restore_unverified'].includes(tabHealth.action)&&typeof tabHealth.targetId==='string'&&tabHealth.targetId.length>0){
     ownedMap[ownedKey]=[...new Set([...ownedTargetIds,tabHealth.targetId])];
     fs.writeFileSync(ownedPath,JSON.stringify(ownedMap,null,2)+'\n');
    }

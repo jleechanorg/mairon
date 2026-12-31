@@ -3,6 +3,7 @@ import path from "node:path";
 
 export const DEFAULT_EXTENSION_NAME = "Gemini Agent Auto-Approve";
 export const BADGE_SELECTOR = "#gemini-agent-auto-approve-badge";
+export const DEFAULT_EXTENSION_REL_PATH = path.join("extensions", "gemini-agent-auto-approve");
 
 const AGENT_PATH_RE = /^\/(?:u\/\d+\/)?agent\/?$/;
 const EXT_ID_RE = /^[a-p]{32}$/;
@@ -67,30 +68,29 @@ export function deriveUnpackedExtensionId(extPath) {
   return id;
 }
 
-export function resolveExtensionId({ extensionId = null, extensionPath = null } = {}) {
-  if (extensionId) {
-    if (!EXT_ID_RE.test(extensionId)) {
-      throw new Error(`invalid_extension_id:${extensionId}`);
+/**
+ * Resolve extension ID from explicit override, configured extensionPath, or
+ * default $HOME/extensions/gemini-agent-auto-approve via SHA-256.
+ */
+export function resolveExtensionId({ extensionId = null, extensionPath = null, homeDir = null } = {}) {
+  const cleanId = typeof extensionId === "string" ? extensionId.trim() : "";
+  if (cleanId) {
+    if (!EXT_ID_RE.test(cleanId)) {
+      throw new Error(`invalid_extension_id:${cleanId}`);
     }
-    return extensionId;
+    return cleanId;
   }
-  if (extensionPath) {
-    return deriveUnpackedExtensionId(extensionPath);
+  const cleanPath = typeof extensionPath === "string" ? extensionPath.trim() : "";
+  if (cleanPath) {
+    return deriveUnpackedExtensionId(cleanPath);
+  }
+  const cleanHome = typeof homeDir === "string" ? homeDir.trim() : "";
+  if (cleanHome) {
+    return deriveUnpackedExtensionId(path.join(cleanHome, DEFAULT_EXTENSION_REL_PATH));
   }
   throw new Error("missing_extension_id_or_path");
 }
 
-export function focusSnapshot(tabs) {
-  return JSON.stringify(
-    (tabs || []).filter((t) => t.active).map((t) => [t.targetId, t.focusedWindow ?? null]),
-  );
-}
-
-/**
- * Classify profile tabs for a canonical Agent URL.
- * Tab counts are shared across the entire profile; ephemeral query-string probes
- * are tracked separately from persistent canonical tabs.
- */
 export function classifyProfileTabs(tabs, rawCanonicalUrl) {
   const canonical = canonicalAgentUrl(rawCanonicalUrl);
   const all = tabs || [];
@@ -174,288 +174,32 @@ export function evaluateBadgeHealth({
 }
 
 /**
- * Ensure a persistent background Gemini Agent tab exists and is healthy:
- * - Reuses a healthy existing canonical same-account tab (no duplicates).
- * - Reloads ONLY a broken, owned, inactive, same-account tab with NO drafts.
- * - Preserves active focus, user tabs, pauses, and observe-only mode.
- * - Restores a missing tab by opening the inactive extension popup, verifying
- *   runtime.id, name, and inactive state, creating the canonical tab with
- *   active: false, and closing ONLY the owned popup.
- */
-export async function ensurePersistentTab({
-  agent,
-  canonicalUrl,
-  extensionId = null,
-  extensionPath = null,
-  extensionName = DEFAULT_EXTENSION_NAME,
-  ownedTargetIds = new Set(),
-  observeOnly = false,
-  paused = false,
-  probeUrl = null,
-  probeBadge = null,
-  listBrowserTabs,
-  inspectTab,
-  reloadTab,
-  openPopup,
-}) {
-  const canonical = canonicalAgentUrl(canonicalUrl);
-  const initialTabs = await listBrowserTabs();
-  const beforeFocus = focusSnapshot(initialTabs);
-  const classified = classifyProfileTabs(initialTabs, canonical);
-  const owned = ownedTargetIds instanceof Set ? ownedTargetIds : new Set(ownedTargetIds);
-
-  const base = {
-    agent,
-    canonicalUrl: canonical,
-    profileTabCount: classified.profileTabCount,
-    agentTabCount: classified.agentTabCount,
-    probeTabCount: classified.probeTabs.length,
-    duplicates: Math.max(0, classified.canonicalTabs.length - 1),
-  };
-
-  if (paused) {
-    return {
-      ...base,
-      action: "paused",
-      mutated: false,
-      focusPreserved: true,
-    };
-  }
-
-  const inspected = [];
-  for (const tab of classified.canonicalTabs) {
-    const info = await inspectTab(tab);
-    inspected.push({ tab, info: info || {} });
-  }
-
-  const sameAccount = inspected.filter((e) => e.info.sameAccount === true);
-  const healthy = sameAccount.find((e) => e.info.healthy === true);
-  if (healthy) {
-    const badgeHealth = evaluateBadgeHealth({
-      canonicalBadge: healthy.info.badge,
-      probeBadge,
-      probeUrl,
-    });
-    const afterFocus = focusSnapshot(await listBrowserTabs());
-    return {
-      ...base,
-      action: "reused",
-      targetId: healthy.tab.targetId,
-      mutated: false,
-      focusPreserved: beforeFocus === afterFocus,
-      duplicates: Math.max(0, sameAccount.length - 1),
-      badgeHealth,
-    };
-  }
-
-  if (sameAccount.length > 0) {
-    const candidate = sameAccount[0];
-    const badgeHealth = evaluateBadgeHealth({
-      canonicalBadge: candidate.info.badge,
-      probeBadge,
-      probeUrl,
-    });
-    if (observeOnly) {
-      const afterFocus = focusSnapshot(await listBrowserTabs());
-      return {
-        ...base,
-        action: "observe_broken",
-        targetId: candidate.tab.targetId,
-        mutated: false,
-        focusPreserved: beforeFocus === afterFocus,
-        reason: candidate.info.reason || "unhealthy",
-        badgeHealth,
-      };
-    }
-
-    const isOwned = owned.has(candidate.tab.targetId);
-    const isInactive = candidate.tab.active !== true && candidate.info.active !== true;
-    const isDraftFree = candidate.info.hasDraft === false;
-
-    let refusedReason = null;
-    if (!isOwned) refusedReason = "unowned_tab";
-    else if (!isInactive) refusedReason = "active_tab";
-    else if (!isDraftFree) refusedReason = "draft_present";
-
-    if (refusedReason) {
-      const afterFocus = focusSnapshot(await listBrowserTabs());
-      return {
-        ...base,
-        action: "reload_refused",
-        targetId: candidate.tab.targetId,
-        mutated: false,
-        refusedReason,
-        focusPreserved: beforeFocus === afterFocus,
-        badgeHealth,
-      };
-    }
-
-    if (focusSnapshot(await listBrowserTabs()) !== beforeFocus) {
-      return {
-        ...base,
-        action: "reload_refused",
-        targetId: candidate.tab.targetId,
-        mutated: false,
-        refusedReason: "focus_changed",
-        focusPreserved: false,
-        badgeHealth,
-      };
-    }
-
-    await reloadTab(candidate.tab);
-    const postInfo = (await inspectTab(candidate.tab)) || {};
-    const postBadge = evaluateBadgeHealth({
-      canonicalBadge: postInfo.badge,
-      probeBadge,
-      probeUrl,
-    });
-    const afterFocus = focusSnapshot(await listBrowserTabs());
-    return {
-      ...base,
-      action: "reloaded",
-      targetId: candidate.tab.targetId,
-      mutated: true,
-      recovered: postInfo.healthy === true,
-      focusPreserved: beforeFocus === afterFocus,
-      badgeHealth: postBadge,
-    };
-  }
-
-  if (inspected.length > 0 && sameAccount.length === 0 && observeOnly) {
-    const afterFocus = focusSnapshot(await listBrowserTabs());
-    return {
-      ...base,
-      action: "observe_missing",
-      mutated: false,
-      focusPreserved: beforeFocus === afterFocus,
-      reason: "wrong_account_tab_present",
-    };
-  }
-
-  if (observeOnly) {
-    const afterFocus = focusSnapshot(await listBrowserTabs());
-    return {
-      ...base,
-      action: "observe_missing",
-      mutated: false,
-      focusPreserved: beforeFocus === afterFocus,
-    };
-  }
-
-  const extId = resolveExtensionId({ extensionId, extensionPath });
-  const prePopupFocus = focusSnapshot(await listBrowserTabs());
-  if (prePopupFocus !== beforeFocus) {
-    return {
-      ...base,
-      action: "restore_aborted",
-      reason: "focus_changed",
-      mutated: false,
-      popupClosed: false,
-      focusPreserved: false,
-    };
-  }
-
-  const popupUrl = `chrome-extension://${extId}/popup.html`;
-  let popup = null;
-  try {
-    popup = await openPopup(popupUrl, { active: false });
-    const meta = (await popup.verify()) || {};
-    if (meta.runtimeId !== extId) {
-      return {
-        ...base,
-        action: "restore_aborted",
-        reason: "popup_runtime_id_mismatch",
-        extensionId: extId,
-        mutated: false,
-        popupClosed: true,
-        focusPreserved: beforeFocus === focusSnapshot(await listBrowserTabs()),
-      };
-    }
-    if (meta.name !== extensionName) {
-      return {
-        ...base,
-        action: "restore_aborted",
-        reason: "popup_name_mismatch",
-        extensionId: extId,
-        mutated: false,
-        popupClosed: true,
-        focusPreserved: beforeFocus === focusSnapshot(await listBrowserTabs()),
-      };
-    }
-    if (meta.active !== false) {
-      return {
-        ...base,
-        action: "restore_aborted",
-        reason: "popup_not_inactive",
-        extensionId: extId,
-        mutated: false,
-        popupClosed: true,
-        focusPreserved: beforeFocus === focusSnapshot(await listBrowserTabs()),
-      };
-    }
-    if (focusSnapshot(await listBrowserTabs()) !== beforeFocus) {
-      return {
-        ...base,
-        action: "restore_aborted",
-        reason: "focus_changed",
-        extensionId: extId,
-        mutated: false,
-        popupClosed: true,
-        focusPreserved: false,
-      };
-    }
-
-    const created = await popup.createTab({ url: canonical, active: false });
-    const afterTabs = await listBrowserTabs();
-    const afterFocus = focusSnapshot(afterTabs);
-    const afterClassified = classifyProfileTabs(afterTabs, canonical);
-    return {
-      ...base,
-      action: "restored",
-      targetId: created?.targetId ?? created?.id ?? null,
-      extensionId: extId,
-      popupUrl,
-      popupClosed: true,
-      mutated: true,
-      focusPreserved: beforeFocus === afterFocus,
-      profileTabCount: afterClassified.profileTabCount,
-      agentTabCount: afterClassified.agentTabCount,
-    };
-  } finally {
-    if (popup && typeof popup.close === "function") {
-      await popup.close();
-    }
-  }
-}
-
-/**
- * Build the self-contained Aside REPL script invoked by check.sh on scheduled
- * ticks so missing or broken persistent Gemini Agent tabs are actually repaired
- * in the real Aside browser context (respecting observeOnly, paused, focus,
- * user tabs, owned targets, and drafts).
+ * Single authoritative Aside REPL script invoked by check.sh on scheduled ticks:
+ * - Reuses a healthy canonical same-account tab (no duplicates).
+ * - Reloads ONLY a broken, owned (by real Aside targetId), inactive, same-account
+ *   tab with NO editable drafts (textarea, [contenteditable], or active input).
+ * - In observeOnly / recovery mode: queries tabs & badge health with ZERO mutations
+ *   (no create, no reload, no popup open/close).
+ * - Restores a missing tab via inactive popup chrome-extension://<ID>/popup.html,
+ *   verifying chrome.runtime.id, manifest.name, chrome.tabs.getCurrent().active === false,
+ *   and Aside tab inactive state; calls chrome.tabs.create({url, active: false});
+ *   re-enumerates listBrowserTabs() to bind the EXACT new inactive Aside targetId
+ *   (never storing the numeric Chrome tab id); verifies identity + badge before
+ *   reporting restored; and closes ONLY the owned popup.
  */
 export function buildRepairScript() {
   return `
 var sel=async()=>JSON.stringify((await listBrowserTabs()).filter(t=>t.active).map(t=>[t.targetId,t.focusedWindow??null]));
-var probeBadgeInTab=async(t)=>{
- if(!t||typeof t.evaluate!=='function')return {present:false,text:null,version:null,waitingCount:null};
- return await t.evaluate((selector)=>{
-  const el=document.querySelector(selector);
-  if(!el)return {present:false,text:null,version:null,waitingCount:null};
-  return {
-   present:true,
-   text:(el.textContent||'').trim(),
-   version:(el.dataset&&el.dataset.version)||el.getAttribute('data-version')||null,
-   waitingCount:el.getAttribute('data-sidebar-waiting')!==null?Number(el.getAttribute('data-sidebar-waiting')):null
-  };
- },cfg.badgeSelector||'${BADGE_SELECTOR}');
-};
 var inspectExistingTab=async(t)=>{
  const info=await t.evaluate((c)=>{
   const urlMatch=location.origin+location.pathname.replace(/\\/+$/,'')===c.canonicalUrl;
   const hasEmail=!c.email||[...document.querySelectorAll('[aria-label*="Google Account"]')].some(e=>(e.ariaLabel||'').includes(c.email));
-  const box=document.querySelector('[contenteditable=true][aria-label="Ask Gemini"]');
-  const hasDraft=!!(box&&(box.innerText||'').trim().length>0);
+  const isVisible=(el)=>!el.disabled&&!el.readOnly&&(el.offsetParent===undefined||el.offsetParent!==null);
+  const hasDraft=[
+   ...[...document.querySelectorAll('textarea')].filter(isVisible).map(el=>String(el.value||'').trim()),
+   ...[...document.querySelectorAll('[contenteditable]')].filter(el=>el.getAttribute('contenteditable')!=='false').map(el=>String(el.innerText||el.textContent||'').trim()),
+   ...[...document.querySelectorAll('input[type="text"],input:not([type]),input[type="search"],input[type="url"],input[type="email"],[role="textbox"]')].filter(isVisible).map(el=>String(el.value||el.innerText||el.textContent||'').trim()),
+  ].some(v=>v.length>0);
   const openBtn=document.querySelector('button[aria-label$=", open activity"]');
   const badge=document.querySelector(c.badgeSelector);
   return {
@@ -469,6 +213,7 @@ var inspectExistingTab=async(t)=>{
  },{canonicalUrl:cfg.canonicalUrl,email:cfg.email||'',badgeSelector:cfg.badgeSelector||'${BADGE_SELECTOR}'});
  return {...info,active:t.active===true};
 };
+var readOnly=Boolean(cfg.observeOnly||cfg.recovery);
 var before=await sel();
 var tabs=await listBrowserTabs();
 var owned=new Set(cfg.ownedTargetIds||[]);
@@ -490,8 +235,8 @@ if(cfg.paused){
  }else if(sameAccount.length>0){
   const cand=sameAccount[0];
   const badgeHealth={ok:Boolean(cand.info.badge&&cand.info.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...cand.info.badge};
-  if(cfg.observeOnly||cfg.recovery){
-   out={...out,action:'observe_broken',targetId:cand.tab.targetId,reason:cand.info.reason||'unhealthy',badgeHealth};
+  if(readOnly){
+   out={...out,action:'observe_broken',targetId:cand.tab.targetId,reason:cand.info.reason||'unhealthy',hasDraft:cand.info.hasDraft,badgeHealth};
   }else if(!owned.has(cand.tab.targetId)){
    out={...out,action:'reload_refused',targetId:cand.tab.targetId,refusedReason:'unowned_tab',badgeHealth};
   }else if(cand.tab.active===true||cand.info.active===true){
@@ -506,7 +251,7 @@ if(cfg.paused){
    const post=await inspectExistingTab(cand.handle);
    out={...out,action:'reloaded',targetId:cand.tab.targetId,mutated:true,recovered:post.healthy===true,badgeHealth:{ok:Boolean(post.badge&&post.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...post.badge}};
   }
- }else if(cfg.observeOnly||cfg.recovery){
+ }else if(readOnly){
   out={...out,action:'observe_missing',...(inspected.length>0?{reason:'wrong_account_tab_present'}:{})};
  }else if(!cfg.extensionId){
   out={...out,action:'restore_aborted',reason:'missing_extension_id'};
@@ -518,25 +263,48 @@ if(cfg.paused){
   try{
    popupTab=await openTab(popupUrl,{active:false});
    await sleep(cfg.popupWaitMs||500);
-   const meta=await popupTab.evaluate(()=>{
+   const meta=await popupTab.evaluate(async()=>{
     const m=(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.getManifest)?chrome.runtime.getManifest():{};
-    return {runtimeId:(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.id)||null,name:m.name||null};
+    const cur=(typeof chrome!=='undefined'&&chrome.tabs&&chrome.tabs.getCurrent)?await chrome.tabs.getCurrent():null;
+    return {
+     runtimeId:(typeof chrome!=='undefined'&&chrome.runtime&&chrome.runtime.id)||null,
+     name:m.name||null,
+     tabActive:cur?cur.active:null
+    };
    });
    const liveTabs=await listBrowserTabs();
    const popupEntry=liveTabs.find(t=>t.targetId===popupTab.targetId)||popupTab;
-   const isInactive=popupEntry.active===false;
+   const asideInactive=popupEntry.active===false;
    if(meta.runtimeId!==cfg.extensionId){
     out={...out,action:'restore_aborted',reason:'popup_runtime_id_mismatch',popupClosed:true};
    }else if(meta.name!==cfg.extensionName){
     out={...out,action:'restore_aborted',reason:'popup_name_mismatch',popupClosed:true};
-   }else if(!isInactive){
+   }else if(meta.tabActive!==false||!asideInactive){
     out={...out,action:'restore_aborted',reason:'popup_not_inactive',popupClosed:true};
    }else if(before!==await sel()){
     out={...out,action:'restore_aborted',reason:'focus_changed',popupClosed:true,focusPreserved:false};
    }else{
+    const preCreateIds=new Set((await listBrowserTabs()).map(t=>t.targetId));
     const created=await popupTab.evaluate((url)=>chrome.tabs.create({url,active:false}),cfg.canonicalUrl);
+    const chromeTabId=(created&&typeof created.id==='number')?created.id:null;
     await sleep(cfg.waitMs||6900);
-    out={...out,action:'restored',targetId:(created&&(created.targetId||created.id))||null,extensionId:cfg.extensionId,popupUrl,popupClosed:true,mutated:true};
+    const postTabs=await listBrowserTabs();
+    const added=postTabs.filter(t=>!preCreateIds.has(t.targetId)&&t.targetId!==popupTab.targetId&&t.active===false&&t.url===cfg.canonicalUrl);
+    if(added.length!==1){
+     out={...out,action:'restore_unverified',reason:'new_target_count_'+added.length,chromeTabId,extensionId:cfg.extensionId,popupUrl,popupClosed:true,mutated:true};
+    }else{
+     const boundTargetId=added[0].targetId;
+     const newHandle=typeof attachTab==='function'?await attachTab(boundTargetId):added[0];
+     const verified=await inspectExistingTab(newHandle);
+     const badgeHealth={ok:Boolean(verified.badge&&verified.badge.present),selector:cfg.badgeSelector||'${BADGE_SELECTOR}',...verified.badge};
+     if(!verified.sameAccount){
+      out={...out,action:'restore_unverified',reason:'identity_mismatch',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,popupClosed:true,mutated:true,badgeHealth};
+     }else if(!badgeHealth.ok){
+      out={...out,action:'restore_unverified',reason:'badge_missing_after_restore',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,popupClosed:true,mutated:true,badgeHealth};
+     }else{
+      out={...out,action:'restored',targetId:boundTargetId,chromeTabId,extensionId:cfg.extensionId,popupUrl,popupClosed:true,mutated:true,badgeHealth};
+     }
+    }
    }
   }finally{
    if(popupTab&&typeof popupTab.close==='function')await popupTab.close();

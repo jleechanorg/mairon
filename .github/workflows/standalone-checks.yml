@@ -24,6 +24,12 @@ jobs:
           node-version: '22'
       - name: Test approval extensions
         run: |
+          if command -v chromium >/dev/null 2>&1; then
+            # Runner /etc/environment sets CHROME_BIN=/usr/bin/google-chrome, whose branded
+            # builds (137+) drop --load-extension; prefer preinstalled unbranded Chromium for MV3 E2E.
+            export CHROME_BIN="$(command -v chromium)"
+            echo "Using CHROME_BIN=$CHROME_BIN ($("$CHROME_BIN" --version 2>/dev/null || echo unknown))"
+          fi
           node extensions/shared/sync.js --check
           node --test extensions/shared/test/*.test.js \
             extensions/dot-auto-approve/test/*.test.mjs \

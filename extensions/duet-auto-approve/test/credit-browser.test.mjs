@@ -136,13 +136,13 @@ async function withExtensionBrowser(config, fn) {
     };
     await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*' }, { urlPattern: 'http://*' }] });
     await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-    let swTarget = null;
+    let swTarget = null, lastTargets = [];
     for (let i = 0; i < 60 && !swTarget; i++) {
-      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      swTarget = targets.find((t) => t.type === 'service_worker' && /credit\.js/.test(t.url));
+      lastTargets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      swTarget = lastTargets.find((t) => t.type === 'service_worker' && /credit\.js/.test(t.url));
       if (!swTarget) await sleep(150);
     }
-    assert.ok(swTarget, 'MV3 service worker (credit.js) did not register');
+    assert.ok(swTarget, `MV3 service worker (credit.js) did not register (chrome=${CHROME}, targets=${JSON.stringify(lastTargets.map((t) => ({ type: t.type, url: t.url })))}${stderrBuf ? `, stderr=${stderrBuf.trim()}` : ''})`);
     const attached = await send('Target.attachToTarget', { targetId: swTarget.id, flatten: true });
     const swSessionId = attached.result.sessionId;
     const swEval = async (expression) => {

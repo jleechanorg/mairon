@@ -16,4 +16,8 @@ module.exports = {
     allowExtra: ['allow tool', 'allow claude'],
     approvalContextExtra: ['\\bmcp\\b', 'computer use', 'use (this |the )?(tool|connector|integration)', 'permission to'],
   },
+  // Strict scope: only the real Claude Duet conversation, never claude.ai/chat, claude.ai/code, or embedded Message Claude Code views.
+  allowedOrigins: ['https://claude.ai'],
+  allowedPathPattern: /^\/duet\/?$/i,
+  composerSelectors: ['textarea[aria-label="Message Claude Duet"]'],
 };

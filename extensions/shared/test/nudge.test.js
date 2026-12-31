@@ -1094,8 +1094,10 @@ function stuckComposerPage(opts = {}) {
   page.record = () => (page.local.nudgePendingSend || {})[page.url.toLowerCase()];
   page.mount = async (composer = page.comp) => {
     let onMessage = null;
+    const warnings = [];
+    let cleared = 0;
     const chrome = {
-      runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener() {} } },
+      runtime: { id: 'test', onMessage: { addListener: (f) => { onMessage = f; }, removeListener() {} } },
       storage: {
         sync: { get: (d) => Promise.resolve({ ...d, ...page.sync }) },
         local: {
@@ -1124,7 +1126,8 @@ function stuckComposerPage(opts = {}) {
       },
       Date: { now: () => page.now },
       setTimeout: (f, ms) => { page.now += ms || 0; if (page.onTimer) page.onTimer(); return setImmediate(f); }, clearTimeout: clearImmediate,
-      setInterval: () => 1, clearInterval() {},
+      setInterval: () => 1, clearInterval() { cleared++; },
+      console: { warn: (text) => warnings.push(text) },
       getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
       Event: function Event(t) { this.type = t; },
       InputEvent: function InputEvent(t) { this.type = t; },
@@ -1133,6 +1136,8 @@ function stuckComposerPage(opts = {}) {
     const handle = mod.exports.attachContentScript({ marker: 'dot-auto-approve' });
     await page.settle();
     return {
+      invalidate: () => { delete chrome.runtime.id; },
+      warnings, cleared: () => cleared,
       // Time passes, then the content script's own timer runs one check.
       after: async (minutes) => { page.now += minutes * 60 * 1000; handle.check(); await page.settle(); },
       isOwnLeftover: (t) => handle.isOwnLeftover(t),
@@ -1600,4 +1605,20 @@ test('stuck composer: when the user sends the leftover themselves after a nudge 
   await tab.after(20);
   assert.deepEqual(page.sent, ['Keep going'], 'the next one comes a full interval later');
   tab.stop();
+});
+
+test('invalidated extension context warns only once without changing timer or disabled send behavior', async () => {
+  const page = stuckComposerPage({ sync: { nudgeEnabled: false } });
+  const mounted = await page.mount();
+  assert.deepEqual(mounted.warnings, []);
+  mounted.invalidate();
+  await mounted.after(21);
+  await mounted.after(21);
+  assert.equal(mounted.warnings.length, 1);
+  assert.match(mounted.warnings[0], /Extension context invalidated/);
+  assert.equal(mounted.cleared(), 0);
+  assert.equal(page.listeners.length, 1);
+  assert.equal(page.text(), '');
+  assert.equal(page.clicks + page.enters, 0);
+  mounted.stop();
 });

@@ -1900,7 +1900,7 @@ test('P1#1a: attachContentScript clears pending on denied credit so two ticks ca
   const now = 10_000_000 + 25 * 60 * 1000;
   const url = 'https://claude.ai/duet';
   const pk = NudgeMode.pageKey(url);
-  const leftover = 'leftover nudge text';
+  const leftover = GENERIC_MSG;
   const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4 };
   const localStore = {
     nudgeLastAt: 10_000_000,

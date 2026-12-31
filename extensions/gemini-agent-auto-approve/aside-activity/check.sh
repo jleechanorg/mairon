@@ -22,7 +22,9 @@ import http from 'node:http';
 import {promisify} from 'node:util';
 import {execFile,execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
-const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
+const scriptsDir=process.env.HOME+'/.claude/skills/gemini-agent/scripts/';
+const code=fs.readFileSync(scriptsDir+'activity.js','utf8');
+const tabHealthMod=fs.existsSync(scriptsDir+'tab-health.mjs')?await import(scriptsDir+'tab-health.mjs'):null;
 const execute=promisify(execFile);
 // Aside runs outside this filesystem. Retire the read-only check before retry.
 const withPauseCheck=async(settings,invoke)=>{
@@ -100,7 +102,16 @@ for(const agent of base.agents){
   const wantCli=!process.argv.includes('--observe-only')&&!agent.observe_only&&hourSlot>lastCliHour;
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
-  const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:process.argv.includes('--observe-only')||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
+  const observeOnly=process.argv.includes('--observe-only')||Boolean(agent.observe_only);
+let canonicalUrl=null,isQueryProbe=false,extensionId=null;
+if(tabHealthMod){
+ const rawUrl=agent.canonicalUrl||agent.url||tabHealthMod.CONFIGURED_ROUTES[agent.alias]?.canonicalUrl||null;
+ if(rawUrl){try{canonicalUrl=tabHealthMod.canonicalAgentUrl(rawUrl);}catch{}}
+ if(agent.url){isQueryProbe=tabHealthMod.isEphemeralProbeUrl(agent.url);}
+ const extId=agent.extensionId||base.extensionId||null,extPath=agent.extensionPath||base.extensionPath||null;
+ if(extId||extPath){try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath});}catch{}}
+}
+const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalUrl?{canonicalUrl,isQueryProbe}:{}),...(extensionId?{extensionId}:{}),approve:!process.argv.includes('--no-approve'),approveDryRun:observeOnly||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
   const staged=agent.instructions.includes('[REFILL-LIVE ');
   const windowFile='../mairon-orch/refill-live-window.json';
   const ownerWindow=fs.existsSync(windowFile)?JSON.parse(fs.readFileSync(windowFile,"utf8")):null;

@@ -197,4 +197,13 @@ if(receipt.action==='sent'&&await same()){
    action:observed.action==='unverified'?'unverified':'sent',
    markerVerified:await same()&&await tab.evaluate(m=>document.body.innerText.includes(m),sent.marker)};
 }
-console.log('ACTIVITY_RECEIPT '+JSON.stringify({...receipt,focusPreserved:before===await sel()}));
+var badgeHealth=null;
+try{
+ const b=await tab.evaluate(()=>{
+  const el=document.querySelector('[data-gaa-badge],#gaa-badge,[data-sidebar-waiting]');
+  return {present:!!el,waitingCount:el&&el.getAttribute('data-sidebar-waiting')!==null?Number(el.getAttribute('data-sidebar-waiting')):null};
+ });
+ const isQuery=/[?#]/.test(String(cfg.url||''));
+ badgeHealth={present:!!b.present,waitingCount:b.waitingCount,route:isQuery?'query_probe':'canonical',probeMissingExpected:isQuery&&!b.present};
+}catch{badgeHealth={present:false,waitingCount:null,route:'unknown',probeMissingExpected:false};}
+console.log('ACTIVITY_RECEIPT '+JSON.stringify({...receipt,badgeHealth,focusPreserved:before===await sel()}));

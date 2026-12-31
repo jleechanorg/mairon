@@ -12,7 +12,7 @@ TS="$(date -u +%Y%m%dT%H%M%SZ)"
 
 mkdir -p "$TARGET_SCRIPTS_DIR" "$STATE_DIR" "$LAUNCH_AGENTS_DIR"
 
-for name in activity.js check.sh; do
+for name in activity.js tab-health.mjs check.sh; do
   src="$SCRIPT_DIR/$name"
   dst="$TARGET_SCRIPTS_DIR/$name"
 

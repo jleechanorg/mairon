@@ -1,6 +1,6 @@
 ---
 name: mairon-steer
-description: Steer local (cmux) and cloud agents (Dots, Gemini Agents G1-G3, Muse, Duet, Grok, Instinct) using Mairon, background Aside /browser, and the custom nudger extensions — appending new instructions to existing nudgeAssignments instead of replacing active work.
+description: Steer local (cmux) and cloud agents (Dots, Gemini Agents G1-G3, Muse, Duet, Grok, Instinct) using Mairon and background Aside /browser; recurring nudger extensions send only the generic standing message while keeping target keys intact.
 ---
 
 # /mairon-steer
@@ -9,11 +9,10 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 
 ## Core Rules
 
-1. **Append, never overwrite another agent's work.**
-   - Before steering a seat or editing a nudger message, inspect its **live current task** (cmux screen/history, Dot `Activity` tab, Gemini Activity cards, or existing `nudgeAssignments[key]`).
-   - When adding a task to an existing `nudgeAssignments` entry or `nudgeCustomMessage`, **read the current text first and append** a dated block (`\n\n[YYYY-MM-DD HH:MM PT — <TAG>] <new instruction>`) rather than replacing existing instructions.
+1. **Generic-only recurring nudgers; never overwrite another agent's active work.**
+   - Before steering a seat, inspect its **live current task** (cmux screen/history, Dot `Activity` tab, Gemini Activity cards).
+   - **Do NOT append task instructions to `nudgeAssignments` or `nudgeCustomMessage` for scheduled reminders** (Jeffrey, 2026-12-31 12:05 PM PT). All recurring automatic nudgers send only the exact generic message below; keep `nudgeAssignments` target keys intact for chat scoping (`requireAssignment`).
    - Keep `one writer per branch/PR` — never assign a second agent to edit the same branch or PR.
-   - Keep the combined nudger string **<= 2000 chars** (trim completed/merged items before dropping active ones).
 2. **Role split (`mairon/surface-owners.json`):**
    - `coord` drives **P0** tasks (local + cloud agents).
    - `mairon p1` drives **P1** tasks (local + cloud agents).
@@ -22,7 +21,7 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 3. **Never steal focus.** Use headless `cmux` CLI for local surfaces and **background Aside** (`/browser`) for cloud assistants — record frontmost app (`lsappinfo front`) before and after the first interaction. Never activate a window or attach to personal Chrome.
 4. **Holds stay intact.** Never auto-approve payment/billing writes, unauthorized prod deploys, force pushes, destructive deletes, secret/credential changes, or physical 2FA/passkeys.
 5. **Proof over ACKs.** Count a steer as working only when a real artifact appears (branch SHA, PR comment, test output, or `nudgeSentCount` increment + cleared composer). ACKs alone never prove execution.
-6. **Remind cloud agents to push every 5 minutes.** Cloud VM local disk is not stable/persistent — every cloud dispatch and `nudgeAssignments` steer MUST instruct the agent to commit and push in-progress work to its own remote branch every 5 minutes (WIP commits are fine; never force-push).
+6. **Remind cloud agents to push every 5 minutes.** Cloud VM local disk is not stable/persistent — every manual cloud dispatch MUST instruct the agent to commit and push in-progress work to its own remote branch every 5 minutes (WIP commits are fine; never force-push). Recurring nudgers stay generic.
 7. **Disk cleanup stays quiet and parallel.** Routine `diskm` maintenance uses existing scheduled jobs and owner checkpoints. It must not send inbox prompts, type into terminals, press Enter, wake, restart, or renew a worker. Preserve emergency disk recovery and its existing authority. Workers may check and clean their own eligible outputs at a natural checkpoint without pausing authorized work.
 
 ---
@@ -72,30 +71,26 @@ For P0 and P1 cloud reviews and named research findings, produce the receipt in 
 
 At each verified acknowledgment, execution step, result or hold change, feed the verified update to `python3 -B scripts/mairon_dispatch_receipt.py observe-work RECEIPT_PATH`. Check original evidence before recording issuer and disposition. Assign consecutive revisions starting at 1 per attempt in source order. A cleared composer is delivery only. Preserve the active hold until its actual release. If authority, identity or evidence is missing, keep the receipt unbound and report the gap. Never reconstruct past attempts from seat activity.
 
-## 3. Custom Nudger Extensions (`nudgeAssignments`)
+## 3. Generic Nudger Extensions (`nudge-mode.js`)
 
 All six Mairon browser extensions share `extensions/shared/nudge-mode.js`:
 - `dot-auto-approve/` · `gemini-agent-auto-approve/` · `muse-auto-approve/` · `duet-auto-approve/` · `whatsapp-nudger/` · `telegram-nudger/`
 
-**Storage keys:**
-- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 30), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (map keyed by assistant URL, path prefix, ID, or page title — supports `{hours}`, `{span}`, `{workers}` placeholders).
+**Generic-only policy (Jeffrey, 2026-12-31 12:05 PM PT):**
+All recurring automatic and popup nudges send **only** this exact generic message (custom per-URL and global reminder text is retired):
+```text
+Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.
+```
+
+**Storage keys (kept intact for scoping, cadence, counters, and safety):**
+- `chrome.storage.sync`: `nudgeEnabled`, `nudgeEveryMin` (default 30), `nudgeWindowHours` (default 4), `nudgeCustomMessage`, **`nudgeAssignments`** (target keys kept intact for `requireAssignment` scoping on WhatsApp/Telegram; message bodies are ignored when sending).
 - `chrome.storage.local`: `nudgeSentCount`, `nudgeLastAt`, `nudgeLastAtByKey`, `nudgePendingSend`.
 
-**Safe append workflow (NEVER replace active instructions):**
-1. Open the extension popup (or read `chrome.storage.sync.get(['nudgeAssignments', 'nudgeCustomMessage'])` via Aside background tab).
-2. Read the existing value for the exact tab key (e.g. `https://chatgpt.com/dots/...` or `https://gemini.google.com/u/1/agent`).
-3. **Preserve every still-active line**; remove only items verified merged/closed on GitHub.
-4. **Append** the new instruction block with timestamp & tag:
-   ```text
-   <existing active instructions>
-
-   [2026-12-25 07:10Z — TAG] <repo/branch/SHA, concrete action, acceptance, 20-30m push rule, holds>
-   ```
-5. Save back via the popup (`#nudgeAssignmentSave`, or bulk `#nudgeAssignmentsJson` → `#nudgeAssignmentsImport`) — keep total length `<= 2000` chars.
-6. **Verify live after editing code or popup settings:**
-   - If extension source files changed: run `node extensions/shared/sync.js`, open background Aside `chrome://extensions`, click **`#dev-reload-button`**, check for `Errors`, refresh target tab (only if composer is empty).
-   - Verify **submit, cleared composer, and `#nudgeSentCount` / floating `· nudges: N` badge** increment on the next **Send now** or interval tick.
-   - An existing unsent draft is never overwritten (nudger skips safely instead).
+**Verify live after editing code or popup settings:**
+- Do **not** append or update task-specific instructions in `nudgeAssignments` or `nudgeCustomMessage` for scheduled reminders; send task assignments directly as manual one-off dispatches.
+- If extension source files changed: run `node extensions/shared/sync.js`, open background Aside `chrome://extensions`, click **`#dev-reload-button`**, check for `Errors`, refresh target tab (only if composer is empty).
+- Keep route restrictions, `requireAssignment`, pause, credit gate, and draft safety intact (an existing unsent draft is never overwritten).
+- Verify **submit, cleared composer, and `#nudgeSentCount` / floating `· nudges: N` badge** increment on the next **Send now** or interval tick.
 
 ---
 

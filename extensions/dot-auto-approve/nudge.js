@@ -2,13 +2,13 @@
 
 // Shared optional nudge mode for all auto-approve extensions.
 // When enabled, once every N minutes (default 30) it types and sends a message into the
-// page's chat composer: review the last H hours (default 4) of asks and keep working until
-// the goals are truly complete, or send a configured global / per-assistant custom message.
+// page's chat composer using the generic standing message (custom per-assistant and global
+// task text is retired for automatic nudges; assignment keys stay intact for requireAssignment).
 // Classic script: exposes NudgeMode on globalThis and module.exports for node --test.
 const NudgeMode = (() => {
   const DEFAULTS = { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} };
-  const DEFAULT_MESSAGE_TEMPLATE = 'Review the last {span} of asks. Your cloud autonomy window stays open. Follow CLOUD_ASSISTANT_SOUL.md. Continue authorized work, including merges and deployments already covered by repository or owner approval. Keep unblocked work moving when another task is held. Respect a specific live owner stop or a real approval gate for new spend, credentials, destructive changes, force-pushes or external sends. All payments need authority. Commit and push your branch every 5 minutes.';
-  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = DEFAULT_MESSAGE_TEMPLATE + ' Use up to {workers} available internal workers. You still own and finish the primary work.';
+  const DEFAULT_MESSAGE_TEMPLATE = 'Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.';
+  const DEFAULT_WORKERS_MESSAGE_TEMPLATE = DEFAULT_MESSAGE_TEMPLATE;
   const LIMITS = {
     everyMinMin: 1,
     everyMinMax: 1440,
@@ -184,21 +184,10 @@ const NudgeMode = (() => {
       .replace(/\{workers\}/g, workers > 0 ? String(workers) : '');
   }
 
-  function message(settings, options) {
-    const s = sanitize(settings);
-    const span = s.windowHours === 1 ? '1 hour' : s.windowHours + ' hours';
-    const opts = options || {};
-    const rawWorkers = Number(opts.workers);
-    const workers = Number.isFinite(rawWorkers) && rawWorkers > 0 ? clampInt(rawWorkers, 1, 64, 0) : 0;
-    const matched = resolveAssignment(s, opts);
-    const template = (matched && matched.message) || s.customMessage;
-    if (template) {
-      return applyPlaceholders(template, s.windowHours, span, workers);
-    }
-    if (workers > 0) {
-      return applyPlaceholders(DEFAULT_WORKERS_MESSAGE_TEMPLATE, s.windowHours, span, workers);
-    }
-    return applyPlaceholders(DEFAULT_MESSAGE_TEMPLATE, s.windowHours, span, workers);
+  // Recurring automatic and popup nudges always send the generic standing message.
+  // resolveAssignment() stays intact for requireAssignment chat scoping.
+  function message() {
+    return DEFAULT_MESSAGE_TEMPLATE;
   }
 
   function due(settings, lastAt, now) {

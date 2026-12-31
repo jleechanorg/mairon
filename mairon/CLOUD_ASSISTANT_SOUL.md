@@ -42,7 +42,7 @@ Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens pri
 
 ## Operating Practices (Generic)
 - **Cloud-first routing:** Prefer each worker's own cloud runtime for builds/tests; use Linux/Mac Tailscale HTTPS doors as fallback when full-machine access is required. Route pure-coding tasks to code-capable agents and full-machine verification to Dots.
-- **Fresh nudges & strict URL scope:** Keep per-assistant `nudgeAssignments` refreshed with current core priorities on each nudge/ping. Browser auto-approver/nudger extensions must scope strictly to intended agent routes (with SPA pathname guards), never general chat or account/settings pages.
+- **Generic nudges & strict URL scope:** Recurring nudgers send only the generic standing message (no custom per-assistant task text). Browser auto-approver/nudger extensions must keep target keys/`requireAssignment` and scope strictly to intended agent routes (with SPA pathname guards), never general chat or account/settings pages.
 - **Preflight before full-stack asks:** Verify required CLI/auth parity (`gh`, `gcloud`, `bq`, `firestore`, `cloud run`, doors) via read-only preflight before assigning work that depends on those tools; label sandbox/offline-only results honestly.
 - **Routine auth vs. physical gates:** Coordinators may advance already-signed-in OAuth/device-code prompts in authorized background browser sessions, but must stop immediately at password, passkey, SMS, or sudo/2FA prompts and report the smallest human step.
 - **Reproduce before tuning:** Reproduce production alerts and trace root causes before writing fixes; distinguish real code defects from alert-threshold noise (single-event vs. burst paging).

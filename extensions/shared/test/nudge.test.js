@@ -19,12 +19,13 @@ test('defaults: optional (off), every 30 minutes, last 4 hours, blank custom mes
   assert.deepEqual(N.sanitize(null), { enabled: false, everyMin: 30, windowHours: 4, customMessage: '', assignments: {} });
 });
 
-test('per-assistant assignments normalize keys, enforce precedence and quota, and support placeholders', () => {
+const GENERIC_MSG = 'Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.';
+
+test('per-assistant assignments preserve target keys, precedence, quota; message stays generic', () => {
   assert.equal(N.pageKey('https://gemini.google.com/u/1/agent?pageId=none'), 'https://gemini.google.com/u/1/agent');
   assert.equal(N.pageKey('https://chatgpt.com/dots/home/'), 'https://chatgpt.com/dots/home');
   assert.equal(N.normalizeTargetKey(' /u/1/agent/?foo=1 '), '/u/1/agent');
   assert.equal(N.normalizeTargetKey('  Dot  Secondary '), 'dot secondary');
-
   const settings = {
     windowHours: 4,
     customMessage: 'Fallback custom ({span})',
@@ -35,39 +36,24 @@ test('per-assistant assignments normalize keys, enforce precedence and quota, an
       'review queue': 'Title match task',
     },
   };
-  // Exact normalized URL beats prefix/path/fallback; query strings are ignored.
-  assert.equal(
-    N.message(settings, { url: 'https://gemini.google.com/u/1/agent?pageId=none&tab=1' }),
-    'G1 Auto Battler (4h)',
-  );
-  // Path boundary: /agent matches /agent and /agent/subtask, not /u/1/agent or /agent2.
-  assert.equal(
-    N.message(settings, { url: 'https://gemini.google.com/agent/task-9' }),
-    'G2 Backend Offline (4h)',
-  );
-  assert.equal(
-    N.message(settings, { url: 'https://gemini.google.com/agent2' }),
-    'Fallback custom (4 hours)',
-  );
-  // Path prefix with workers placeholder.
-  assert.equal(
-    N.message(settings, { url: 'https://chatgpt.com/dots/dot-alpha/thread-1', workers: 6 }),
-    'Dot A (6w)',
-  );
-  // Title fallback for non-URL/non-path keys.
-  assert.equal(
-    N.message(settings, { url: 'https://claude.ai/chat/abc', title: 'Stage 5 Review Queue' }),
-    'Title match task',
-  );
-  // Unmatched page falls back to global customMessage.
-  assert.equal(
-    N.message(settings, { url: 'https://claude.ai/chat/abc', title: 'Other' }),
-    'Fallback custom (4 hours)',
-  );
-  // Prototype keys are rejected safely.
+  assert.equal(N.resolveAssignment(settings, { url: 'https://gemini.google.com/u/1/agent?pageId=none&tab=1' })?.key, 'https://gemini.google.com/u/1/agent');
+  assert.equal(N.resolveAssignment(settings, { url: 'https://gemini.google.com/agent/task-9' })?.key, 'https://gemini.google.com/agent');
+  assert.equal(N.resolveAssignment(settings, { url: 'https://gemini.google.com/agent2' }), null);
+  assert.equal(N.resolveAssignment(settings, { url: 'https://chatgpt.com/dots/dot-alpha/thread-1', workers: 6 })?.key, '/dots/dot-alpha');
+  assert.equal(N.resolveAssignment(settings, { url: 'https://claude.ai/chat/abc', title: 'Stage 5 Review Queue' })?.key, 'review queue');
+  assert.equal(N.resolveAssignment(settings, { url: 'https://claude.ai/chat/abc', title: 'Other' }), null);
+  for (const opts of [
+    { url: 'https://gemini.google.com/u/1/agent?pageId=none&tab=1' },
+    { url: 'https://gemini.google.com/agent/task-9' },
+    { url: 'https://gemini.google.com/agent2' },
+    { url: 'https://chatgpt.com/dots/dot-alpha/thread-1', workers: 6 },
+    { url: 'https://claude.ai/chat/abc', title: 'Stage 5 Review Queue' },
+    { url: 'https://claude.ai/chat/abc', title: 'Other' },
+  ]) {
+    assert.equal(N.message(settings, opts), GENERIC_MSG);
+  }
   const protoAttempt = Object.assign(Object.create(null), { __proto__: 'bad', constructor: 'bad', prototype: 'bad', 'valid-key': 'good' });
   assert.deepEqual(N.sanitizeAssignments(protoAttempt), { 'valid-key': 'good' });
-  // Quota guard keeps serialized assignments safely under Chrome sync 8192-byte item limit.
   const huge = {};
   for (let i = 0; i < 10; i++) huge['https://example.com/a/' + i] = 'x'.repeat(1500);
   const clamped = N.sanitizeAssignments(huge);
@@ -75,34 +61,16 @@ test('per-assistant assignments normalize keys, enforce precedence and quota, an
   assert.ok(Buffer.byteLength(JSON.stringify(clamped), 'utf8') <= N.LIMITS.assignmentsJsonMaxBytes);
 });
 
-test('customMessage overrides default, supports placeholders, trims and clamps', () => {
-  assert.equal(N.message({ windowHours: 4, customMessage: '  Keep going!  ' }), 'Keep going!');
-  assert.equal(
-    N.message({ windowHours: 3, customMessage: 'Check last {span} ({hours}h), delegate {workers}' }, { workers: 6 }),
-    'Check last 3 hours (3h), delegate 6',
-  );
-  assert.equal(N.message({ windowHours: 1, customMessage: '   ' }), N.message({ windowHours: 1 }));
+test('customMessage is sanitized for storage but message always returns exact generic text', () => {
+  assert.equal(N.message({ windowHours: 4, customMessage: '  Keep going!  ' }), GENERIC_MSG);
+  assert.equal(N.message({ windowHours: 3, customMessage: 'Check last {span} ({hours}h), delegate {workers}' }, { workers: 6 }), GENERIC_MSG);
+  assert.equal(N.message({ windowHours: 1, customMessage: '   ' }), GENERIC_MSG);
+  assert.equal(N.message({ windowHours: 4 }, { workers: 6 }), GENERIC_MSG);
+  for (const workers of ['abc', 0]) assert.equal(N.message({ windowHours: 4 }, { workers }), GENERIC_MSG);
   assert.equal(N.sanitize({ customMessage: 123 }).customMessage, '');
   assert.equal(N.sanitize({ customMessage: 'a'.repeat(2500) }).customMessage.length, 2000);
-});
-
-test('message makes the span a lookback and keeps standing authorized work moving', () => {
-  const message=N.message({windowHours:4});
-  assert.match(message,/last 4 hours.*cloud autonomy window stays open/);
-  assert.match(message,/merges and deployments already covered by repository or owner approval/);
-  assert.match(message,/Keep unblocked work moving when another task is held/);
-  assert.match(message,/specific live owner stop or a real approval gate/);
-  assert.match(message,/new spend, credentials, destructive changes, force-pushes or external sends/);
-  assert.match(message,/push your branch every 5 minutes/);
-  assert.doesNotMatch(message,/hold prod deploys/);
-});
-
-test('message with worker count delegates without abandoning main worker ownership', () => {
-  const message=N.message({windowHours:4},{workers:6});
-  assert.match(message,/up to 6 available internal workers/);
-  for (const workers of ['abc', 0]) assert.equal(N.message({ windowHours: 4 }, { workers }), N.message({ windowHours: 4 }));
-  assert.match(message,/still own and finish the primary work/);
-  assert.match(message,/last 4 hours.*cloud autonomy window stays open/);
+  assert.equal(N.DEFAULT_MESSAGE_TEMPLATE, GENERIC_MSG);
+  assert.equal(N.DEFAULT_WORKERS_MESSAGE_TEMPLATE, GENERIC_MSG);
 });
 
 test('sanitize clamps everyMin and windowHours and rejects bad values', () => {
@@ -242,7 +210,7 @@ test('headless-style mock: content mount sends only after the interval, never re
   // No toast element is rendered at all; the sent message is the only feedback.
   assert.equal(appended.length, 0, 'no toast element rendered');
   assert.equal(sendBtn.clicked, true, 'send button clicked');
-  assert.match(composerEl.textContent, /last 4 hours of asks/);
+  assert.equal(composerEl.textContent, GENERIC_MSG);
   handle.stop();
 });
 
@@ -464,7 +432,7 @@ test('content runtime uses per-assistant assignments across SPA navigation and k
   fakeNow += 10 * 60 * 1000;
   tick();
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(sentTexts, ['G1 assignment']);
+  assert.deepEqual(sentTexts, [GENERIC_MSG]);
   // SPA navigate to G2: starts G2 clock without clobbering G1, then fires G2 assignment after 10 min.
   win.location.href = 'https://gemini.google.com/agent?pageId=none';
   tick();
@@ -472,7 +440,7 @@ test('content runtime uses per-assistant assignments across SPA navigation and k
   fakeNow += 10 * 60 * 1000;
   tick();
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(sentTexts, ['G1 assignment', 'G2 assignment']);
+  assert.deepEqual(sentTexts, [GENERIC_MSG, GENERIC_MSG]);
   assert.ok(localStore.nudgeLastAtByKey['https://gemini.google.com/u/1/agent'] < localStore.nudgeLastAtByKey['https://gemini.google.com/agent']);
   handle.stop();
 });
@@ -942,7 +910,7 @@ test('content runtime enforces isAllowedUrl on check() and nudge-now across SPA 
   win.location.href = 'https://chatgpt.com/dots/home';
   const allowed = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(allowed.ok, true);
-  assert.deepEqual(sentTexts, ['Go']);
+  assert.deepEqual(sentTexts, [GENERIC_MSG]);
   handle.stop();
 });
 
@@ -1068,7 +1036,7 @@ function stuckComposerPage(opts = {}) {
     enters: 0,
     sent: [],
     events: [],
-    sync: { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: 'Keep going', ...(opts.sync || {}) },
+    sync: { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: GENERIC_MSG, ...(opts.sync || {}) },
     local: {},
     failLocalSet: null,
     onLocalSet: null,
@@ -1154,9 +1122,9 @@ test('stuck composer: empty composer sends as before; text, at and attempts are 
   let saved = null;
   page.onLocalSet = (o) => { if (!saved && o.nudgePendingSend) saved = page.record(); };
   await tab.after(21);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   assert.deepEqual(Object.keys(saved).sort(), ['at', 'attempts', 'text']);
-  assert.equal(saved.text, 'Keep going');
+  assert.equal(saved.text, GENERIC_MSG);
   assert.equal(saved.attempts, 1);
   assert.equal(saved.at, 10_000_000 + 21 * 60 * 1000);
   assert.ok(page.events.indexOf('persist') < page.events.indexOf('write'), 'saved before the first composer write');
@@ -1172,8 +1140,8 @@ test('stuck composer: an unconfirmed send keeps its fingerprint', async () => {
   const res = await tab.sendNow();
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'send not confirmed');
-  assert.equal(page.text(), 'Keep going');
-  assert.equal(page.record().text, 'Keep going');
+  assert.equal(page.text(), GENERIC_MSG);
+  assert.equal(page.record().text, GENERIC_MSG);
   assert.equal(page.record().attempts, 1);
   assert.equal(page.local.nudgeSentCount, undefined);
   tab.stop();
@@ -1194,16 +1162,16 @@ test('stuck composer: leftover own text is recovered once on its own, even after
   const click = page.button.click;
   page.button.click = () => { atSubmit = page.record().attempts; click(); };
   await tab.after(2); // well before the next 20-minute nudge, inside the 10-minute limit
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   assert.equal(atSubmit, 2, 'the attempt is saved before the submit');
   assert.ok(!page.events.includes('write'), 'submits what is there without rewriting it');
   assert.equal(page.local.nudgeSentCount, 1);
   assert.equal(page.record(), undefined);
 
   await tab.after(2);
-  assert.deepEqual(page.sent, ['Keep going'], 'nothing extra goes out before the next interval');
+  assert.deepEqual(page.sent, [GENERIC_MSG], 'nothing extra goes out before the next interval');
   await tab.after(20);
-  assert.deepEqual(page.sent, ['Keep going', 'Keep going'], 'normal nudging resumes');
+  assert.deepEqual(page.sent, [GENERIC_MSG, GENERIC_MSG], 'normal nudging resumes');
   tab.stop();
 });
 
@@ -1227,18 +1195,18 @@ test('stuck composer: recovery already used returns stuck composer and leaves th
   await tab.after(21); // fingerprint expired, next nudge due
   assert.equal((await tab.sendNow()).reason, 'composer draft');
   assert.deepEqual([page.clicks, page.enters], [clicks, enters], 'no further clicks or Enter presses');
-  assert.equal(page.text(), 'Keep going', 'the leftover is left in place');
+  assert.equal(page.text(), GENERIC_MSG, 'the leftover is left in place');
 
   page.type(''); // the user clears it
   page.accepts = true;
   await tab.after(21);
-  assert.deepEqual(page.sent, ['Keep going'], 'the next nudge starts fresh');
+  assert.deepEqual(page.sent, [GENERIC_MSG], 'the next nudge starts fresh');
   assert.equal(page.record(), undefined);
   tab.stop();
 });
 
 test('stuck composer: human drafts return composer draft and are never submitted or changed', async () => {
-  for (const draft of ['my draft', 'Keep going, but only on the tests', 'Keep goin']) {
+  for (const draft of ['my draft', GENERIC_MSG + ' extra', GENERIC_MSG.slice(0, 10)]) {
     const page = stuckComposerPage();
     const tab = await page.mount();
     page.accepts = false;
@@ -1257,7 +1225,7 @@ test('stuck composer: human drafts return composer draft and are never submitted
   // The same words with no fingerprint were not written by us.
   const page = stuckComposerPage();
   const tab = await page.mount();
-  page.type('Keep going');
+  page.type(GENERIC_MSG);
   assert.equal((await tab.sendNow()).reason, 'composer draft');
   assert.equal(page.clicks, 0);
   tab.stop();
@@ -1271,7 +1239,7 @@ test('stuck composer: fingerprints older than 10 minutes are ignored', async () 
     await tab.sendNow();
     page.accepts = true;
     page.now = page.record().at + minutes * 60 * 1000;
-    assert.equal(tab.isOwnLeftover('Keep going'), !reason);
+    assert.equal(tab.isOwnLeftover(GENERIC_MSG), !reason);
     const res = await tab.sendNow();
     assert.equal(res.reason, reason);
     assert.equal(page.sent.length, reason ? 0 : 1);
@@ -1303,8 +1271,8 @@ test('stuck composer: turning nudging off stops automatic recovery', async () =>
 });
 
 test('stuck composer: a multi-line nudge matches when only the line breaks render differently, and joined or split words do not', async () => {
-  for (const [shown, sent] of [['Line one  Line two\u200b\n', 1], ['Line oneLine two', 0], ['Line one Li ne two', 0]]) {
-    const page = stuckComposerPage({ sync: { nudgeCustomMessage: 'Line one\nLine two' } });
+  for (const [shown, sent] of [[GENERIC_MSG.replace(' ', '  ') + '\u200b\n', 1], [GENERIC_MSG.replace(/ /g, ''), 0], ['partial', 0]]) {
+    const page = stuckComposerPage({ sync: { nudgeCustomMessage: GENERIC_MSG } });
     const tab = await page.mount();
     page.accepts = false;
     await tab.after(21);
@@ -1322,15 +1290,15 @@ test('stuck composer: Send now during a send in flight does not submit the same 
   page.accepts = false;
   const first = tab.sendNow();
   for (let i = 0; i < 3; i++) await new Promise((r) => setImmediate(r));
-  assert.equal(page.text(), 'Keep going', 'the first send has written the composer');
-  assert.equal(tab.isOwnLeftover('Keep going'), false, 'a send in flight is not a leftover');
+  assert.equal(page.text(), GENERIC_MSG, 'the first send has written the composer');
+  assert.equal(tab.isOwnLeftover(GENERIC_MSG), false, 'a send in flight is not a leftover');
   const second = await tab.sendNow();
   assert.equal(second.ok, false);
   assert.equal(second.reason, 'send in progress');
   assert.equal((await first).ok, false);
   assert.equal(page.clicks, 1);
   assert.equal(page.record().attempts, 1, 'the overlapping call did not use up the attempt');
-  assert.equal(tab.isOwnLeftover('Keep going'), true);
+  assert.equal(tab.isOwnLeftover(GENERIC_MSG), true);
   assert.equal(tab.isOwnLeftover('my draft'), false);
   assert.equal(tab.isOwnLeftover(''), false);
   tab.stop();
@@ -1354,9 +1322,9 @@ test('stuck composer: text typed while a send is starting or a recovery is waiti
   page.accepts = true;
   page.button.disabled = true;
   const { clicks, enters } = page;
-  page.onTimer = () => { page.type('Keep going and also this'); page.button.disabled = false; page.onTimer = null; };
+  page.onTimer = () => { page.type(GENERIC_MSG + ' and also this'); page.button.disabled = false; page.onTimer = null; };
   assert.equal((await tab.sendNow()).reason, 'composer draft');
-  assert.equal(page.text(), 'Keep going and also this');
+  assert.equal(page.text(), GENERIC_MSG + ' and also this');
   assert.deepEqual([page.clicks, page.enters], [clicks, enters]);
   tab.stop();
 });
@@ -1373,7 +1341,7 @@ test('stuck composer: no recovery when the attempt cannot be saved, but a storag
   assert.equal(page.clicks, clicks, 'the cap must be saved before the submit');
   page.type('');
   assert.equal((await tab.sendNow()).ok, true);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   tab.stop();
 });
 
@@ -1386,7 +1354,7 @@ test('stuck composer: Send now with a newer message submits only the leftover, a
   const res = await tab.sendNow({ customMessage: 'Something newer' });
   assert.equal(res.ok, true);
   assert.equal(res.recovered, true);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   tab.stop();
 
   const els = {};
@@ -1410,10 +1378,10 @@ test('stuck composer: the same words typed after the composer emptied are a huma
   page.accepts = true;
   page.type(''); // the site took it late, or the user removed it
   await tab.after(0.1);
-  assert.equal(tab.isOwnLeftover('Keep going'), true, 'a page that is still restoring its draft can recover');
+  assert.equal(tab.isOwnLeftover(GENERIC_MSG), true, 'a page that is still restoring its draft can recover');
   await tab.after(0.5);
-  assert.equal(tab.isOwnLeftover('Keep going'), false);
-  page.type('Keep going');
+  assert.equal(tab.isOwnLeftover(GENERIC_MSG), false);
+  page.type(GENERIC_MSG);
   await tab.after(2);
   assert.equal((await tab.sendNow()).reason, 'composer draft');
   assert.deepEqual(page.sent, []);
@@ -1459,7 +1427,7 @@ test('stuck composer: another tab with the same chat and an empty composer does 
   await b.after(0.2);
   await b.after(0.5);
   await a.after(1);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   a.stop(); b.stop();
 });
 
@@ -1477,13 +1445,13 @@ test('stuck composer: automatic recovery waits for an enabled Send button and do
   page.button.disabled = false;
   page.accepts = true;
   await tab.after(1);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   tab.stop();
 });
 
 test('stuck composer: a leftover that changes, a chat switch or turning nudging off while recovery waits stops it before the attempt is used', async () => {
   for (const change of [
-    (page) => page.type('Keep going and also this'),
+    (page) => page.type(GENERIC_MSG + ' and also this'),
     (page) => { page.url = 'https://chatgpt.com/dots/other'; },
     (page) => { page.comp.isConnected = false; },
   ]) {
@@ -1526,9 +1494,9 @@ test('stuck composer: an automatic recovery counts as the nudge, so the next one
   await tab.sendNow();
   page.accepts = true;
   await tab.after(1);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   await tab.after(2);
-  assert.deepEqual(page.sent, ['Keep going'], 'no second nudge at the old 20-minute mark');
+  assert.deepEqual(page.sent, [GENERIC_MSG], 'no second nudge at the old 20-minute mark');
   await tab.after(18);
   assert.equal(page.sent.length, 2);
   tab.stop();
@@ -1548,7 +1516,7 @@ test('stuck composer: a due nudge waits for its own leftover to be recoverable i
   page.button.disabled = false;
   page.accepts = true;
   await tab.after(0.1);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   tab.stop();
 });
 
@@ -1563,7 +1531,7 @@ test('stuck composer: once this tab has seen its leftover go, the same words sta
   await tab.after(0.5);
   tab.stop();
   tab = await page.mount();
-  page.type('Keep going');
+  page.type(GENERIC_MSG);
   await tab.after(2);
   assert.deepEqual(page.sent, []);
   tab.stop();
@@ -1582,9 +1550,9 @@ test('stuck composer: two brief empty flashes with a visit to another chat betwe
   await tab.after(0.5);
   page.url = home;
   await tab.after(0);
-  page.type('Keep going'); // the site restores the draft
+  page.type(GENERIC_MSG); // the site restores the draft
   await tab.after(1);
-  assert.deepEqual(page.sent, ['Keep going']);
+  assert.deepEqual(page.sent, [GENERIC_MSG]);
   tab.stop();
 });
 
@@ -1603,7 +1571,7 @@ test('stuck composer: when the user sends the leftover themselves after a nudge 
   await tab.after(1);
   assert.deepEqual(page.sent, []);
   await tab.after(20);
-  assert.deepEqual(page.sent, ['Keep going'], 'the next one comes a full interval later');
+  assert.deepEqual(page.sent, [GENERIC_MSG], 'the next one comes a full interval later');
   tab.stop();
 });
 

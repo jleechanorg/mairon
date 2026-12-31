@@ -291,7 +291,7 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   const ok = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(ok.ok, true);
   assert.equal(ok.method, 'button');
-  assert.deepEqual(sent, ['Check last 4 hours of Instinct tasks and keep going.']);
+  assert.deepEqual(sent, ['Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.']);
   assert.equal(recordClicks, 0);
   assert.equal(localStore.nudgeSentCount, 1);
   assert.equal(localStore.nudgeSentByKey['telegram:instinct'], 1);
@@ -487,7 +487,7 @@ test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ig
   const res = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(res.ok, true);
   assert.equal(res.method, 'button');
-  assert.deepEqual(sent, ['Check last 4 hours of Instinct tasks.']);
+  assert.deepEqual(sent, ['Review the latest instructions and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.']);
   assert.equal(btnEvents[0].type, 'click');
   assert.equal(btnEvents[1].type, 'mousedown');
   assert.equal(btnEvents[1].button, 0);

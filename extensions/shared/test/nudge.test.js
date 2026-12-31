@@ -205,6 +205,7 @@ test('headless-style mock: content mount sends only after the interval, never re
     querySelectorAll: (sel) => (String(sel).includes('contenteditable') ? [composerEl] : String(sel).includes('Send') ? [sendBtn] : []),
   };
   const chrome = {
+    runtime: { id: 'test' },
     storage: {
       sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(syncStore, o) },
       local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(localStore, o) },
@@ -373,7 +374,7 @@ test('content runtime ignores premature check() before initial storage hydration
   let onMessage = null;
   let firstLocalGet = true;
   const chrome = {
-    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    runtime: { id: 'test', onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
     storage: {
       sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
       local: { get: (d) => { if (firstLocalGet) { firstLocalGet = false; return new Promise((r) => { resolveLocal = () => r({ ...d, ...localStore }); }); } return Promise.resolve({ ...d, ...localStore }); }, set: (o) => { setCalls.push(o); Object.assign(localStore, o); } },
@@ -443,6 +444,7 @@ test('content runtime uses per-assistant assignments across SPA navigation and k
   let fakeNow = 2_000_000;
   const FakeDate = { now: () => fakeNow };
   const chrome = {
+    runtime: { id: 'test' },
     storage: {
       sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); } },
       local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(localStore, o) },
@@ -492,7 +494,7 @@ test('content runtime answers the nudge-now message by sending and replying with
   };
   let onMessage = null;
   const chrome = {
-    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    runtime: { id: 'test', onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
     storage: {
       sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); } },
       local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(localStore, o) },
@@ -573,7 +575,7 @@ test('nudge-sent counter: starts at 0, increments only on confirmed send, tracks
     for (const l of listeners) l(ch, 'local');
   };
   const chrome = {
-    runtime: { lastError: null, onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    runtime: { id: 'test', lastError: null, onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
     storage: {
       sync: { get: (d, cb) => { const v = { ...d, ...syncStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: (o) => Object.assign(syncStore, o) },
       local: { get: (d, cb) => { const v = { ...d, ...localStore }; if (cb) { cb(v); return; } return Promise.resolve(v); }, set: localSet },
@@ -874,7 +876,7 @@ test('attachPopup Send now never wipes unhydrated storage or emits spurious sync
   const comp = { tagName: 'DIV', isConnected: true, textContent: 'user draft', innerText: 'user draft', getBoundingClientRect: () => ({ width: 10, height: 10 }), getAttribute: () => null, focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
   let onMessage = null;
   const cChrome = {
-    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    runtime: { id: 'test', onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
     storage: {
       sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
       local: { get: (d) => Promise.resolve({ ...d, ...localStore }), set: (o) => { localSetCalls.push(o); Object.assign(localStore, o); } },
@@ -910,7 +912,7 @@ test('content runtime enforces isAllowedUrl on check() and nudge-now across SPA 
   let onMessage = null;
   let fakeNow = 10 * 60 * 1000;
   const chrome = {
-    runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
+    runtime: { id: 'test', onMessage: { addListener: (f) => { onMessage = f; }, removeListener: () => {} } },
     storage: {
       sync: { get: (d) => Promise.resolve({ ...d, ...syncStore }) },
       local: { get: (d) => Promise.resolve({ ...d, ...localStore }), set: (o) => Object.assign(localStore, o) },
@@ -1083,7 +1085,7 @@ function stuckComposerPage(opts = {}) {
   page.comp = {
     ...box, tagName: 'DIV', focus() {},
     get textContent() { return text; },
-    set textContent(v) { page.events.push('write'); text = opts.render ? opts.render(v) : v; },
+    set textContent(v) { page.events.push('write'); text = opts.render ? opts.render(v) : v; page.onComposerWrite?.(); },
     get innerText() { return text; },
     dispatchEvent(e) { if (e.type === 'keydown' && e.key === 'Enter') { page.enters++; submit(); } },
   };
@@ -1094,8 +1096,10 @@ function stuckComposerPage(opts = {}) {
   page.record = () => (page.local.nudgePendingSend || {})[page.url.toLowerCase()];
   page.mount = async (composer = page.comp) => {
     let onMessage = null;
+    let cleared = 0;
+    let removedMessages = 0;
     const chrome = {
-      runtime: { onMessage: { addListener: (f) => { onMessage = f; }, removeListener() {} } },
+      runtime: { id: 'test', onMessage: { addListener: (f) => { onMessage = f; }, removeListener() { removedMessages++; } } },
       storage: {
         sync: { get: (d) => Promise.resolve({ ...d, ...page.sync }) },
         local: {
@@ -1110,7 +1114,7 @@ function stuckComposerPage(opts = {}) {
             return Promise.resolve();
           },
         },
-        onChanged: { addListener: (f) => { page.listeners.push(f); } },
+        onChanged: { addListener: (f) => { page.listeners.push(f); }, removeListener: (f) => { page.listeners = page.listeners.filter((x) => x !== f); } },
       },
     };
     const mod = { exports: {} };
@@ -1124,7 +1128,7 @@ function stuckComposerPage(opts = {}) {
       },
       Date: { now: () => page.now },
       setTimeout: (f, ms) => { page.now += ms || 0; if (page.onTimer) page.onTimer(); return setImmediate(f); }, clearTimeout: clearImmediate,
-      setInterval: () => 1, clearInterval() {},
+      setInterval: () => 1, clearInterval() { cleared++; },
       getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
       Event: function Event(t) { this.type = t; },
       InputEvent: function InputEvent(t) { this.type = t; },
@@ -1133,6 +1137,8 @@ function stuckComposerPage(opts = {}) {
     const handle = mod.exports.attachContentScript({ marker: 'dot-auto-approve' });
     await page.settle();
     return {
+      invalidate: () => { delete chrome.runtime.id; },
+      teardown: () => ({ cleared, removedMessages }),
       // Time passes, then the content script's own timer runs one check.
       after: async (minutes) => { page.now += minutes * 60 * 1000; handle.check(); await page.settle(); },
       isOwnLeftover: (t) => handle.isOwnLeftover(t),
@@ -1600,4 +1606,37 @@ test('stuck composer: when the user sends the leftover themselves after a nudge 
   await tab.after(20);
   assert.deepEqual(page.sent, ['Keep going'], 'the next one comes a full interval later');
   tab.stop();
+});
+
+test('invalidated extension stops timers, detaches listeners, and does not write or submit', async () => {
+  const page = stuckComposerPage();
+  const mounted = await page.mount();
+  mounted.invalidate();
+  await mounted.after(21);
+  await mounted.after(21);
+  assert.deepEqual(mounted.teardown(), { cleared: 1, removedMessages: 1 });
+  assert.equal(page.listeners.length, 0);
+  assert.deepEqual(page.events, []);
+  assert.equal(page.clicks + page.enters, 0);
+});
+
+test('in-flight nudge cannot write composer if extension reloads during pending save', async () => {
+  const page = stuckComposerPage();
+  const mounted = await page.mount();
+  page.onLocalSet = (patch) => { if (patch.nudgePendingSend) mounted.invalidate(); };
+  await mounted.after(21);
+  assert.equal(page.text(), '');
+  assert.equal(page.clicks + page.enters, 0);
+  assert.ok(!page.events.includes('write'));
+  assert.deepEqual(mounted.teardown(), { cleared: 1, removedMessages: 1 });
+});
+
+test('in-flight nudge cannot submit text after extension reloads between composer write and click', async () => {
+  const page = stuckComposerPage();
+  const mounted = await page.mount();
+  page.onComposerWrite = mounted.invalidate;
+  await mounted.after(21);
+  assert.equal(page.text(), 'Keep going', 'do not clear the now-uncertain draft');
+  assert.equal(page.clicks + page.enters, 0);
+  assert.deepEqual(mounted.teardown(), { cleared: 1, removedMessages: 1 });
 });

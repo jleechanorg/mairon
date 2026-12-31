@@ -31,7 +31,7 @@ jobs:
             echo "Using CHROME_BIN=$CHROME_BIN ($("$CHROME_BIN" --version 2>/dev/null || echo unknown))"
           fi
           node extensions/shared/sync.js --check
-          node --test extensions/shared/test/*.test.js \
+          node --test --test-concurrency=1 extensions/shared/test/*.test.js \
             extensions/dot-auto-approve/test/*.test.mjs \
             extensions/duet-auto-approve/test/*.test.mjs \
             extensions/gemini-agent-auto-approve/test/*.test.js \

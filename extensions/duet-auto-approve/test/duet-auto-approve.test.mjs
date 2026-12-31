@@ -353,3 +353,20 @@ test("browser: weak Continue on a non-approval page region is not clicked; passw
     assert.deepEqual(s.clicks.slice().sort(), ["key:Allow", "pw:Confirm"]);
   });
 });
+
+test("duet scope: allows only /duet and targets Message Claude Duet composer", () => {
+  assert.equal(typeof D.isAllowedUrl, "function");
+  for (const ok of [
+    "https://claude.ai/duet",
+    "https://claude.ai/duet/",
+    "https://claude.ai/duet?task=uf863334f07cb03461d566c9e36006ba4&pane=tasks",
+  ]) assert.equal(D.isAllowedUrl(ok), true, ok);
+  for (const bad of [
+    "https://claude.ai/chat/4ef932ce-fe47-3a27-884c-79d57513acf9",
+    "https://claude.ai/code/session_01XXKTdPBUkZA6huh5Wxg3wR",
+    "https://claude.ai/duet/chan_01AiwDa37AeVzkjBUzdkGFx4",
+    "https://claude.ai/settings/usage",
+    "https://example.com/duet",
+  ]) assert.equal(D.isAllowedUrl(bad), false, bad);
+  assert.deepEqual(D.composerSelectors, ['textarea[aria-label="Message Claude Duet"]']);
+});

@@ -143,6 +143,7 @@ const SemanticApprover = (() => {
       ALWAYS_RE, ONCE_RE, ALLOW_RE, WEAK_RE, DENY_RE, APPROVAL_CONTEXT_RE,
       cleanText, cleanLabel, classifyLabel, hasApprovalContext, chooseTarget, sanitizeSettings, cardKey, isAllowedUrl,
       name: opts.name, marker: opts.marker, storageKey: opts.storageKey, badgeColor: opts.badgeColor, windowPrefix: opts.windowPrefix, workers: opts.workers,
+      composerSelectors: Array.isArray(opts.composerSelectors) && opts.composerSelectors.length ? opts.composerSelectors.slice() : null,
       allowedOrigins: ALLOWED_ORIGINS, allowedPathPattern: ALLOWED_PATH_RE,
     };
     if (CHAT_RE) api.CHAT_RE = CHAT_RE;
@@ -192,7 +193,7 @@ const SemanticApprover = (() => {
     let lastAction = 'idle';
     let lastClickAt = 0;
     const urlAllowed = (href) => (typeof D.isAllowedUrl === 'function' ? D.isAllowedUrl(href) : true);
-    const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, workers: D.workers, isAllowedUrl: urlAllowed }) : null;
+    const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, workers: D.workers, isAllowedUrl: urlAllowed, ...(Array.isArray(D.composerSelectors) && D.composerSelectors.length ? { composerSelectors: D.composerSelectors } : {}) }) : null;
     const nodeState = new WeakMap();            // card element -> { key, clicks, at }
     const keyState = new Map();                 // card key -> { clicks, at } (survives re-render as a new node)
     const holds = new Map();                    // card key -> reason

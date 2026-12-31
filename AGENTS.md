@@ -48,8 +48,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
 | `scripts` | `scripts/` | 15,406 | 2,300 |
-| `tests` | `tests/` | 16,009 | 2,600 |
-| `skills` | `.claude/` | 2,080 | 350 |
+| `tests` | `tests/` | 16,136 | 2,600 |
+| `skills` | `.claude/` | 2,277 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 12,887 | 1,750 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |
@@ -76,3 +76,5 @@ Duet task discovery needs 38 more lines in the extensions area to cover the scan
 The combined extension sources and tests total 12,885 lines after integrating Duet discovery and the fleet sender. Both changes share the same 16 main-side regression lines.
 
 December 30 open-review refill adds scheduled GitHub discovery, roster and sender checks, plus regression coverage. Scripts, tests and extension totals reflect this change. File caps stay unchanged.
+
+December 30 Aside worker transport adds 197 net skill lines for account binding, draft protection and one-shot dispatch and 127 test lines for routing and delivery checks. Both area budgets match the measured totals. Per-file caps stay unchanged.

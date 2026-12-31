@@ -7,13 +7,12 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 import uuid
 
 STATUS = "--status" in sys.argv
 HOME = Path.home()
 SKILLS = HOME / ".claude/skills"
-DOT = SKILLS / "dot/scripts/dot.sh"
+DOT = Path(__file__).with_name("dot_aside.py")
 CHAT = SKILLS / "mairon/scripts/chat.py"
 
 
@@ -21,12 +20,12 @@ def call(*args, message=None):
     try:
         # A hung transport would otherwise block every later hourly run (launchd serializes).
         p = subprocess.run(args, text=True, input=message, capture_output=True,
-                           env=dict(os.environ, DOT_ROTATE_ON_LIMIT="0"), timeout=600)
+                           timeout=600)
     except subprocess.TimeoutExpired:
         raise RuntimeError("transport timeout") from None
     if p.returncode and not p.stdout.strip():
         # Omit transport banners, paths and raw page data.
-        code = re.search(r'\bDOT_[A-Z_]+', p.stderr)
+        code = re.search(r'\bDOT_ASIDE_[A-Z_0-9]+', p.stderr)
         raise RuntimeError(code[0] if code else f"transport exit {p.returncode}")
     return p.stdout, p.returncode
 
@@ -90,24 +89,18 @@ def dot(account, expected, tag, path, notes):
         raise RuntimeError("missing private seat binding")
 
     def read():
-        page, rc = call(DOT, "--account", account, "read", "10000")
+        page, rc = call(sys.executable, DOT, "--account", account, "read", "10000")
         lines = [line.strip() for line in page.splitlines() if line.strip()]
         if rc or expected not in lines[-6:]:
             raise RuntimeError("unverified Dot identity or read failure")
         return page
 
-    try:
-        page = read()
-    except RuntimeError as exc:
-        if str(exc) != "DOT_CHROME_UNAVAILABLE":
-            raise
-        time.sleep(15)
-        page = read()
+    page = read()
     notes.append("Prior activity: " + clean(page)[-420:])
     if not STATUS and tag not in page and not path.exists():
         with path.open("x") as f:
             f.write(dot_request(tag))
-        _, rc = call(DOT, "--account", account, "send-once", path.resolve())
+        _, rc = call(sys.executable, DOT, "--account", account, "send-once", path.resolve())
         notes.append(f"send-once exit {rc}")
         page = read()
     if tag not in page:
@@ -248,9 +241,7 @@ def collect_seats(state, hour, accounts, bindings):
             notes.append("UNVERIFIED " + (str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__))
         return "\n".join(notes)
 
-    # Serialize Dot profiles: concurrent dot.sh Chrome launches collide
-    # (DOT_CHROME_UNAVAILABLE), so run Dot accounts one at a time. Instinct is a
-    # separate relay and can run alongside the serial Dot loop.
+    # Keep Dot reads sequential while the independent Instinct relay runs.
     with ThreadPoolExecutor(max_workers=1) as pool:
         instinct_future = pool.submit(collect, None)
         for account in accounts:

@@ -14,6 +14,27 @@ def load_heartbeat():
 
 
 class TestHeartbeatCliProbes(unittest.TestCase):
+    def test_dot_uses_aside_adapter_and_keeps_identity_check(self):
+        import tempfile
+        hb = load_heartbeat()
+        with tempfile.TemporaryDirectory() as d, patch.object(hb, "STATUS", False), \
+                patch.object(hb, "call", side_effect=[("prior\njlc-mini", 0), ("", 0), ("MB-hour-jleechan\njlc-mini", 0)]) as call:
+            notes = []
+            result = hb.dot("jleechan", "jlc-mini", "MB-hour-jleechan", Path(d) / "request", notes)
+        self.assertIn("MB-hour-jleechan", result)
+        self.assertEqual(len(call.call_args_list), 3)
+        for args in (call.call_args_list[0].args, call.call_args_list[1].args):
+            self.assertEqual(args[0], hb.sys.executable)
+            self.assertEqual(args[1], hb.DOT)
+
+    def test_dot_aside_error_is_preserved_without_chrome_retry(self):
+        hb = load_heartbeat()
+        failed = hb.subprocess.CompletedProcess([], 2, "", "DOT_ASIDE_PROFILE_LOCKED_47557")
+        with patch.object(hb.subprocess, "run", return_value=failed) as run:
+            with self.assertRaisesRegex(RuntimeError, "DOT_ASIDE_PROFILE_LOCKED_47557"):
+                hb.call("python", hb.DOT, "--account", "test", "read", "10000")
+        run.assert_called_once()
+
     def test_hung_transport_is_reported_instead_of_blocking(self):
         hb = load_heartbeat()
         expired = hb.subprocess.TimeoutExpired("dot", 600)

@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Account-bound Dot CLI for Mairon heartbeats and one-shot worker dispatch."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from cloud import frontmost_app
+
+STATE = Path.home() / ".local/state/mairon-babysit"
+
+
+def require(condition, code):
+    if not condition:
+        raise SystemExit("DOT_ASIDE_" + code)
+
+
+def aside(*args, script=None):
+    try:
+        result = subprocess.run(["aside", *args], input=script, capture_output=True,
+                                text=True, timeout=90, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        raise SystemExit("DOT_ASIDE_CLI_UNAVAILABLE") from None
+    require(not result.returncode, "CLI_FAILED")
+    return result.stdout
+
+
+def binding(account):
+    config = json.loads((Path.home()/".config/dot/config.json").read_text())
+    expected = json.loads((STATE/"identities.json").read_text()).get(account)
+    url = config["accounts"].get(account, {}).get("url", "")
+    require(expected and re.fullmatch(r"https://chatgpt\.com/dots/(?:home|[a-fA-F0-9-]{36})", url),
+            "MISSING_BINDING")
+    aliases = [a for a, key in config["aliases"].items() if key == account and "@" in a]
+    require(len(aliases) == 1, "ACCOUNT_AMBIGUOUS")
+    # Resolve live account numbers instead of assuming u0 or the CLI default.
+    accounts = re.findall(r"(?m)^\s*\*?\s*(u\d+)\s+" + re.escape(aliases[0]) +
+                          r"\s+signed in\b", aside("account", "list"))
+    require(len(accounts) == 1, "ACCOUNT_UNAVAILABLE")
+    profiles = json.loads(aside("host", "profiles", "--account", accounts[0], "--json"))
+    live = [p["profileId"] for p in profiles["profiles"] if p["connected"] is True]
+    require(len(live) == 1, "PROFILE_AMBIGUOUS" if live else "PROFILE_DISCONNECTED")
+    return accounts[0], live[0], expected, url
+
+
+def invoke(account, message, limit):
+    user, profile, expected, url = binding(account)
+    require(re.fullmatch(r"[a-zA-Z0-9_-]+", profile), "PROFILE_INVALID")
+    # One writer per profile across scheduled and manual dispatch (mairon-steer step 3).
+    with (STATE / f"aside-{profile}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        front = frontmost_app()
+        require(front, "FOCUS_UNVERIFIED")
+        code = Path(__file__).with_suffix(".js").read_text()
+        # Bind redirects on a read of the configured route, never on a send.
+        key = hashlib.sha256(json.dumps([account, profile, expected, url]).encode()).hexdigest()
+        binding_file = STATE / f"dot-route-{key}"
+        pinned = binding_file.read_text() if binding_file.exists() else None
+        if pinned is not None:
+            require(pinned == url or re.fullmatch(r"https://chatgpt\.com/dots/[a-f0-9-]{36}~[a-f0-9]{32}", pinned),
+                    "DESTINATION")
+        params = json.dumps(dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit))
+        # The CLI accepts one REPL statement per line. Keep message contents off argv.
+        script = "await (" + " ".join(code.splitlines()) + ")(" + params + ")\n"
+        if message is not None:
+            # A lost response after submission is ambiguous. Reconcile instead of replaying.
+            require(pinned, "READ_FIRST")
+            intent = STATE / ("dot-request-" + hashlib.sha256((key+message).encode()).hexdigest())
+            with intent.open("a+") as file:
+                file.seek(0)
+                prior = file.read()
+                require(not prior or prior.endswith("unsent\n"), "ALREADY_ATTEMPTED")
+                file.write("pending\n")
+                file.flush()
+                os.fsync(file.fileno())
+        out = aside("repl", "--account", user, "--profile", profile, script=script)
+        require(frontmost_app() == front, "FOCUS_CHANGED")
+        require("MAIRON_DOT=" in out, "NO_RECEIPT")
+        result = json.JSONDecoder().raw_decode(out.split("MAIRON_DOT=", 1)[1])[0]
+        if "error" in result:
+            if message is not None and result.get("unsent") is True:
+                with intent.open("a") as file:
+                    file.write("unsent\n")
+            require(False, result["error"])
+        if message is not None:
+            require(result.get("sent") is True, "SEND_UNVERIFIED")
+            with intent.open("a") as file:
+                file.write("verified\n")
+            return "DOT_SENT_VERIFIED"
+        if pinned is None:
+            with open(binding_file, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as file:
+                file.write(result["destination"])
+        return result["text"]
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--account", required=True)
+    parser.add_argument("operation", choices=("read", "send-once"))
+    parser.add_argument("value")
+    args = parser.parse_args()
+    try:
+        if args.operation == "read":
+            n = int(args.value)
+            require(n > 0, "INVALID_LIMIT")
+            print(invoke(args.account, None, n))
+        else:
+            text = Path(args.value).read_text().strip()
+            require(text, "EMPTY_MESSAGE")
+            print(invoke(args.account, text, 0))
+    except (KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired):
+        sys.exit("DOT_ASIDE_CONFIG_OR_RESULT_INVALID")
+
+
+if __name__ == "__main__":
+    main()

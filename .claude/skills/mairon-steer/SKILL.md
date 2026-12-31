@@ -49,11 +49,13 @@ Use `aside repl --account <uN> [--profile <uuid>]` (run `aside account list` fir
 | Seat | Account / Route | Notes |
 |---|---|---|
 | **G1 / G2 / G3** | `u2` / `u4` via `~/.local/state/gemini-agent/config.json` (`https://gemini.google.com/agent`) | Check `receipts.jsonl` and inline `Allow` cards (never `Always allow`). |
-| **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `dot.sh --account <worldarchitect|jleechan|test>` in the dedicated Dot profile on Mac | Continuous authorized coding and review. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
+| **Dots (`jlc-wa`, `jlc-mini`, `TestDot`)** | `python3 -B ~/.claude/skills/mairon-babysit/dot_aside.py --account <worldarchitect|jleechan|test> read 10000` via background Aside | Continuous authorized coding and review. Check `Activity` sidebar before declaring idle. `dot-secondary` aliases `TestDot`. |
 | **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Verify live usage against the current Duet cap in mairon/CLOUD_ASSISTANT_SOUL.md. For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
 | **Instinct** | `node ~/.claude/skills/instinct/scripts/instinct.mjs` (iMessage primary / WhatsApp fallback) | Always `--dry-run` first; never retarget handles. |
 
-**Direct send sequence (Aside background):**
+**Dots on Mac:** Use the same helper with `send-once PATH` for an authorized message file. This supersedes the Mac Chrome default in the generic Dot skill for Mairon workers. Use a unique marker. On any uncertain result, reconcile by reading the original thread. Never resend blindly or switch profiles. `DOT_ASIDE_*` means unverified, not idle. Check reply and pickup separately, then record the dispatch receipt below.
+
+**Other direct sends (Aside background):**
 1. Record `FRONT_BEFORE=$(lsappinfo front | head -n 1)`.
 2. Check existing tab with `listBrowserTabs()`; attach if present, else `openTab(url)`.
 3. Verify URL, visible identity/title, and **empty composer** (never overwrite an unsent draft).

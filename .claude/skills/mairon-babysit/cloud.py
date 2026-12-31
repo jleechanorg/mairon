@@ -121,23 +121,12 @@ def health_context() -> dict:
 
 
 def frontmost_app() -> str | None:
+    cmd = ["osascript", "-e", 'tell application "System Events" to get name of first process whose frontmost is true']
     try:
-        result = subprocess.run(
-            [
-                "osascript",
-                "-e",
-                'tell application "System Events" to get name of first process whose frontmost is true',
-            ],
-            capture_output=True,
-            text=True,
-            timeout=8,
-            check=False,
-        )
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
     except subprocess.TimeoutExpired:
         return None
-    if result.returncode or not result.stdout.strip():
-        return None
-    return result.stdout.strip()
+    return result.stdout.strip() or None if not result.returncode else None
 
 
 def aside_call(args: list[str], initial_focus: str) -> tuple[str | None, str | None]:

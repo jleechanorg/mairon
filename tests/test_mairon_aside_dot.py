@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 SKILL = Path(__file__).resolve().parents[1]/".claude/skills/mairon-babysit"
 sys.path.insert(0, str(SKILL))
+import cloud
 import dot_aside as dot
 sys.path.pop(0)
 
@@ -104,3 +105,32 @@ class AsideDot(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_PROFILE_"):
                         dot.binding("test")
+
+    def test_frontmost_app_timeout_returns_none_and_emits_focus_unverified(self):
+        from tempfile import TemporaryDirectory
+        with patch.object(
+            cloud.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd="osascript", timeout=8),
+        ):
+            self.assertIsNone(cloud.frontmost_app())
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(dot, "STATE", Path(tmp)),
+            patch.object(
+                dot,
+                "binding",
+                return_value=("u2", "profile", "worker", "https://chatgpt.com/dots/home"),
+            ),
+            patch.object(
+                dot.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd="osascript", timeout=8),
+            ),
+            patch.object(dot, "aside") as cli,
+            patch.object(sys, "argv", ["dot_aside.py", "--account", "test", "read", "5"]),
+        ):
+            with self.assertRaises(SystemExit) as ctx:
+                dot.main()
+            self.assertEqual(ctx.exception.code, "DOT_ASIDE_FOCUS_UNVERIFIED")
+            cli.assert_not_called()

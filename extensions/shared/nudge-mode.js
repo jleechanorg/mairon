@@ -512,7 +512,10 @@ const NudgeMode = (() => {
       if (opts.sendOnMouseDown && typeof button.dispatchEvent === 'function') {
         if (typeof opts.beforeSubmit === 'function') {
           const gate = await opts.beforeSubmit({ composer, button, recovery: false });
-          if (!gate || gate.allow !== true) return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+          if (!gate || gate.allow !== true) {
+            if (opts.pending) await opts.pending.forget();
+            return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+          }
           if (!mayPress()) return changed;
         }
         let pressed = false;
@@ -524,7 +527,10 @@ const NudgeMode = (() => {
     // Fallback: press Enter, then verify again.
     if (typeof opts.beforeSubmit === 'function') {
       const gate = await opts.beforeSubmit({ composer, button, recovery: false });
-      if (!gate || gate.allow !== true) return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+      if (!gate || gate.allow !== true) {
+        if (opts.pending) await opts.pending.forget();
+        return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+      }
       if (!mayPress()) return changed;
     }
     try { pressEnter(composer); } catch (e) { return { ok: false, reason: 'send failed' }; }
@@ -653,7 +659,7 @@ const NudgeMode = (() => {
     }
 
     async function forgetPending(pk) {
-      if (!pk) return;
+      if (!pk || !hasOwn(pendingByKey, pk)) return;
       try { await updatePending((map) => { delete map[pk]; }); } catch (_) {}
     }
 
@@ -725,10 +731,19 @@ const NudgeMode = (() => {
               }
             } catch (_) {}
           }
+          if (typeof document !== 'undefined') {
+            const preComposer = firstVisible(ctx.composerSelectors || DEFAULT_COMPOSER_SELECTORS);
+            const preLeftover = preComposer ? composerText(preComposer) : '';
+            if (preLeftover && !ownsText(pk, preLeftover)) {
+              if (isAuto && typeof opts.checkCredit === 'function') await writeLastAt(pk, Date.now());
+              return { ok: false, reason: 'composer draft' };
+            }
+          }
           const preCheck = await runCreditCheck(isAuto, currentContext(), pk);
           if (!preCheck.allow) {
-            if (isAuto && typeof opts.checkCredit === 'function' && preCheck.reason !== 'paused') {
-              await writeLastAt(pk, Date.now());
+            if (preCheck.reason !== 'paused') {
+              await forgetPending(pk);
+              if (isAuto && typeof opts.checkCredit === 'function') await writeLastAt(pk, Date.now());
             }
             return { ok: false, reason: preCheck.reason };
           }
@@ -773,8 +788,9 @@ const NudgeMode = (() => {
           await forgetPending(pk);
           await recordSent(pk);
           await writeLastAt(pk, Date.now());
-        } else if (isAuto && typeof opts.checkCredit === 'function' && result.reason !== 'paused' && result.reason !== 'composer draft' && result.reason !== 'send not confirmed') {
-          await writeLastAt(pk, Date.now());
+        } else if (typeof opts.checkCredit === 'function' && result.reason !== 'paused' && result.reason !== 'composer draft' && result.reason !== 'send not confirmed') {
+          await forgetPending(pk);
+          if (isAuto) await writeLastAt(pk, Date.now());
         }
         const left = livePendingFor(pk);
         if (left && !result.ok && result.reason === 'send not confirmed') heldAt = left.at;

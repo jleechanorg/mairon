@@ -62,6 +62,8 @@ async function withExtensionBrowser(config, fn) {
     '--no-sandbox',
     '--disable-gpu',
     '--no-first-run',
+    '--use-mock-keychain',
+    '--password-store=basic',
     `--disable-extensions-except=${ROOT}`,
     `--load-extension=${ROOT}`,
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost',

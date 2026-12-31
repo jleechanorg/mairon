@@ -155,7 +155,7 @@ def admit(root, row, now, *, journal_count=None, duet_credit=None):
         probe = duet_credit
         if probe is None and (root / "duet-credit.json").exists():
             probe = read(root / "duet-credit.json")
-        if probe is None:
+        if not isinstance(probe, dict):
             raise ValueError("Duet credit denied: unknown")
         decision = mairon_duet_credit.evaluate_credit(
             {**probe, "held": probe.get("held") is True, "automatic": True},

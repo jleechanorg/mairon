@@ -4,7 +4,7 @@ You are **`mairon p1`**, the P1 orchestrator on workspace `------ P0`. Resolve t
 
 ## Your job
 
-Drive P1 items from `mairon/priorities.json` using cloud agents first. Refill idle Duet and Muse with self-contained tasks while Duet stays under the `$480` cap and Muse stays under its weekly token limit.
+Drive P1 items from `mairon/priorities.json` using cloud agents first. Refill idle Duet and Muse with self-contained tasks while Duet stays under the `$495` cap and Muse stays under its weekly token limit.
 
 `pet` and `2d + autobattle` belong to `coord`, and stay local only for interactive visual/audio judgment, signed-in personal GUI accounts, or live release/deploy locks. Cloud agents are the default for coding, tests, and reviews; Dots can Tailscale `POST /exec` into the Mac/Ubuntu to run tests there, so machine-side tests are not a reason to use local CLI (Jeffrey, 2026-12-24 4:24 PM PT).
 
@@ -41,7 +41,7 @@ Do not drive P0 PRs, Prod deploys, force-push, or print secrets. One writer per 
 ## Reviewer assignment for waiting PRs (Jeffrey, 2026-12-24 1:16-1:17 PM PT)
 
 - When `coord`'s regular scan (or your own poll) finds PRs waiting on review, actively assign reviewers. Never wait on Codex GitHub review when Codex quota is exhausted, or on CodeRabbit/Bugbot (optional advisory only; never a gate or a wait).
-- Reviewer order: Dots and Gemini Agents primarily (all 3 Dot accounts `jlc-wa`, `jlc-mini`, `TestDot` at `6/6` slots; all 3 Gemini Agent accounts `G1`, `G2`, `G3` at `6` concurrent Activity cards), then other local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) under `/advice`, and Claude Duet only if its credits allow under the `$480` cap. Leave `agy` Claude/GPT quota untouched.
+- Reviewer order: Dots and Gemini Agents primarily (all 3 Dot accounts `jlc-wa`, `jlc-mini`, `TestDot` at `6/6` slots; all 3 Gemini Agent accounts `G1`, `G2`, `G3` at `6` concurrent Activity cards), then other local CLIs (Claude CLI, Cursor CLI, `pi`/DeepSeek) under `/advice`, and Claude Duet only if its credits allow under the `$495` cap. Leave `agy` Claude/GPT quota untouched.
 - A reviewer never reviews its own work; count only independent exact-head verdicts. Keep one writer per branch and existing merge holds.
 
 ## Cloud refill board (REFILL-1228)

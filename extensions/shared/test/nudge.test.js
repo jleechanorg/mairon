@@ -1913,3 +1913,145 @@ test('P1-1: recovery denial forgets pending attempt without auto-retry', async (
     globalThis.getComputedStyle = savedGCS;
   }
 });
+
+test('P1#1a: attachContentScript clears pending on denied credit so two ticks call checkCredit once', async () => {
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const savedChrome = globalThis.chrome;
+  const savedGCS = globalThis.getComputedStyle;
+  const savedNow = Date.now;
+  let calls = 0;
+  let clicks = 0;
+  const now = 10_000_000 + 25 * 60 * 1000;
+  const url = 'https://claude.ai/duet';
+  const pk = NudgeMode.pageKey(url);
+  const leftover = 'leftover nudge text';
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4 };
+  const localStore = {
+    nudgeLastAt: 10_000_000,
+    nudgeLastAtByKey: { [pk]: 10_000_000 },
+    nudgePendingSend: { [pk]: { text: leftover, at: now - 60_000, attempts: 1 } },
+  };
+  const mk = (obj) => ({
+    get: (defs) => Promise.resolve({ ...defs, ...obj }),
+    set: (o) => { Object.assign(obj, o); return Promise.resolve(); },
+  });
+  const ta = {
+    tagName: 'TEXTAREA', value: leftover, isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {}, dispatchEvent() {},
+  };
+  const btn = {
+    tagName: 'BUTTON', disabled: false, isConnected: true,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 30, height: 30 }),
+    click() { clicks++; },
+  };
+  globalThis.window = { location: { href: url } };
+  globalThis.document = {
+    location: { href: url },
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+    getElementById: () => null,
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  globalThis.chrome = {
+    runtime: { id: 'test', onMessage: { addListener() {}, removeListener() {} } },
+    storage: {
+      sync: mk(syncStore),
+      local: mk(localStore),
+      onChanged: { addListener() {} },
+    },
+  };
+  Date.now = () => now;
+  try {
+    const h = NudgeMode.attachContentScript({
+      marker: 'duet-test-p1-1a',
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      checkCredit: async () => { calls++; return { allow: false, reason: 'exhausted' }; },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    h.check();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(calls, 1, 'checkCredit must be called only once across two ticks');
+    assert.equal(clicks, 0);
+    assert.equal(ta.value, leftover);
+    assert.equal(localStore.nudgePendingSend[pk], undefined, 'pending nudge must be cleared on denial');
+    h.stop();
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+    globalThis.chrome = savedChrome;
+    globalThis.getComputedStyle = savedGCS;
+    Date.now = savedNow;
+  }
+});
+
+test('P1#1b: attachContentScript skips checkCredit and backs off when non-owned user draft is present', async () => {
+  const savedDoc = globalThis.document;
+  const savedWin = globalThis.window;
+  const savedChrome = globalThis.chrome;
+  const savedGCS = globalThis.getComputedStyle;
+  const savedNow = Date.now;
+  let calls = 0;
+  let clicks = 0;
+  let lastAtWrites = 0;
+  const now = 10_000_000 + 25 * 60 * 1000;
+  const url = 'https://claude.ai/duet';
+  const pk = NudgeMode.pageKey(url);
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4 };
+  const localStore = { nudgeLastAt: 10_000_000, nudgeLastAtByKey: { [pk]: 10_000_000 }, nudgePendingSend: {} };
+  const mk = (obj, onSet) => ({
+    get: (defs) => Promise.resolve({ ...defs, ...obj }),
+    set: (o) => { Object.assign(obj, o); if (onSet) onSet(o); return Promise.resolve(); },
+  });
+  const ta = {
+    tagName: 'TEXTAREA', value: 'user own draft', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {}, dispatchEvent() {},
+  };
+  const btn = {
+    tagName: 'BUTTON', disabled: false, isConnected: true,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 30, height: 30 }),
+    click() { clicks++; },
+  };
+  globalThis.window = { location: { href: url } };
+  globalThis.document = {
+    location: { href: url },
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+    getElementById: () => null,
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  globalThis.chrome = {
+    runtime: { id: 'test', onMessage: { addListener() {}, removeListener() {} } },
+    storage: {
+      sync: mk(syncStore),
+      local: mk(localStore, (o) => {
+        if ('nudgeLastAt' in o || 'nudgeLastAtByKey' in o) lastAtWrites++;
+      }),
+      onChanged: { addListener() {} },
+    },
+  };
+  Date.now = () => now;
+  try {
+    const h = NudgeMode.attachContentScript({
+      marker: 'duet-test-p1-1b',
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      checkCredit: async () => { calls++; return { allow: true, reason: 'available' }; },
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    h.check();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(calls, 0, 'checkCredit must not be called when non-owned user draft is present');
+    assert.equal(clicks, 0);
+    assert.equal(ta.value, 'user own draft');
+    assert.equal(lastAtWrites, 1);
+    h.stop();
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.window = savedWin;
+    globalThis.chrome = savedChrome;
+    globalThis.getComputedStyle = savedGCS;
+    Date.now = savedNow;
+  }
+});

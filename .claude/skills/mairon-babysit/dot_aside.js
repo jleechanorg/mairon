@@ -38,28 +38,26 @@ async ({url, pinned, front, expected, limit, message}) => {
         const fields = [...document.querySelectorAll(field)].filter(e => e.getClientRects().length);
         if (fields.length !== 1) return {error:"COMPOSER"};
         const editor = fields[0];
-        const parts = [];
-        const walk = document.createTreeWalker(document.body, 4);
-        let n;
-        while ((n = walk.nextNode())) {
-          if (!editor.contains(n)) parts.push(n.nodeValue);
-        }
-        const history = parts.join("\n").trim();
+        const draft = editor.innerText.trim();
+        const full = document.body.innerText.trim();
+        const prevVis = editor.style.visibility;
+        let history;
+        try { editor.style.visibility = "hidden"; history = document.body.innerText.trim(); }
+        finally { editor.style.visibility = prevVis; }
         const occ = (h, s) => s ? h.split(s).length - 1 : 0;
+        const nonEd = s => occ(full, s) - occ(draft, s);
         if (!history.split("\n").slice(-6).some(line => line.trim() === expected))
           return {error:"IDENTITY"};
-        const draft = editor.innerText.trim();
         const rich = !!editor.querySelector("img,video,[contenteditable=false]");
         if (action === "read") return {text:history.slice(-limit), destination:here};
         if (action === "classify") {
           if (rich) return {error:"DRAFT"};
-          if (occ(history, target) > 0) return {error:"ALREADY_PRESENT"};
-          return {mode:!draft ? "empty" : draft === target ? "same" : "different",
-            draft, preDraftCount:occ(history, draft), preMsgCount:occ(history, target)};
+          if (nonEd(target) > 0) return {error:"ALREADY_PRESENT"};
+          return {mode:!draft ? "empty" : draft === target ? "same" : "different", draft, preMsgCount:nonEd(target)};
         }
         if (action === "prepare") {
           if (draft || rich) return {error:"DRAFT_CHANGED"};
-          if (occ(history, target) > preCount) return {error:"ALREADY_PRESENT"};
+          if (nonEd(target) > preCount) return {error:"ALREADY_PRESENT"};
           editor.focus({preventScroll:true});
           if (document.activeElement !== editor) return {error:"COMPOSER"};
         }
@@ -68,9 +66,9 @@ async ({url, pinned, front, expected, limit, message}) => {
             .filter(b => b.getClientRects().length && !b.disabled);
           if (rich || draft !== target || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
           buttons[0].click();
-          return {preCount:occ(history, target)};
+          return {preCount:nonEd(target)};
         }
-        return {sent:!draft && !rich && occ(history, target) > preCount};
+        return {sent:!draft && !rich && nonEd(target) > preCount};
       }, {field, expected, url, pinned, action, target, limit, preCount});
       await unchanged();
       return state;
@@ -102,7 +100,7 @@ async ({url, pinned, front, expected, limit, message}) => {
       stage = "INSERT";
       await tab.keyboard.insertText(message);
     }
-    const submitted = await inspect("submit", message, msgPreCount);
+    const submitted = await inspect("submit", message);
     if (submitted.error) return result({...submitted,unsent:!draftSubmitted,draftSubmitted});
     await sleep(2500);
     result({...(await inspect("receipt", message, submitted.preCount)),draftMode:plan.mode,draftSubmitted});

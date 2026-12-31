@@ -1,4 +1,4 @@
-"""Exercise Mairon's actual Aside statement against a disposable in-memory DOM."""
+"""Exercise Mairon's actual Aside statement against a CSS-aware in-memory DOM."""
 import json, os, subprocess, sys, unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,25 +13,27 @@ const test = JSON.parse(process.env.CASE);
 const url = "https://chatgpt.com/dots/home";
 let body = test.body ?? "history", clicks=0, inserts=0, focus=false;
 const sentTexts = [];
-const editor={innerText:test.draft||"",getClientRects:()=>[1],
+const editor={innerText:test.draft||"",style:{visibility:""},getClientRects:()=>[1],
   querySelector:()=>test.rich?{}:null,
-  contains:n=>n.owner===editor,
   focus(){document.activeElement=editor}};
 const button={getClientRects:()=>[1],click(){
   clicks++;
   const txt=editor.innerText;
   sentTexts.push(txt);
-  if(!(test.noReceiptOn===clicks)) body+="\\n"+txt;
+  if(!(test.noReceiptOn===clicks)) body+="\\n"+(test.inlineReceipt?txt.split(" ").join(""):txt);
   if(!(test.stickDraftOn===clicks)) editor.innerText="";
   if(test.focusAfterClick===clicks) focus=true;
 }};
+const render=nodes=>nodes.filter(n=>!n.hidden&&n.style?.visibility!=="hidden")
+  .map(n=>Array.isArray(n.inline)?n.inline.map(s=>s.text).join(""):n.text).filter(Boolean).join("\\n");
 const document={
-  body:{get innerText(){return [body,editor.innerText,test.seat||"worker"].filter(Boolean).join("\\n")}},
-  createTreeWalker(root,what){
-    const nodes=[{nodeValue:body,owner:null},{nodeValue:editor.innerText,owner:editor},{nodeValue:test.seat||"worker",owner:null}];
-    let i=0;
-    return {nextNode:()=>i<nodes.length&&what===4?nodes[i++]:null};
-  },
+  body:{get innerText(){return render([
+    {text:body},
+    ...(test.inlineNodes?[{inline:test.inlineNodes}]:[]),
+    {text:editor.innerText,style:editor.style},
+    {text:test.seat||"worker"},
+    {text:'{"props":{"script":true}}',hidden:true},
+  ])}},
   querySelectorAll:s=>s.startsWith("button")?[button]:[editor]};
 const location={href:test.redirect||url};
 const listBrowserTabs=async()=>[{url,active:focus,focusedWindow:focus,targetId:"test"}];
@@ -54,10 +56,11 @@ class AsideDot(unittest.TestCase):
             self.assertEqual(args, ("repl","--account","u2","--profile","profile"))
             self.assertEqual(len(script.splitlines()),1)
             node = subprocess.run(["node","--input-type=module","-"],input=TAB+script+
-                                  'console.log(JSON.stringify([clicks,editor.innerText,inserts,sentTexts,body]))',
+                                  'console.log(JSON.stringify([clicks,editor.innerText,inserts,sentTexts,editor.style.visibility]))',
                                   capture_output=True,text=True,check=True,
                                   env=dict(os.environ,CASE=json.dumps({} if ('"pinned": null' in script and (msg is not None or case.get("stale"))) else case)))
             self.effects=json.loads(node.stdout.splitlines()[-1])
+            self.assertEqual(self.effects[4],"")
             if case.get("lost") and self.effects[0] >= case.get("lost"):
                 raise SystemExit("DOT_ASIDE_CLI_UNAVAILABLE")
             return node.stdout
@@ -77,11 +80,13 @@ class AsideDot(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit,"ALREADY_ATTEMPTED"):
                         dot.invoke("test",msg,1000)
 
-    def test_read_is_non_mutating_even_with_draft(self):
-        self.assertEqual(self.probe(None,draft="unsent note"),"history\nworker")
+    def test_read_is_non_mutating_and_excludes_script_and_draft(self):
+        out = self.probe(None,draft="unsent note")
+        self.assertEqual(out,"history\nworker")
+        self.assertNotIn("script",out)
         self.assertEqual(self.effects[:3],[0,"unsent note",0])
 
-    def test_send_empty_same_and_different_draft(self):
+    def test_send_empty_same_different_and_inline_spans(self):
         self.assertEqual(self.probe('hello "test"\nsecond line',expect_replay_blocked=True),"DOT_SENT_VERIFIED")
         self.assertEqual(self.effects[:4],[1,"",1,['hello "test"\nsecond line']])
         self.assertEqual(self.probe("run task",draft="run task",expect_replay_blocked=True),"DOT_SENT_VERIFIED")
@@ -90,9 +95,16 @@ class AsideDot(unittest.TestCase):
         self.assertEqual(self.effects[:4],[2,"",1,["prior draft","run task"]])
         self.assertEqual(self.probe("run task",draft="do not run task",expect_replay_blocked=True),"DOT_SENT_VERIFIED")
         self.assertEqual(self.effects[:4],[2,"",1,["do not run task","run task"]])
+        inline=[{"text":"hello "},{"text":"world"}]
+        with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_ALREADY_PRESENT"):
+            self.probe("hello world",inlineNodes=inline)
+        self.assertEqual(self.effects[0],0)
+        self.assertEqual(self.probe("run task",inlineNodes=inline,expect_replay_blocked=True),"DOT_SENT_VERIFIED")
+        self.assertEqual(self.effects[:4],[1,"",1,["run task"]])
 
     def test_no_effect_on_mismatch_or_rich_draft(self):
-        for reason,case in [("IDENTITY",dict(seat="other")),("IDENTITY",dict(seat="other",draft="worker")),
+        for reason,case in [("IDENTITY",dict(seat="other")),
+                            ("IDENTITY",dict(seat="other",draft="worker",body="\n".join(["worker"]+[f"l{i}" for i in range(6)]))),
                             ("DRAFT",dict(rich=True,draft="img")),("FOCUS_CHANGED",dict(focus=True)),
                             ("ALREADY_PRESENT",dict(body="run task")),
                             ("ALREADY_PRESENT",dict(body="run task",draft="run task")),

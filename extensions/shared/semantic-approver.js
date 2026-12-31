@@ -189,22 +189,12 @@ const SemanticApprover = (() => {
     let lastAction = 'idle';
     let lastClickAt = 0;
     const urlAllowed = (href) => (typeof D.isAllowedUrl === 'function' ? D.isAllowedUrl(href) : true);
-    const readPageIdentity = () => {
-      const pick = (attrs) => {
-        for (const a of attrs) {
-          const el = document.querySelector('[' + a + ']');
-          const v = el && el.getAttribute(a);
-          if (v && String(v).trim()) return String(v).trim();
-        }
-        return '';
-      };
-      return { account: pick(['data-account-id', 'data-user-id']), workspace: pick(['data-workspace-id', 'data-org-id']) };
-    };
     const checkCredit = D.creditCheck
       ? (info) => {
           const C = typeof DuetCredit !== 'undefined' ? DuetCredit : null;
           if (!C || typeof C.requestCreditCheck !== 'function') return Promise.resolve({ allow: false, reason: 'unknown' });
-          return C.requestCreditCheck({ automatic: !(info && info.automatic === false), enabled: !(info && info.enabled === false), held: false, identity: readPageIdentity() });
+          const identity = typeof C.readIdentityFromDocument === 'function' ? C.readIdentityFromDocument(document) : { account: '', workspace: '' };
+          return C.requestCreditCheck({ automatic: !(info && info.automatic === false), enabled: !(info && info.enabled === false), held: !!(info && info.held === true), identity });
         }
       : null;
     const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, workers: D.workers, isAllowedUrl: urlAllowed, ...(checkCredit ? { checkCredit } : {}), ...(Array.isArray(D.composerSelectors) && D.composerSelectors.length ? { composerSelectors: D.composerSelectors } : {}) }) : null;

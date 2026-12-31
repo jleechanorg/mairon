@@ -1623,13 +1623,10 @@ test('invalidated extension context warns only once without changing timer or di
   mounted.stop();
 });
 
-test('credit check: denies before typing without advancing lastAt or saving pending', async () => {
-  const page = stuckComposerPage();
+test('credit check: denies before typing, records backoff lastAt, and does not save pending', async () => {
   let calls = 0;
-  // Pass checkCredit via mount options if supported; verify direct attachContentScript contract too.
   let savedPending = null;
   let lastAtWrites = 0;
-  const origSet = globalThis.chrome;
   const syncStore = { nudgeEnabled: true, nudgeEveryMin: 20, nudgeWindowHours: 4, nudgeCustomMessage: 'Keep going' };
   const localStore = { nudgeLastAt: 10_000_000, nudgeLastAtByKey: { 'https://claude.ai/duet': 10_000_000 } };
   const mk = (obj, onSet) => ({
@@ -1645,6 +1642,7 @@ test('credit check: denies before typing without advancing lastAt or saving pend
   const savedWin = globalThis.window;
   const savedChrome = globalThis.chrome;
   const savedNow = Date.now;
+  const savedGCS = globalThis.getComputedStyle;
   let clicks = 0;
   const ta = {
     tagName: 'TEXTAREA', value: '', isConnected: true, disabled: false,
@@ -1688,16 +1686,16 @@ test('credit check: denies before typing without advancing lastAt or saving pend
     assert.ok(calls >= 1, 'checkCredit must be called');
     assert.equal(ta.value, '');
     assert.equal(clicks, 0);
-    assert.equal(lastAtWrites, 0);
+    assert.equal(lastAtWrites, 1);
     assert.equal(savedPending, null);
     h.stop();
   } finally {
     globalThis.document = savedDoc;
     globalThis.window = savedWin;
     globalThis.chrome = savedChrome;
+    globalThis.getComputedStyle = savedGCS;
     Date.now = savedNow;
   }
-  assert.ok(page);
 });
 
 test('credit check: denial after typing stops submit and preserves draft without pending retry', async () => {
@@ -1790,6 +1788,128 @@ test('credit check: manual Send now passes automatic=false and still requires cr
     globalThis.document = savedDoc;
     globalThis.window = savedWin;
     globalThis.chrome = savedChrome;
+    globalThis.getComputedStyle = savedGCS;
+  }
+});
+
+test('P0-4: submitComposer re-runs beforeSubmit before mousedown and Enter, and stops when denied', async () => {
+  const savedDoc = globalThis.document;
+  const savedGCS = globalThis.getComputedStyle;
+  let clicks = 0, presses = 0, enters = 0, checks = 0;
+  const ta = {
+    tagName: 'TEXTAREA', value: '', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {},
+    dispatchEvent(evt) { if (evt && evt.type === 'keydown' && evt.key === 'Enter') enters++; },
+  };
+  const btn = {
+    tagName: 'BUTTON', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 40, height: 24 }),
+    click() { clicks++; },
+    dispatchEvent(evt) { if (evt && evt.type === 'mousedown') presses++; },
+  };
+  globalThis.document = {
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+    execCommand: (_cmd, _ui, val) => { ta.value = val; return true; },
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  try {
+    const res = await NudgeMode.sendMessage({
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      sendOnMouseDown: true,
+      beforeSubmit: async () => {
+        checks++;
+        return checks === 1 ? { allow: true, reason: 'available' } : { allow: false, reason: 'exhausted' };
+      },
+      pending: { owns: () => false, claim: async () => ({ ok: true }), save: async () => {}, forget: async () => {}, active: () => true },
+    }, 'hello');
+    assert.equal(clicks, 1);
+    assert.equal(presses, 0, 'must NOT mousedown when beforeSubmit denies');
+    assert.equal(enters, 0, 'must NOT press Enter when beforeSubmit denies');
+    assert.ok(checks >= 2, 'must re-run beforeSubmit before fallback press');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'exhausted');
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.getComputedStyle = savedGCS;
+  }
+});
+
+test('P0-4: non-recovery send aborts if user edits composer during async beforeSubmit', async () => {
+  const savedDoc = globalThis.document;
+  const savedGCS = globalThis.getComputedStyle;
+  let clicks = 0;
+  const ta = {
+    tagName: 'TEXTAREA', value: '', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {}, dispatchEvent() {},
+  };
+  const btn = {
+    tagName: 'BUTTON', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 40, height: 24 }),
+    click() { clicks++; },
+  };
+  globalThis.document = {
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+    execCommand: (_cmd, _ui, val) => { ta.value = val; return true; },
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  try {
+    const res = await NudgeMode.sendMessage({
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      beforeSubmit: async () => { ta.value = 'user edited draft'; return { allow: true, reason: 'available' }; },
+      pending: { owns: () => false, claim: async () => ({ ok: true }), save: async () => {}, forget: async () => {}, active: () => true },
+    }, 'original nudge');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'composer draft');
+    assert.equal(clicks, 0);
+    assert.equal(ta.value, 'user edited draft');
+  } finally {
+    globalThis.document = savedDoc;
+    globalThis.getComputedStyle = savedGCS;
+  }
+});
+
+test('P1-1: recovery denial forgets pending attempt without auto-retry', async () => {
+  const savedDoc = globalThis.document;
+  const savedGCS = globalThis.getComputedStyle;
+  let forgot = false, claimed = false, clicks = 0;
+  const ta = {
+    tagName: 'TEXTAREA', value: 'leftover nudge', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }),
+    focus() {}, select() {}, dispatchEvent() {},
+  };
+  const btn = {
+    tagName: 'BUTTON', isConnected: true, disabled: false,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 40, height: 24 }),
+    click() { clicks++; },
+  };
+  globalThis.document = {
+    querySelectorAll: (sel) => (sel.includes('textarea') ? [ta] : sel.includes('button') ? [btn] : []),
+  };
+  globalThis.getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
+  try {
+    const res = await NudgeMode.sendMessage({
+      composerSelectors: ['textarea'],
+      sendButtonSelectors: ['button'],
+      beforeSubmit: async () => ({ allow: false, reason: 'exhausted' }),
+      pending: {
+        owns: () => true,
+        claim: async () => { claimed = true; return { ok: true }; },
+        save: async () => {},
+        forget: async () => { forgot = true; },
+        active: () => true,
+      },
+    }, 'leftover nudge');
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'exhausted');
+    assert.equal(claimed, false);
+    assert.equal(forgot, true, 'recovery denial must call pending.forget()');
+    assert.equal(clicks, 0);
+  } finally {
+    globalThis.document = savedDoc;
     globalThis.getComputedStyle = savedGCS;
   }
 });

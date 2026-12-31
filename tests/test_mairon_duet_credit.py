@@ -124,3 +124,39 @@ class DuetSeatStateTests(unittest.TestCase):
         self.assertEqual(credit.duet_seat_state(patch(spentCents=49499, planFallback=False), held=False), "idle")
         self.assertEqual(credit.duet_seat_state(patch(sameAccount=False), held=False), "unknown")
         self.assertEqual(credit.duet_seat_state(None, held=False), "unknown")
+
+
+class DuetCreditReviewRegressionTests(unittest.TestCase):
+    def test_p0_3_observed_at_overrides_static_age_and_rejects_bad_timestamps(self):
+        now = 1_798_741_200.0
+        # Fresh ISO observedAt allows.
+        iso_fresh = "2026-12-31T18:19:30Z"
+        p_fresh = patch(spentCents=49499, planFallback=False, observedAt=iso_fresh)
+        self.assertEqual(credit.evaluate_credit(p_fresh, now=now), {"allow": True, "reason": "available"})
+        # Stale observedAt denies even with forged static ageSeconds=0.
+        iso_stale = "2026-12-31T18:18:59Z"
+        p_stale = patch(spentCents=0, planFallback=False, ageSeconds=0, observedAt=iso_stale)
+        self.assertEqual(credit.evaluate_credit(p_stale, now=now), {"allow": False, "reason": "unknown"})
+        # Future observedAt denies even with ageSeconds=0.
+        iso_future = "2026-12-31T18:20:05Z"
+        p_future = patch(spentCents=0, planFallback=False, ageSeconds=0, observedAt=iso_future)
+        self.assertEqual(credit.evaluate_credit(p_future, now=now), {"allow": False, "reason": "unknown"})
+        # Missing observedAt when now is supplied denies (no static ageSeconds trust).
+        p_missing = patch(spentCents=0, planFallback=False, ageSeconds=0)
+        self.assertEqual(credit.evaluate_credit(p_missing, now=now), {"allow": False, "reason": "unknown"})
+        # Malformed observedAt denies.
+        p_bad = patch(spentCents=0, planFallback=False, observedAt="not-a-timestamp")
+        self.assertEqual(credit.evaluate_credit(p_bad, now=now), {"allow": False, "reason": "unknown"})
+
+    def test_p1_3_duet_seat_state_preserves_probe_held_true(self):
+        p = patch(spentCents=49499, planFallback=False, held=True)
+        self.assertEqual(credit.duet_seat_state(p, held=False), "held")
+
+    def test_p1_4_parse_stops_at_next_heading_without_money_line(self):
+        text = "\n".join([
+            "Claude Duet credit",
+            "Loading balance...",
+            "Weekly usage",
+            "$100 / $500 used",
+        ])
+        self.assertFalse(credit.parse_usage_section(text)["found"])

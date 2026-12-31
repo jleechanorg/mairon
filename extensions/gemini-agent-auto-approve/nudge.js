@@ -464,7 +464,10 @@ const NudgeMode = (() => {
       if (!unchanged()) return draft;
       if (typeof opts.beforeSubmit === 'function') {
         const gate = await opts.beforeSubmit({ composer, button, recovery: true });
-        if (!gate || gate.allow !== true) return { ok: false, reason: (gate && gate.reason) || 'unknown', recovered: true };
+        if (!gate || gate.allow !== true) {
+          await pending.forget();
+          return { ok: false, reason: (gate && gate.reason) || 'unknown', recovered: true };
+        }
         if (!unchanged()) return draft;
       }
       const claimed = await pending.claim(leftover);
@@ -483,6 +486,7 @@ const NudgeMode = (() => {
       }
     }
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
+    const expectedText = composerText(composer);
     // The Send button may be disabled for a tick after the input event.
     const button = await whenSendEnabled(opts, 3500);
     if (typeof opts.beforeSubmit === 'function') {
@@ -492,7 +496,7 @@ const NudgeMode = (() => {
         return { ok: false, reason: (gate && gate.reason) || 'unknown' };
       }
     }
-    const stillActive = () => !pending || (composer.isConnected && pending.active());
+    const stillActive = () => (!pending || (composer.isConnected && pending.active())) && composerText(composer) === expectedText;
     return submitComposer(composer, button, opts, stillActive);
   }
 
@@ -506,6 +510,11 @@ const NudgeMode = (() => {
       if (await whenComposerEmpty(composer, 3000)) return { ok: true, method: 'button' };
       if (!mayPress()) return changed;
       if (opts.sendOnMouseDown && typeof button.dispatchEvent === 'function') {
+        if (typeof opts.beforeSubmit === 'function') {
+          const gate = await opts.beforeSubmit({ composer, button, recovery: false });
+          if (!gate || gate.allow !== true) return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+          if (!mayPress()) return changed;
+        }
         let pressed = false;
         try { dispatchMousePress(button); pressed = true; } catch (e) { /* fall through to Enter */ }
         if (pressed && await whenComposerEmpty(composer, 1500)) return { ok: true, method: 'button' };
@@ -513,6 +522,11 @@ const NudgeMode = (() => {
       }
     }
     // Fallback: press Enter, then verify again.
+    if (typeof opts.beforeSubmit === 'function') {
+      const gate = await opts.beforeSubmit({ composer, button, recovery: false });
+      if (!gate || gate.allow !== true) return { ok: false, reason: (gate && gate.reason) || 'unknown' };
+      if (!mayPress()) return changed;
+    }
     try { pressEnter(composer); } catch (e) { return { ok: false, reason: 'send failed' }; }
     if (await whenComposerEmpty(composer, 3000)) return { ok: true, method: 'enter' };
     return { ok: false, reason: 'send not confirmed' };
@@ -577,7 +591,7 @@ const NudgeMode = (() => {
         lastAtByKey = sanitizeLastAtMap({ ...lastAtByKey, [pk]: ts });
         patch[KEYS.lastAtByKey] = lastAtByKey;
       }
-      try { store.local.set(patch); } catch (_) {}
+      try { return Promise.resolve(store.local.set(patch)).catch(() => {}); } catch (_) { return Promise.resolve(); }
     }
 
     function recordSent(pk) {
@@ -712,7 +726,12 @@ const NudgeMode = (() => {
             } catch (_) {}
           }
           const preCheck = await runCreditCheck(isAuto, currentContext(), pk);
-          if (!preCheck.allow) return { ok: false, reason: preCheck.reason };
+          if (!preCheck.allow) {
+            if (isAuto && typeof opts.checkCredit === 'function' && preCheck.reason !== 'paused') {
+              await writeLastAt(pk, Date.now());
+            }
+            return { ok: false, reason: preCheck.reason };
+          }
           const curAfterPre = currentContext();
           if (activePageKey(curAfterPre) !== pk || !urlAllowed(curAfterPre)) {
             return { ok: false, reason: 'chat changed' };
@@ -753,7 +772,9 @@ const NudgeMode = (() => {
         if (result.ok) {
           await forgetPending(pk);
           await recordSent(pk);
-          writeLastAt(pk, Date.now());
+          await writeLastAt(pk, Date.now());
+        } else if (isAuto && typeof opts.checkCredit === 'function' && result.reason !== 'paused' && result.reason !== 'composer draft' && result.reason !== 'send not confirmed') {
+          await writeLastAt(pk, Date.now());
         }
         const left = livePendingFor(pk);
         if (left && !result.ok && result.reason === 'send not confirmed') heldAt = left.at;
@@ -782,10 +803,8 @@ const NudgeMode = (() => {
         return;
       }
       if (recoveryDue(ctx, pk)) {
-        // A recovered nudge is this interval's nudge.
-        sendNudge(ctx, pk, livePendingFor(pk).text, true).then((result) => {
-          if (result.ok) writeLastAt(pk, Date.now());
-        }).catch(() => {});
+        // A recovered nudge is this interval's nudge (sendNudge persists lastAt on ok).
+        sendNudge(ctx, pk, livePendingFor(pk).text, true).catch(() => {});
       } else if (due(settings, currentLast, Date.now())) {
         if (typeof opts.checkCredit !== 'function') writeLastAt(pk, Date.now());
         if (recoveryWaiting(ctx, pk)) return; // the leftover is this interval's nudge
@@ -852,7 +871,6 @@ const NudgeMode = (() => {
           return true;
         }
         sendNudge(ctx, pk, message(settings, { ...ctx, targetKey: pk }), false).then((result) => {
-          if (result.ok) writeLastAt(pk, Date.now());
           sendResponse({ ok: result.ok, method: result.method || null, reason: result.reason || null, recovered: !!result.recovered });
         }).catch(() => sendResponse({ ok: false, reason: 'send failed' }));
         return true;

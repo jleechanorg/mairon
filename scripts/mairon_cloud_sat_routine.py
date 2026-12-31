@@ -491,9 +491,16 @@ def main() -> int:
             if "Duet" in observed:
                 if _load(ORCH / "p0.json").get("duet_dispatch_hold"):
                     observed["Duet"] = "held"
-                elif observed["Duet"] == "idle" and (ORCH / "duet-credit.json").exists():
-                    import mairon_duet_credit
-                    observed["Duet"] = mairon_duet_credit.duet_seat_state(_load(ORCH / "duet-credit.json"), held=False)
+                elif observed["Duet"] == "idle":
+                    if (ORCH / "duet-credit.json").exists():
+                        import mairon_duet_credit
+                        observed["Duet"] = mairon_duet_credit.duet_seat_state(
+                            _load(ORCH / "duet-credit.json"),
+                            held=False,
+                            now=clock,
+                        )
+                    else:
+                        observed["Duet"] = "unknown"
             dots = {"jlc-mini","jlc-wa","TestDot"}.intersection(observed)
             if active and any(observed[s] in ("idle", "unknown") for s in dots):
                 try:

@@ -61,8 +61,9 @@ const DuetCredit = (() => {
         moneyMatches.push({ spentCents, grantCents });
         continue;
       }
-      // Stop once we pass the compact Duet credit section into another heading.
-      if (moneyMatches.length > 0 && !/used up|resets/i.test(line)) break;
+      if (/used up|resets/i.test(line)) continue;
+      // Stop at the next heading/unrelated line even if no money line was found yet.
+      if (moneyMatches.length > 0 || !line.endsWith('...')) break;
     }
     if (moneyMatches.length !== 1) return empty;
     const { spentCents, grantCents } = moneyMatches[0];
@@ -77,6 +78,33 @@ const DuetCredit = (() => {
     if (typeof a.workspace !== 'string' || !a.workspace.trim()) return false;
     if (typeof b.workspace !== 'string' || !b.workspace.trim()) return false;
     return a.account.trim() === b.account.trim() && a.workspace.trim() === b.workspace.trim();
+  }
+
+  function isAllowedDuetSenderUrl(href) {
+    if (typeof href !== 'string') return false;
+    try {
+      const u = new URL(href);
+      return u.origin === 'https://claude.ai' && /^\/duet\/?$/i.test(u.pathname);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function readIdentityFromDocument(doc) {
+    const d = doc || (typeof document !== 'undefined' ? document : null);
+    if (!d || typeof d.querySelector !== 'function') return { account: '', workspace: '' };
+    const pick = (names) => {
+      for (const n of names) {
+        const el = d.querySelector('[' + n + ']');
+        const v = el && el.getAttribute(n);
+        if (v && String(v).trim()) return String(v).trim();
+      }
+      return '';
+    };
+    return {
+      account: pick(['data-account-id', 'data-user-id']),
+      workspace: pick(['data-workspace-id', 'data-org-id']),
+    };
   }
 
   function isAllowedUsageUrl(href) {
@@ -139,7 +167,7 @@ const DuetCredit = (() => {
   // DOM extractor injected strictly on the usage page via chrome.scripting.executeScript.
   // Returns only the scoped section text and identity attributes without retaining cookies/raw page.
   function domExtractUsage() {
-    const pickAttr = (names) => {
+    const pick = (names) => {
       for (const n of names) {
         const el = document.querySelector('[' + n + ']');
         const v = el && el.getAttribute(n);
@@ -148,8 +176,8 @@ const DuetCredit = (() => {
       return '';
     };
     const identity = {
-      account: pickAttr(['data-account-id', 'data-user-id']),
-      workspace: pickAttr(['data-workspace-id', 'data-org-id']),
+      account: pick(['data-account-id', 'data-user-id']),
+      workspace: pick(['data-workspace-id', 'data-org-id']),
     };
     let sectionText = '';
     const sections = document.querySelectorAll('section, [data-testid="duet-credit"]');
@@ -247,7 +275,12 @@ const DuetCredit = (() => {
   if (typeof chrome !== 'undefined' && chrome.tabs && chrome.runtime && chrome.runtime.onMessage && typeof window === 'undefined') {
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!msg || msg.type !== CHECK_MESSAGE) return undefined;
-      probeCreditBackground(msg).then(sendResponse, () => sendResponse({ allow: false, reason: 'unknown' }));
+      const senderUrl = sender && sender.tab && sender.tab.url;
+      if (!isAllowedDuetSenderUrl(senderUrl)) {
+        sendResponse({ allow: false, reason: 'unknown', fresh: false });
+        return true;
+      }
+      probeCreditBackground(msg).then(sendResponse, () => sendResponse({ allow: false, reason: 'unknown', fresh: false }));
       return true;
     });
   }
@@ -260,6 +293,8 @@ const DuetCredit = (() => {
     CHECK_MESSAGE,
     parseUsageSection,
     sameIdentity,
+    isAllowedDuetSenderUrl,
+    readIdentityFromDocument,
     isAllowedUsageUrl,
     evaluateCredit,
     requestCreditCheck,

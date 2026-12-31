@@ -6,6 +6,7 @@ Stdlib only; never retains raw page text, cookies, or account identifiers.
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 import re
 from typing import Any
@@ -33,6 +34,26 @@ def _is_valid_age(value: Any) -> bool:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return False
     return math.isfinite(value) and 0 <= value < MAX_AGE_SECONDS
+
+
+def _parse_observed_at(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value) if math.isfinite(value) and value >= 0 else None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+            parsed = dt.datetime.fromisoformat(iso)
+            if parsed.tzinfo is None:
+                return None
+            return parsed.timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def _parse_dollars_to_cents(raw: str) -> int | None:
@@ -74,7 +95,10 @@ def parse_usage_section(raw_text: str) -> dict[str, Any]:
                 return empty
             money_matches.append((spent, grant))
             continue
-        if money_matches and not _CONTINUATION_RE.search(line):
+        if _CONTINUATION_RE.search(line):
+            continue
+        # Stop at the next heading/unrelated line even if no money line was found yet.
+        if money_matches or line.endswith("...") is False:
             break
     if len(money_matches) != 1:
         return empty
@@ -102,8 +126,12 @@ def same_identity(a: Any, b: Any) -> bool:
     return True
 
 
-def evaluate_credit(payload: dict[str, Any] | None) -> dict[str, Any]:
-    """Precedence: hold > automatic pause > validity > exhaustion > available."""
+def evaluate_credit(payload: dict[str, Any] | None, *, now: float | None = None) -> dict[str, Any]:
+    """Precedence: hold > automatic pause > validity > exhaustion > available.
+
+    When ``now`` is supplied, age is computed strictly from ``observedAt`` against
+    ``now`` and static ``ageSeconds`` is never trusted.
+    """
     if not isinstance(payload, dict):
         return {"allow": False, "reason": "unknown"}
     if payload.get("held") is True:
@@ -113,7 +141,14 @@ def evaluate_credit(payload: dict[str, Any] | None) -> dict[str, Any]:
         return {"allow": False, "reason": "paused"}
     if payload.get("sameAccount") is not True:
         return {"allow": False, "reason": "unknown"}
-    if not _is_valid_age(payload.get("ageSeconds")):
+    if now is not None:
+        observed_ts = _parse_observed_at(payload.get("observedAt"))
+        if observed_ts is None or isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+            return {"allow": False, "reason": "unknown"}
+        age_seconds = float(now) - observed_ts
+    else:
+        age_seconds = payload.get("ageSeconds")
+    if not _is_valid_age(age_seconds):
         return {"allow": False, "reason": "unknown"}
     grant = payload.get("grantCents")
     spent = payload.get("spentCents")
@@ -137,17 +172,16 @@ def evaluate_credit(payload: dict[str, Any] | None) -> dict[str, Any]:
     return {"allow": True, "reason": "available"}
 
 
-def duet_seat_state(probe: dict[str, Any] | None, *, held: bool = False) -> str:
+def duet_seat_state(probe: dict[str, Any] | None, *, held: bool = False, now: float | None = None) -> str:
     """Map a live Duet credit probe to a Mairon seat state without rewriting human hold."""
     if held:
         return "held"
     if not isinstance(probe, dict):
         return "unknown"
-    decision = evaluate_credit({**probe, "held": False, "automatic": True})
+    effective_held = bool(held or probe.get("held") is True)
+    decision = evaluate_credit({**probe, "held": effective_held, "automatic": True}, now=now)
     if decision["allow"]:
         return "idle"
-    if decision["reason"] == "exhausted":
-        return "held"
-    if decision["reason"] == "paused":
+    if decision["reason"] in ("held", "exhausted", "paused"):
         return "held"
     return "unknown"

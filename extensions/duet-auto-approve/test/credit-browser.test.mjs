@@ -68,7 +68,9 @@ async function withExtensionBrowser(config, fn) {
     '--remote-debugging-port=0',
     `--user-data-dir=${profile}`,
     'about:blank',
-  ], { stdio: 'ignore' });
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderrBuf = '';
+  if (proc.stderr) proc.stderr.on('data', (chunk) => { if (stderrBuf.length < 8192) stderrBuf += chunk.toString(); });
   const networkEscapes = [];
   let usageLoads = 0;
   try {
@@ -76,7 +78,7 @@ async function withExtensionBrowser(config, fn) {
     for (let i = 0; i < 150 && !port; i++) {
       try { port = fs.readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]; } catch (_) { await sleep(100); }
     }
-    assert.ok(port, 'headless Chromium did not expose DevToolsActivePort');
+    assert.ok(port, 'headless Chromium did not expose DevToolsActivePort' + (stderrBuf ? '\nstderr: ' + stderrBuf.trim() : ''));
     const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
     const browserWs = new WebSocket(version.webSocketDebuggerUrl);
     await new Promise((res, rej) => { browserWs.onopen = res; browserWs.onerror = rej; });

@@ -130,3 +130,23 @@ test('isAllowedUsageUrl accepts official usage URLs only', () => {
   assert.equal(Credit.isAllowedUsageUrl('https://claude.ai/code'), false);
   assert.equal(Credit.isAllowedUsageUrl('https://example.com/settings/usage'), false);
 });
+
+test('P1-4: parseUsageSection stops at next heading when Duet heading lacks money line', () => {
+  const text = [
+    'Claude Duet credit',
+    'Loading balance...',
+    'Weekly usage',
+    '$100 / $500 used',
+  ].join('\n');
+  assert.equal(Credit.parseUsageSection(text).found, false);
+});
+
+test('P2-1: credit.js validates sender.tab.url is strict /duet route', () => {
+  assert.equal(typeof Credit.isAllowedDuetSenderUrl, 'function');
+  assert.equal(Credit.isAllowedDuetSenderUrl('https://claude.ai/duet'), true);
+  assert.equal(Credit.isAllowedDuetSenderUrl('https://claude.ai/duet/'), true);
+  assert.equal(Credit.isAllowedDuetSenderUrl('https://claude.ai/duet?task=abc'), true);
+  assert.equal(Credit.isAllowedDuetSenderUrl('https://claude.ai/code'), false);
+  assert.equal(Credit.isAllowedDuetSenderUrl('https://claude.ai/duet/chan_123'), false);
+  assert.equal(Credit.isAllowedDuetSenderUrl('https://example.com/duet'), false);
+});

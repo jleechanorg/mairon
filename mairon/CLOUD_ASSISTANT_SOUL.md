@@ -52,6 +52,7 @@ Required parity checklist (per `dot-operator-manual.md`, zero secrets/tokens pri
 - **Host availability.** Check current access with an authorized probe when available. If the handle is missing, report that host unverified and continue cloud-native work.
 - **Sent != Verified for hourly CLI heartbeats:** Sending a probe tag (`cliProbeAction: "sent"`) proves delivery only. A seat is `HEALTHY` only after its reply for that exact hour tag is read back with exit codes; classify seats hourly as `HEALTHY` / `DEGRADED` / `BLOCKED` per `docs/operations/cloud-sat-orch-brief.md`.
 - **Claude Duet credit policy (Jeffrey, 2026-12-23):** `https://claude.ai/duet` has **`$500` weekly free credits** with a **`$495` hard cap** (never exceed `$495`). Check remaining credits via **`/browser` Aside background mode** first; when credits are available, use Duet for **P0 self-contained coding tasks, review, or browser tasks**.
+- **Claude Duet route rule (Jeffrey, 2026-12-30 9:41 PM PST):** Whenever messaging or dispatching to Claude Duet (`https://claude.ai/duet`), explicitly instruct it to run the task **inside Duet itself and never start separate Claude Code (`claude.ai/code`) sessions**.
 
 ## Closing Receipt (End Every Turn)
 - Mode (`MUTATION` / `PROBE` / `BLOCKED`) · Target (repo/PR/branch @ exact SHA) · Artifact (commands, test counts, links) · Exact blocker or `NONE` · `Refill: N/6 active`.

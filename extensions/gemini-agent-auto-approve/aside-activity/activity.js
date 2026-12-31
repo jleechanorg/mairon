@@ -204,7 +204,7 @@ try{
   if(!el)return {present:false,text:null,version:null,waitingCount:null};
   return {present:true,text:(el.textContent||'').trim(),version:(el.dataset&&el.dataset.version)||el.getAttribute('data-version')||null,waitingCount:el.getAttribute('data-sidebar-waiting')!==null?Number(el.getAttribute('data-sidebar-waiting')):null};
  });
- const isQuery=/[?#]/.test(String(cfg.url||''));
+ let isQuery=false;try{const u=new URL(String(cfg.url||''));isQuery=u.origin==='https://gemini.google.com'&&/^\/(?:u\/\d+\/)?agent\/?$/.test(u.pathname)&&(u.search.length>0||u.hash.length>0);}catch{}
  badgeHealth={selector:'#gemini-agent-auto-approve-badge',present:!!b.present,text:b.text,version:b.version,waitingCount:b.waitingCount,route:isQuery?'query_probe':'canonical',probeMissingExpected:isQuery&&!b.present};
 }catch{badgeHealth={selector:'#gemini-agent-auto-approve-badge',present:false,text:null,version:null,waitingCount:null,route:'unknown',probeMissingExpected:false};}
 console.log('ACTIVITY_RECEIPT '+JSON.stringify({...receipt,badgeHealth,focusPreserved:before===await sel()}));

@@ -20,11 +20,12 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import http from 'node:http';
 import {promisify} from 'node:util';
+import {pathToFileURL} from 'node:url';
 import {execFile,execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
 const scriptsDir=process.env.HOME+'/.claude/skills/gemini-agent/scripts/';
 const code=fs.readFileSync(scriptsDir+'activity.js','utf8');
-const tabHealthMod=fs.existsSync(scriptsDir+'tab-health.mjs')?await import(scriptsDir+'tab-health.mjs'):null;
+const tabHealthMod=fs.existsSync(scriptsDir+'tab-health.mjs')?await import(pathToFileURL(scriptsDir+'tab-health.mjs').href):null;
 const execute=promisify(execFile);
 // Aside runs outside this filesystem. Retire the read-only check before retry.
 const withPauseCheck=async(settings,invoke)=>{
@@ -105,11 +106,11 @@ for(const agent of base.agents){
   const observeOnly=process.argv.includes('--observe-only')||Boolean(agent.observe_only);
   let canonicalUrl=null,isQueryProbe=false,extensionId=null,routeInfo=null;
   if(tabHealthMod){
-   try{routeInfo=tabHealthMod.resolveAgentRoute(agent,base);}catch{}
+   try{routeInfo=tabHealthMod.resolveAgentRoute(agent,base);}catch(e){console.error('tab_health_route_error',agent.alias,e?.message||e);}
    canonicalUrl=routeInfo?.canonicalUrl||null;
    isQueryProbe=Boolean(routeInfo?.isQueryProbe);
    const extId=agent.extensionId||base.extensionId||null,extPath=agent.extensionPath||base.extensionPath||null;
-   try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath,homeDir:process.env.HOME||null});}catch{}
+   try{extensionId=tabHealthMod.resolveExtensionId({extensionId:extId,extensionPath:extPath,homeDir:process.env.HOME||null});}catch(e){console.error('tab_health_ext_id_error',agent.alias,e?.message||e);}
   }
 const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalUrl?{canonicalUrl,isQueryProbe}:{}),...(extensionId?{extensionId}:{}),approve:!process.argv.includes('--no-approve'),approveDryRun:observeOnly||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
   const staged=agent.instructions.includes('[REFILL-LIVE ');
@@ -167,18 +168,27 @@ const cfg={...agent,marker,fill,cliProbe,observe_only:observeOnly,...(canonicalU
    const ownedTargetIds=Array.isArray(ownedMap[ownedKey])?ownedMap[ownedKey]:[];
    const repairCfg={alias:agent.alias,canonicalUrl,email:agent.email||'',extensionId,extensionName:agent.extensionName||base.extensionName||tabHealthMod.DEFAULT_EXTENSION_NAME,badgeSelector:tabHealthMod.BADGE_SELECTOR,ownedTargetIds,observeOnly,paused:fs.existsSync('paused')};
    const repairOut=await runAside(asideArgs,repairCfg,tabHealthMod.buildRepairScript());
-   const thLine=repairOut.split('TAB_HEALTH_RECEIPT ').at(-1).split('\n')[0];
-   tabHealth=JSON.parse(thLine);
-   if(['restored','restore_unverified'].includes(tabHealth.action)&&typeof tabHealth.targetId==='string'&&tabHealth.targetId.length>0){
+   const thParts=repairOut.split('TAB_HEALTH_RECEIPT ');
+   if(thParts.length>1){
+    try{tabHealth=JSON.parse(thParts.at(-1).split('\n')[0]);}
+    catch(e){console.error('tab_health_parse_error',agent.alias,e?.message||e);tabHealth={agent:agent.alias,action:'unverified',reason:'invalid_tab_health_receipt',focusPreserved:true};}
+   }else{
+    tabHealth={agent:agent.alias,action:'unverified',reason:'missing_tab_health_receipt',focusPreserved:true};
+   }
+   if(tabHealth.action==='restored'&&tabHealth.sameAccount===true&&typeof tabHealth.targetId==='string'&&tabHealth.targetId.length>0){
     ownedMap[ownedKey]=[...new Set([...ownedTargetIds,tabHealth.targetId])];
     fs.writeFileSync(ownedPath,JSON.stringify(ownedMap,null,2)+'\n');
    }
   }
-  const output=await runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
-  const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
-  r=JSON.parse(row);
-  if(r.agent!==agent.alias)throw Error();
-  if(tabHealth)r.tabHealth=tabHealth;
+  if(tabHealth&&tabHealth.focusPreserved===false){
+   r={agent:agent.alias,active:null,action:'focus_lost',focusPreserved:false,tabHealth};
+  }else{
+   const output=await runAside(['repl','--account',agent.account||base.account,'--profile',agent.profile||base.profile],cfg,code);
+   const row=output.split('ACTIVITY_RECEIPT ').at(-1).split('\n')[0];
+   r=JSON.parse(row);
+   if(r.agent!==agent.alias)throw Error();
+   if(tabHealth)r.tabHealth=tabHealth;
+  }
   if(['sent','uncertain','unsent'].includes(r.action))fs.writeFileSync(agent.alias+'.sent',String(Date.now()));
   if(['sent','already sent','uncertain'].includes(r.cliProbeAction)){fs.writeFileSync(agent.alias+'.cli-hb',String(hourSlot));r.cliProbeVerified=false;}
   const after=before?focus():null;

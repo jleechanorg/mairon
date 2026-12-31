@@ -52,3 +52,7 @@ node --test extensions/gemini-agent-auto-approve/aside-activity/test/*.test.mjs
 ## Never commit private state or config
 
 Never commit `~/.local/state/gemini-agent/config.json`, `receipts.jsonl`, `*.sent`, `*.cli-hb`, backup files, account emails, or door URLs to git.
+
+## Persistent tab health config (optional)
+
+In `~/.local/state/gemini-agent/config.json`, base or per-agent entries may optionally set `extensionId`, `extensionPath`, and `extensionName` (defaulting to SHA-256 of `$HOME/extensions/gemini-agent-auto-approve` and `"Gemini Agent Auto-Approve"` when omitted). Real Aside `targetId` ownership is persisted to `tab-health-owned.json` only after `restored` with live `sameAccount: true` verification.

@@ -17,4 +17,5 @@ module.exports = {
   // Strict URL scope: only ChatGPT Dot pages, never normal /c/* chats or billing/settings pages.
   allowedOrigins: ['https://chatgpt.com', 'https://chat.openai.com'],
   allowedPathPattern: /^\/dots(?:\/|$)/i,
+  requireNudgeAssignment: true,
 };

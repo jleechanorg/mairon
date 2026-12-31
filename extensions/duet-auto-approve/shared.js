@@ -144,7 +144,7 @@ const SemanticApprover = (() => {
       cleanText, cleanLabel, classifyLabel, hasApprovalContext, chooseTarget, sanitizeSettings, cardKey, isAllowedUrl,
       name: opts.name, marker: opts.marker, storageKey: opts.storageKey, badgeColor: opts.badgeColor, windowPrefix: opts.windowPrefix, workers: opts.workers,
       composerSelectors: Array.isArray(opts.composerSelectors) && opts.composerSelectors.length ? opts.composerSelectors.slice() : null,
-      allowedOrigins: ALLOWED_ORIGINS, allowedPathPattern: ALLOWED_PATH_RE, creditCheck: !!opts.creditCheck,
+      allowedOrigins: ALLOWED_ORIGINS, allowedPathPattern: ALLOWED_PATH_RE, creditCheck: !!opts.creditCheck, requireNudgeAssignment: !!opts.requireNudgeAssignment,
     };
     if (CHAT_RE) api.CHAT_RE = CHAT_RE;
     return api;
@@ -201,7 +201,7 @@ const SemanticApprover = (() => {
           return C.requestCreditCheck({ automatic: !(info && info.automatic === false), enabled: !(info && info.enabled === false), held: !!(info && info.held === true), identity });
         }
       : null;
-    const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, workers: D.workers, isAllowedUrl: urlAllowed, ...(checkCredit ? { checkCredit } : {}), ...(Array.isArray(D.composerSelectors) && D.composerSelectors.length ? { composerSelectors: D.composerSelectors } : {}) }) : null;
+    const nudge = (typeof NudgeMode !== 'undefined' && NudgeMode) ? NudgeMode.attachContentScript({ marker: MARKER, workers: D.workers, isAllowedUrl: urlAllowed, ...(D.requireNudgeAssignment ? { requireAssignment: true, matchByExactUrlOnly: true } : {}), ...(checkCredit ? { checkCredit } : {}), ...(Array.isArray(D.composerSelectors) && D.composerSelectors.length ? { composerSelectors: D.composerSelectors } : {}) }) : null;
     const nodeState = new WeakMap();            // card element -> { key, clicks, at }
     const keyState = new Map();                 // card key -> { clicks, at } (survives re-render as a new node)
     const holds = new Map();                    // card key -> reason

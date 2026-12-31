@@ -141,7 +141,7 @@
     if (generation.superseded() || !autoApproveEnabled || approveInFlight) return;
     const chat = activeChatTitle(document);
     if (!chat) return;
-    const matched = N.resolveAssignment(settings, { url: '', title: chat, exactMatch: true });
+    const matched = N.resolveAssignment(settings, { url: '', title: chat, targetKey: 'telegram:' + chat, exactMatch: true });
     if (!matched) return;
     if (composerHasDraft()) return;
     const msg = latestIncomingMessage(document);
@@ -203,7 +203,7 @@
   function renderBadge() {
     if (!badgeApi || generation.superseded()) return;
     const chat = activeChatTitle(document);
-    const matched = chat ? N.resolveAssignment(settings, { url: '', title: chat, exactMatch: true }) : null;
+    const matched = chat ? N.resolveAssignment(settings, { url: '', title: chat, targetKey: 'telegram:' + chat, exactMatch: true }) : null;
     badgeApi.render({
       enabled: settings.enabled,
       count: Object.keys(settings.assignments || {}).length,

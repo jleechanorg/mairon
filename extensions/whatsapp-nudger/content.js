@@ -97,7 +97,7 @@
   function renderBadge() {
     if (!badgeApi || generation.superseded()) return;
     const chat = activeChatTitle(document);
-    const matched = chat ? N.resolveAssignment(settings, { url: '', title: chat, exactMatch: true }) : null;
+    const matched = chat ? N.resolveAssignment(settings, { url: '', title: chat, targetKey: 'whatsapp:' + chat, exactMatch: true }) : null;
     badgeApi.render({
       enabled: settings.enabled,
       count: Object.keys(settings.assignments || {}).length,

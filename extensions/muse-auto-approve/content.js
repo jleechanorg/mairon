@@ -12,7 +12,7 @@
   function isAllowedNudgeUrl(href) {
     try {
       const u = new URL(href || (typeof location !== 'undefined' ? location.href : ''));
-      return u.origin === 'https://muse.ai' && /^\/(?:$|chat(?:\/|$))/i.test(u.pathname);
+      return u.origin === 'https://muse.ai' && u.pathname === '/';
     } catch (_) {
       return false;
     }

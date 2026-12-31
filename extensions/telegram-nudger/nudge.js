@@ -144,7 +144,8 @@ const NudgeMode = (() => {
     const title = typeof opts.title === 'string' ? opts.title.trim() : '';
     const targetKey = normalizeTargetKey(opts.targetKey);
     if (!url && !title && !targetKey) return null;
-    const exactMatch = opts.exactMatch === true || opts.matchByTitleOnly === true || opts.requireAssignment === true;
+    const urlOnly = opts.matchByExactUrlOnly === true;
+    const exactMatch = !urlOnly && (opts.exactMatch === true || opts.matchByTitleOnly === true || opts.requireAssignment === true);
     const pk = exactMatch ? '' : pageKey(url);
     const hrefLower = url.toLowerCase();
     const titleLower = title.toLowerCase();
@@ -164,21 +165,14 @@ const NudgeMode = (() => {
     for (const [key, msg] of entries) {
       const isUrl = /^https?:\/\//.test(key);
       const isPath = key.startsWith('/');
-      if ((pk && key === pk) || (targetKey && key === targetKey)) {
-        tier1.push({ key, message: msg });
-      } else if (exactMatch) {
-        if (!isUrl && !isPath && titleNorm && key === titleNorm) {
-          tier4.push({ key, message: msg });
-        }
-      } else if (pk && isUrl && pk.startsWith(key + '/')) {
+      if ((pk && key === pk) || (!urlOnly && targetKey && key === targetKey)) tier1.push({ key, message: msg });
+      else if (urlOnly) continue;
+      else if (exactMatch) { if (!isUrl && !isPath && titleNorm && key === titleNorm) tier4.push({ key, message: msg }); }
+      else if (pk && isUrl && pk.startsWith(key + '/')) {
         tier2.push({ key, message: msg });
-      } else if (isPath && pathname && (pathname === key || (key === '/' ? true : pathname.startsWith(key + '/')))) {
-        tier3.push({ key, message: msg });
-      } else if (!isUrl && !isPath && hrefLower && hrefLower.includes(key)) {
-        tier3.push({ key, message: msg });
-      } else if (!isUrl && !isPath && titleLower && titleLower.includes(key)) {
-        tier4.push({ key, message: msg });
-      }
+      } else if (isPath && pathname && (pathname === key || (key === '/' ? true : pathname.startsWith(key + '/')))) tier3.push({ key, message: msg });
+      else if (!isUrl && !isPath && hrefLower && hrefLower.includes(key)) tier3.push({ key, message: msg });
+      else if (!isUrl && !isPath && titleLower && titleLower.includes(key)) tier4.push({ key, message: msg });
     }
     return pickBestMatch(tier1) || pickBestMatch(tier2) || pickBestMatch(tier3) || pickBestMatch(tier4);
   }
@@ -796,7 +790,7 @@ const NudgeMode = (() => {
       if (!urlAllowed(ctx)) return false;
       const curPk = activePageKey(ctx);
       if (expectedPk && curPk !== expectedPk) return false;
-      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: curPk, exactMatch: true })) return false;
+      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: curPk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) return false;
       return true;
     }
 
@@ -807,7 +801,7 @@ const NudgeMode = (() => {
       const pk = activePageKey(ctx);
       if (emptySeen && !emptySeen.gone && emptySeen.pk !== pk) emptySeen = null; // left the chat
       if (!urlAllowed(ctx)) return;
-      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true })) return;
+      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) return;
       const currentLast = readLastAt(pk);
       if (!currentLast) {
         // First run for this assistant/page: start the clock now instead of firing immediately.
@@ -878,7 +872,7 @@ const NudgeMode = (() => {
         }
         settings = sanitize(patch);
         const pk = activePageKey(ctx);
-        if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true })) {
+        if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }

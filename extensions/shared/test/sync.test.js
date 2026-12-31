@@ -48,6 +48,7 @@ test('per-extension config files declare the expected wiring and leave the share
     workers: 6,
     allowedOrigins: ['https://chatgpt.com', 'https://chat.openai.com'],
     allowedPathPattern: /^\/dots(?:\/|$)/i,
+    requireNudgeAssignment: true,
   });
   assert.equal(duetCfg.version, '1.2.0');
   assert.equal(duetCfg.workers, undefined, 'Duet keeps the default nudge message');

@@ -479,7 +479,7 @@ const NudgeMode = (() => {
     }
     try { setComposerText(composer, text); } catch (e) { return { ok: false, reason: 'composer write failed' }; }
     // The Send button may be disabled for a tick after the input event.
-    return submitComposer(composer, await whenSendEnabled(opts, 3500), opts, () => !pending || pending.active());
+    return submitComposer(composer, await whenSendEnabled(opts, 3500), opts, () => true);
   }
 
   // Submit what is in the composer, Send button first. Recovery passes mayPress, checked right
@@ -519,24 +519,6 @@ const NudgeMode = (() => {
     let heldAt = 0; // `at` of the last leftover seen in this tab's composer
     let loaded = false;
     let timer = null;
-    let stopped = false;
-    let onMessage = null;
-    let onStorageChanged = null;
-
-    // Reloading/uninstalling an extension leaves its old isolated-world timers alive.
-    function contextAlive() {
-      if (stopped) return false;
-      try { if (chrome.runtime?.id) return true; } catch (_) {}
-      stop();
-      return false;
-    }
-
-    function stop() {
-      stopped = true;
-      if (timer !== null) { clearInterval(timer); timer = null; }
-      if (onMessage) { try { chrome.runtime.onMessage.removeListener(onMessage); } catch (_) {} onMessage = null; }
-      if (onStorageChanged) { try { store.onChanged.removeListener(onStorageChanged); } catch (_) {} onStorageChanged = null; }
-    }
 
     function currentContext() {
       const rawUrl = (typeof window !== 'undefined' && window.location && typeof window.location.href === 'string')
@@ -565,7 +547,6 @@ const NudgeMode = (() => {
     }
 
     function writeLastAt(pk, ts) {
-      if (!contextAlive()) return;
       lastAt = ts;
       const patch = { [KEYS.lastAt]: ts };
       if (pk && !UNSAFE_KEYS.has(pk)) {
@@ -578,7 +559,6 @@ const NudgeMode = (() => {
     function recordSent(pk) {
       return Promise.resolve(store.local.get({ [KEYS.sentCount]: 0, [KEYS.sentByKey]: {} }))
         .then((raw) => {
-          if (!contextAlive()) return null;
           const nextCount = sanitizeCount(raw && raw[KEYS.sentCount]) + 1;
           const patch = { [KEYS.sentCount]: nextCount };
           if (pk && !UNSAFE_KEYS.has(pk)) {
@@ -597,9 +577,7 @@ const NudgeMode = (() => {
     }
 
     async function changePending(change) {
-      if (!contextAlive()) return null;
       const raw = await store.local.get({ [KEYS.pendingSend]: {} });
-      if (!contextAlive()) return null;
       const map = sanitizePending(raw && raw[KEYS.pendingSend], Date.now());
       const result = change(map);
       if (result === null) return null;
@@ -674,7 +652,6 @@ const NudgeMode = (() => {
 
     // One nudge for this chat: send the text, or submit our own leftover instead.
     async function sendNudge(ctx, pk, text, automatic) {
-      if (!contextAlive()) return { ok: false, reason: 'extension context invalidated' };
       if (sending) return { ok: false, reason: 'send in progress' };
       sending = true;
       try {
@@ -698,12 +675,12 @@ const NudgeMode = (() => {
             try { await updatePending((map) => { map[pk] = { text: value, at: Date.now(), attempts: 1 }; }); } catch (_) {}
           },
           forget: () => forgetPending(pk),
-          active: () => contextAlive() && urlAllowed(currentContext()) && activePageKey(currentContext()) === pk && (!automatic || settings.enabled),
+          active: () => activePageKey(currentContext()) === pk && (!automatic || settings.enabled),
         };
         const result = await sendMessage({ ...ctx, pending }, text);
-        if (result.ok && contextAlive()) {
+        if (result.ok) {
           await forgetPending(pk);
-          if (contextAlive()) await recordSent(pk);
+          await recordSent(pk);
         }
         const left = livePendingFor(pk);
         if (left && !result.ok && result.reason === 'send not confirmed') heldAt = left.at;
@@ -717,7 +694,7 @@ const NudgeMode = (() => {
     }
 
     function check() {
-      if (!contextAlive() || !loaded || sending) return;
+      if (!loaded || sending) return;
       const ctx = currentContext();
       const pk = activePageKey(ctx);
       if (emptySeen && !emptySeen.gone && emptySeen.pk !== pk) emptySeen = null; // left the chat
@@ -742,22 +719,19 @@ const NudgeMode = (() => {
       }
     }
 
-    if (!contextAlive()) return { stop, check, isOwnLeftover };
     Promise.all([
       store[STORAGE_AREA].get(storageDefaults()),
       store.local.get({ [KEYS.lastAt]: 0, [KEYS.lastAtByKey]: {}, [KEYS.pendingSend]: {} }),
     ]).then(([rawSettings, rawLocal]) => {
-      if (!contextAlive()) return;
       settings = fromStorage(rawSettings);
       lastAt = Number(rawLocal && rawLocal[KEYS.lastAt]) || 0;
       lastAtByKey = sanitizeLastAtMap(rawLocal && rawLocal[KEYS.lastAtByKey]);
       pendingByKey = sanitizePending(rawLocal && rawLocal[KEYS.pendingSend], Date.now());
       loaded = true;
       check();
-    }).catch(() => { if (contextAlive()) loaded = true; });
+    }).catch(() => { loaded = true; });
     if (store.onChanged && store.onChanged.addListener) {
-      onStorageChanged = (ch, area) => {
-        if (!contextAlive()) return;
+      store.onChanged.addListener((ch, area) => {
         if (area === STORAGE_AREA && (ch[KEYS.enabled] || ch[KEYS.everyMin] || ch[KEYS.windowHours] || ch[KEYS.customMessage] || ch[KEYS.assignments])) {
           const wasEnabled = settings.enabled;
           const next = { ...settings };
@@ -778,14 +752,14 @@ const NudgeMode = (() => {
           if (ch[KEYS.lastAtByKey]) lastAtByKey = sanitizeLastAtMap(ch[KEYS.lastAtByKey].newValue);
           if (ch[KEYS.pendingSend]) pendingByKey = sanitizePending(ch[KEYS.pendingSend].newValue, Date.now());
         }
-      };
-      store.onChanged.addListener(onStorageChanged);
+      });
     }
     timer = setInterval(check, CHECK_MS);
     // Popup "Send now": run one nudge immediately, regardless of the interval, and report the result.
+    let onMessage = null;
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
       onMessage = (msg, sender, sendResponse) => {
-        if (!msg || msg.type !== SEND_NOW_TYPE || !contextAlive()) return undefined;
+        if (!msg || msg.type !== SEND_NOW_TYPE) return undefined;
         const ctx = currentContext();
         if (!urlAllowed(ctx)) {
           sendResponse({ ok: false, reason: 'page URL out of scope' });
@@ -810,6 +784,10 @@ const NudgeMode = (() => {
       };
       try { chrome.runtime.onMessage.addListener(onMessage); } catch (_) {}
     }
+    const stop = () => {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (onMessage) { try { chrome.runtime.onMessage.removeListener(onMessage); } catch (_) {} onMessage = null; }
+    };
     return { stop, check, isOwnLeftover };
   }
 

@@ -186,9 +186,9 @@ function findChrome() {
 const CHROME = findChrome();
 const noBrowser = !CHROME || typeof WebSocket !== "function";
 
-async function withPage(html, fn) {
+async function withPage(html, fn, url = "https://claude.ai/duet") {
   const profile = fs.mkdtempSync(path.join(process.env.OUTPUT_ROOT || os.tmpdir(), "dua-chrome-"));
-  const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
+  const proc = spawn(CHROME, ["--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost",
     "--remote-debugging-port=0", "--user-data-dir=" + profile, "about:blank"], { stdio: "ignore" });
   try {
     let port = null;
@@ -200,15 +200,31 @@ async function withPage(html, fn) {
     const ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
     let seq = 0; const pending = new Map();
-    ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } };
+    let loaded;
+    ws.onmessage = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+      if (m.method === "Page.loadEventFired" && loaded) loaded();
+      if (m.method === "Fetch.requestPaused") {
+        const { requestId, request } = m.params;
+        if (request.url === url) send("Fetch.fulfillRequest", { requestId, responseCode: 200,
+          responseHeaders: [{ name: "Content-Type", value: "text/html; charset=utf-8" }],
+          body: Buffer.from(html).toString("base64") });
+        else send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+      }
+    };
     const send = (method, params = {}) => new Promise((res) => { const id = ++seq; pending.set(id, res); ws.send(JSON.stringify({ id, method, params })); });
     const evaluate = async (expression) => {
       const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
       if (r.result && r.result.exceptionDetails) throw new Error("page error: " + JSON.stringify(r.result.exceptionDetails));
       return r.result.result.value;
     };
-    const ft = await send("Page.getFrameTree");
-    await send("Page.setDocumentContent", { frameId: ft.result.frameTree.frame.id, html });
+    await send("Page.enable");
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
+    const ready = new Promise((resolve) => { loaded = resolve; });
+    await send("Page.navigate", { url });
+    await ready;
+    assert.equal(await evaluate("location.href"), url);
     await fn({ evaluate });
     ws.close();
   } finally {
@@ -369,4 +385,12 @@ test("duet scope: allows only /duet and targets Message Claude Duet composer", (
     "https://example.com/duet",
   ]) assert.equal(D.isAllowedUrl(bad), false, bad);
   assert.deepEqual(D.composerSelectors, ['textarea[aria-label="Message Claude Duet"]']);
+});
+
+test("browser: unrelated Claude route never approves or renders badge", { skip: noBrowser && "no Chrome", timeout: 60000 }, async () => {
+  await withPage(pageHtml(card("wrong", "GitHub wants to read an issue", ["Deny", "Allow"])), async ({ evaluate }) => {
+    await sleep(1800);
+    assert.deepEqual((await evaluate(STATE)).clicks, []);
+    assert.equal((await evaluate(STATE)).badge, null);
+  }, "https://claude.ai/code/synthetic");
 });

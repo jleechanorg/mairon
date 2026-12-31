@@ -519,6 +519,16 @@ const NudgeMode = (() => {
     let heldAt = 0; // `at` of the last leftover seen in this tab's composer
     let loaded = false;
     let timer = null;
+    let warnedContext = false;
+
+    // Extension reloads can leave the old isolated-world timer alive. Warn once; do not
+    // change the existing scheduler or send policy without explicit operator approval.
+    function warnStaleContext() {
+      if (warnedContext) return;
+      try { if (chrome.runtime?.id) return; } catch (_) {}
+      warnedContext = true;
+      console.warn('[NudgeMode] Extension context invalidated; reload this tab to restore the extension connection.');
+    }
 
     function currentContext() {
       const rawUrl = (typeof window !== 'undefined' && window.location && typeof window.location.href === 'string')
@@ -652,6 +662,7 @@ const NudgeMode = (() => {
 
     // One nudge for this chat: send the text, or submit our own leftover instead.
     async function sendNudge(ctx, pk, text, automatic) {
+      warnStaleContext();
       if (sending) return { ok: false, reason: 'send in progress' };
       sending = true;
       try {
@@ -694,6 +705,7 @@ const NudgeMode = (() => {
     }
 
     function check() {
+      warnStaleContext();
       if (!loaded || sending) return;
       const ctx = currentContext();
       const pk = activePageKey(ctx);

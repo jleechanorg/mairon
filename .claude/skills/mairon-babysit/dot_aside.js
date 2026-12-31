@@ -1,10 +1,12 @@
 async ({url, pinned, front, expected, limit, message}) => {
   const fail = code => { throw new Error(code); };
   const result = data => console.log("MAIRON_DOT=" + JSON.stringify(data));
+  const count = (h, s) => s ? h.split(s).length - 1 : 0;
   const selection = async () => JSON.stringify((await listBrowserTabs())
     .filter(t => t.active).map(t => [t.targetId, t.focusedWindow]));
   const before = await selection();
   let stage = "OPEN";
+  let draftSubmitted = false;
   const unchanged = async () => {
     if (before !== await selection()) fail("FOCUS_CHANGED");
   };
@@ -24,36 +26,50 @@ async ({url, pinned, front, expected, limit, message}) => {
     }
     if (!tab) tab = await openTab(pinned || url);
     await unchanged();
-    const inspect = async action => {
+    const inspect = async (action, target = message, preCount = 0, onSubmit = null) => {
       stage = action.toUpperCase();
-      await unchanged();
-      const state = await tab.evaluate(({field, expected, url, pinned, action, message, limit}) => {
+      if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted && action !== "receipt"};
+      if (onSubmit) onSubmit();
+      const state = await tab.evaluate(({field, expected, url, pinned, action, target, limit, preCount}) => {
         const here = location.href;
         if (pinned && here !== pinned) return {error:"DESTINATION"};
         if (here !== url && !/^https:\/\/chatgpt\.com\/dots\/[a-f0-9-]{36}~[a-f0-9]{32}$/.test(here))
           return {error:"DESTINATION"};
-        const text = document.body.innerText.trim();
-        if (!text.split("\n").slice(-6).some(line => line.trim() === expected))
-          return {error:"IDENTITY"};
         const fields = [...document.querySelectorAll(field)].filter(e => e.getClientRects().length);
         if (fields.length !== 1) return {error:"COMPOSER"};
         const editor = fields[0];
         const draft = editor.innerText.trim();
-        if (action === "read") return {text:text.slice(-limit), destination:here};
+        const full = document.body.innerText.trim();
+        const prevVis = editor.style.visibility;
+        let history;
+        try { editor.style.visibility = "hidden"; history = document.body.innerText.trim(); }
+        finally { editor.style.visibility = prevVis; }
+        const occ = (h, s) => s ? h.split(s).length - 1 : 0;
+        const nonEd = s => occ(full, s) - occ(draft, s);
+        if (!history.split("\n").slice(-6).some(line => line.trim() === expected))
+          return {error:"IDENTITY"};
+        const rich = !!editor.querySelector("img,video,[contenteditable=false]");
+        if (action === "read") return {text:history.slice(-limit), destination:here};
+        if (action === "classify") {
+          if (rich) return {error:"DRAFT"};
+          if (nonEd(target) > 0) return {error:"ALREADY_PRESENT"};
+          return {mode:!draft ? "empty" : draft === target ? "same" : "different", draft, preMsgCount:nonEd(target)};
+        }
         if (action === "prepare") {
-          if (draft || editor.querySelector("img,video,[contenteditable=false]")) return {error:"DRAFT"};
-          if (text.includes(message)) return {error:"ALREADY_PRESENT"};
+          if (draft || rich) return {error:"DRAFT_CHANGED"};
+          if (nonEd(target) > preCount) return {error:"ALREADY_PRESENT"};
           editor.focus({preventScroll:true});
           if (document.activeElement !== editor) return {error:"COMPOSER"};
         }
         if (action === "submit") {
           const buttons = [...document.querySelectorAll('button[aria-label="Send"]')]
             .filter(b => b.getClientRects().length && !b.disabled);
-          if (draft !== message || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
+          if (rich || draft !== target || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
           buttons[0].click();
+          return {preCount:nonEd(target)};
         }
-        return {sent:!draft && text.includes(message)};
-      }, {field, expected, url, pinned, action, message, limit});
+        return {sent:!draft && !rich && nonEd(target) > preCount};
+      }, {field, expected, url, pinned, action, target, limit, preCount});
       await unchanged();
       return state;
     };
@@ -63,16 +79,34 @@ async ({url, pinned, front, expected, limit, message}) => {
       ready = await inspect("read");
     }
     if (ready.error || message === null) return result({...ready,unsent:true});
-    const prepared = await inspect("prepare");
-    if (prepared.error) return result({...prepared,unsent:true});
-    stage = "INSERT";
-    await tab.keyboard.insertText(message);
-    const submitted = await inspect("submit");
-    if (submitted.error) return result({...submitted,unsent:true});
+    const plan = await inspect("classify");
+    if (plan.error) return result({...plan,unsent:true});
+    let msgPreCount = plan.preMsgCount;
+    if (plan.mode === "different") {
+      const sentDraft = await inspect("submit", plan.draft, 0, () => { draftSubmitted = true; });
+      if (sentDraft.error) {
+        draftSubmitted = false;
+        return result({...sentDraft,unsent:true});
+      }
+      await sleep(2500);
+      const draftReceipt = await inspect("receipt", plan.draft, sentDraft.preCount);
+      if (draftReceipt.error || draftReceipt.sent !== true)
+        return result({error:draftReceipt.error || "DRAFT_SEND_UNVERIFIED",draftSubmitted});
+      msgPreCount += count(plan.draft, message);
+    }
+    if (plan.mode !== "same") {
+      const prepared = await inspect("prepare", message, msgPreCount);
+      if (prepared.error) return result({...prepared,unsent:!draftSubmitted,draftSubmitted});
+      stage = "INSERT";
+      await tab.keyboard.insertText(message);
+    }
+    const submitted = await inspect("submit", message);
+    if (submitted.error) return result({...submitted,unsent:!draftSubmitted,draftSubmitted});
     await sleep(2500);
-    result(await inspect("receipt"));
+    result({...(await inspect("receipt", message, submitted.preCount)),draftMode:plan.mode,draftSubmitted});
   } catch (e) {
-    result({error:["AMBIGUOUS_TAB","FOREGROUND","FOCUS_CHANGED"].includes(e.message)
-      ? e.message : stage + "_FAILED"});
+    const code = ["AMBIGUOUS_TAB","FOREGROUND","FOCUS_CHANGED"].includes(e.message) ? e.message : stage + "_FAILED";
+    const unsent = !draftSubmitted && ["OPEN","READ","CLASSIFY","PREPARE"].includes(stage);
+    result({error:code,unsent,draftSubmitted});
   }
 }

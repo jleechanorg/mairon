@@ -53,7 +53,7 @@ Use `aside repl --account <uN> [--profile <uuid>]` (run `aside account list` fir
 | **Muse / Claude Duet / Grok** | Background Aside tab matching exact bot/app URL | Verify live usage against the current Duet cap in mairon/CLOUD_ASSISTANT_SOUL.md. For Grok bots follow `/grokbot` (verify URL + title + empty composer). |
 | **Instinct** | `node ~/.claude/skills/instinct/scripts/instinct.mjs` (iMessage primary / WhatsApp fallback) | Always `--dry-run` first; never retarget handles. |
 
-**Dots on Mac:** Use the same helper with `send-once PATH` for an authorized message file. This supersedes the Mac Chrome default in the generic Dot skill for Mairon workers. Use a unique marker. On any uncertain result, reconcile by reading the original thread. Never resend blindly or switch profiles. `DOT_ASIDE_*` means unverified, not idle. Check reply and pickup separately, then record the dispatch receipt below.
+**Dots on Mac:** Use the same helper with `send-once PATH` for an authorized message file (submits an existing plain-text Dot draft instead of blocking: `same` submits once; `different` submits the draft as-is first, verifies cleared composer + rendered receipt, then sends the new message once; `empty` sends normally; `read` stays non-mutating; rich-attachment drafts stay blocked). This supersedes the Mac Chrome default in the generic Dot skill for Mairon workers. Use a unique marker. On any uncertain result (including `draft_sent`), reconcile by reading the original thread. Never resend blindly or switch profiles. `DOT_ASIDE_*` means unverified, not idle. Check reply and pickup separately, then record the dispatch receipt below.
 
 **Other direct sends (Aside background):**
 1. Record `FRONT_BEFORE=$(lsappinfo front | head -n 1)`.

@@ -634,8 +634,7 @@ const NudgeMode = (() => {
     const nudgeText = (c) => (typeof opts.resolveMessage === 'function' ? String(opts.resolveMessage(c) || DEFAULT_MESSAGE_TEMPLATE) : DEFAULT_MESSAGE_TEMPLATE);
     function matchesPending(entry, text) {
       const key = pendingTextKey(text);
-      const allowed = key && (key === pendingTextKey(DEFAULT_MESSAGE_TEMPLATE) || key === pendingTextKey(nudgeText(currentContext())));
-      return !!(entry && allowed && key === pendingTextKey(entry.text));
+      return !!(entry && key && key === pendingTextKey(nudgeText(currentContext())) && key === pendingTextKey(entry.text));
     }
 
     // True when text is this chat's own unsent nudge, so callers need not treat it as a human
@@ -706,6 +705,7 @@ const NudgeMode = (() => {
     async function sendNudge(ctx, pk, text, automatic) {
       warnStaleContext();
       if (sending) return { ok: false, reason: 'send in progress' };
+      if (!recipientAllowed(currentContext(), pk)) return { ok: false, reason: 'chat changed' };
       sending = true;
       try {
         return await withSendLock(pk, async () => {
@@ -796,7 +796,7 @@ const NudgeMode = (() => {
     }
 
     function recipientAllowed(ctx, expectedPk) {
-      if (!urlAllowed(ctx)) return false;
+      if (!urlAllowed(ctx) || (typeof opts.isAllowedTarget === 'function' && !opts.isAllowedTarget(ctx))) return false;
       const curPk = activePageKey(ctx);
       if (expectedPk && curPk !== expectedPk) return false;
       if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: curPk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) return false;
@@ -809,8 +809,7 @@ const NudgeMode = (() => {
       const ctx = currentContext();
       const pk = activePageKey(ctx);
       if (emptySeen && !emptySeen.gone && emptySeen.pk !== pk) emptySeen = null; // left the chat
-      if (!urlAllowed(ctx)) return;
-      if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) return;
+      if (!recipientAllowed(ctx, pk)) return;
       const currentLast = readLastAt(pk);
       if (!currentLast) {
         // First run for this assistant/page: start the clock now instead of firing immediately.
@@ -875,7 +874,7 @@ const NudgeMode = (() => {
           return true;
         }
         const pk = activePageKey(ctx);
-        if (opts.requireAssignment && !resolveAssignment(settings, { ...ctx, targetKey: pk, exactMatch: true, matchByExactUrlOnly: !!opts.matchByExactUrlOnly })) {
+        if (!recipientAllowed(ctx, pk)) {
           sendResponse({ ok: false, reason: 'no matching assignment for active chat' });
           return true;
         }

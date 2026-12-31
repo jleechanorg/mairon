@@ -1,5 +1,4 @@
 'use strict';
-
 // Tests for Telegram Web Nudger MV3 extension.
 // Run: (cd extensions/telegram-nudger && node --test test/*.test.js)
 const test = require('node:test');
@@ -7,12 +6,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-
 const ROOT = path.resolve(__dirname, '..');
 const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8');
 const manifest = JSON.parse(read('manifest.json'));
 const T = require(path.join(ROOT, 'content.js'));
-
 function pngSize(file) {
   const buf = fs.readFileSync(file);
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -20,7 +17,6 @@ function pngSize(file) {
   assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', file + ' missing IHDR');
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
-
 test('manifest is MV3 v1.1.0 for web.telegram.org with storage, activeTab and popup', () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.version, '1.1.0');
@@ -33,7 +29,6 @@ test('manifest is MV3 v1.1.0 for web.telegram.org with storage, activeTab and po
     assert.ok(fs.existsSync(path.join(ROOT, f)), f);
   }
 });
-
 test('manifest icons and action.default_icon reference valid PNGs of the right size', () => {
   for (const n of [16, 48, 128]) {
     const rel = 'icons/icon' + n + '.png';
@@ -42,7 +37,6 @@ test('manifest icons and action.default_icon reference valid PNGs of the right s
     assert.deepEqual(pngSize(path.join(ROOT, rel)), { width: n, height: n });
   }
 });
-
 test('scripts parse cleanly and contain no personal emails, phone numbers, or hostnames', () => {
   for (const f of ['payment-hold.js', 'approval-runtime.js', 'nudge.js', 'content.js', 'popup.js']) {
     assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
@@ -50,7 +44,6 @@ test('scripts parse cleanly and contain no personal emails, phone numbers, or ho
   const all = ['manifest.json', 'content.js', 'popup.js', 'popup.html', 'README.md'].map(read).join('\n');
   assert.doesNotMatch(all, /@gmail\.com|@worldarchitect\.ai|\+\d{10,}|jeff-ubuntu|100\.\d+\.\d+\.\d+/i);
 });
-
 test('popup.html places #nudgeSentCount at the top right under #nudgeEnabled', () => {
   const html = read('popup.html');
   const enabledIdx = html.indexOf('id="nudgeEnabled"');
@@ -58,7 +51,6 @@ test('popup.html places #nudgeSentCount at the top right under #nudgeEnabled', (
   const everyIdx = html.indexOf('id="nudgeEveryMin"');
   assert.ok(enabledIdx > 0 && countIdx > enabledIdx && countIdx < everyIdx);
 });
-
 test('activeChatTitle reads open chat header .peer-title and ignores sidebar chatlist rows', () => {
   const mkEl = (text, inSidebar = false) => ({
     innerText: text,
@@ -91,7 +83,6 @@ test('activeChatTitle reads open chat header .peer-title and ignores sidebar cha
     ''
   );
 });
-
 test('shouldAutoApproveMessage approves routine internal asks and holds payments or owner gates', () => {
   const PaymentHold = require(path.join(ROOT, 'payment-hold.js'));
   // Approved routine internal permission asks
@@ -133,7 +124,6 @@ test('shouldAutoApproveMessage approves routine internal asks and holds payments
     assert.deepEqual(v, { approve: false, reason: 'owner-gate' }, msg);
   }
 });
-
 test('latestIncomingMessage returns last incoming non-sidebar bubble with stable id', () => {
   const mkBubble = (text, mid = '', inSidebar = false) => ({
     innerText: text,
@@ -153,7 +143,6 @@ test('latestIncomingMessage returns last incoming non-sidebar bubble with stable
   assert.equal(T.latestIncomingMessage(mkDoc([mkBubble('Sidebar preview', '9', true)])), null);
   assert.equal(T.latestIncomingMessage(mkDoc([])), null);
 });
-
 test('Telegram nudger refuses unmatched personal chats, never clicks .record button, skips drafts, and increments nudgeSentCount on assigned send', async () => {
   const phSrc = read('payment-hold.js');
   const rtSrc = read('approval-runtime.js');
@@ -174,7 +163,6 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   let currentHeader = 'Paul Olhaut';
   const sent = [];
   let recordClicks = 0;
-
   const comp = {
     tagName: 'DIV',
     isConnected: true,
@@ -253,7 +241,7 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
     },
   };
   const sandbox = {
-    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot' } },
+    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot', hash: '#@instinct_telegram_bot' } },
     URL, Date, Number, Math, Promise, Object, Array, Buffer,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
@@ -266,7 +254,6 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   vm.runInNewContext(phSrc + '\n' + rtSrc + '\n' + nudgeSrc + '\n' + contentSrc, sandbox);
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(typeof onMessage, 'function');
-
   // 1. Personal chat "Paul Olhaut" is strictly refused even with bare URL keys and global customMessage.
   const refused = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(refused.ok, false);
@@ -274,7 +261,6 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   assert.equal(sent.length, 0);
   assert.equal(recordClicks, 0);
   assert.equal(localStore.nudgeSentCount, undefined);
-
   // 2. Assigned chat "Instinct" with an existing draft skips send and preserves draft.
   currentHeader = 'Instinct';
   comp.textContent = 'existing unsent draft';
@@ -285,13 +271,12 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   assert.equal(sent.length, 0);
   assert.equal(recordClicks, 0);
   assert.equal(localStore.nudgeSentCount, undefined);
-
   // 3. Assigned chat "Instinct" with empty composer (button starts as .record, flips after text insert).
   comp.textContent = '';
   const ok = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(ok.ok, true);
   assert.equal(ok.method, 'button');
-  assert.deepEqual(sent, ['Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.']);
+  assert.deepEqual(sent, ['Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.']);
   assert.equal(recordClicks, 0);
   assert.equal(localStore.nudgeSentCount, 1);
   assert.equal(localStore.nudgeSentByKey['telegram:instinct'], 1);
@@ -300,7 +285,6 @@ test('Telegram nudger refuses unmatched personal chats, never clicks .record but
   assert.equal(badgeNodes.length, 1);
   assert.equal(badgeNodes[0].textContent, 'Telegram nudger: ON · 3 · nudges: 1');
   assert.equal(badgeNodes[0].dataset.nudges, '1');
-
   if (typeof sandbox.window.__telegramNudgerCleanup === 'function') sandbox.window.__telegramNudgerCleanup();
 });
 
@@ -378,7 +362,7 @@ test('scanAutoApprove sends AUTO_APPROVE_REPLY with (options, text) order on ass
     },
   };
   const sandbox = {
-    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot' } },
+    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot', hash: '#@instinct_telegram_bot' } },
     URL, Date, Number, Math, Promise, Object, Array, Buffer,
     setTimeout, clearTimeout, setInterval: (fn) => { intervals.push(fn); return intervals.length; }, clearInterval: () => {},
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
@@ -470,7 +454,7 @@ test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ig
     },
   };
   const sandbox = {
-    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot' } },
+    chrome, document, window: { location: { href: 'https://web.telegram.org/k/#@instinct_telegram_bot', hash: '#@instinct_telegram_bot' } },
     URL, Date, Number, Math, Promise, Object, Array, Buffer,
     setTimeout, clearTimeout, setInterval: () => 1, clearInterval: () => {},
     getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
@@ -487,7 +471,7 @@ test('Telegram nudger submits via mousedown(button 0)+mouseup when click() is ig
   const res = await new Promise((r) => onMessage({ type: 'nudge-now' }, {}, r));
   assert.equal(res.ok, true);
   assert.equal(res.method, 'button');
-  assert.deepEqual(sent, ['Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.']);
+  assert.deepEqual(sent, ['Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.']);
   assert.equal(btnEvents[0].type, 'click');
   assert.equal(btnEvents[1].type, 'mousedown');
   assert.equal(btnEvents[1].button, 0);
@@ -523,10 +507,24 @@ test('latestIncomingMessage ignores an ask that already has an outgoing reply', 
   assert.equal(T.latestIncomingMessage(doc([ask, bubble(true, 'No')])), null);
 });
 
-test('Instinct Telegram policy suffix requires #@instinct_telegram_bot + exact Instinct + telegram:instinct', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
-  assert.ok(src.includes('Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.'));
-  const m = src.match(/function isInstinctTarget\(ctx\) \{[\s\S]*?\n  \}/);
-  const chk = (h, t) => vm.runInNewContext(m[0] + '; isInstinctTarget(ctx)', { window: { location: { hash: h } }, ctx: { title: t } });
-  assert.deepEqual([chk('#@instinct_telegram_bot', 'Instinct'), chk('#@other_bot', 'Instinct'), chk('#@instinct_telegram_bot', 'Fake Instinct'), chk('#@instinct_telegram_bot', 'instinct'), chk('', 'Instinct')], [true, false, false, false, false]);
+test('Instinct send path blocks wrong handle & late hash switch; exact Instinct gets suffix; others stay generic', async () => {
+  const syncStore = { nudgeEnabled: true, nudgeEveryMin: 15, nudgeWindowHours: 4, nudgeAssignments: { 'telegram:instinct': 'x', 'telegram:helper bot': 'y' } };
+  let hash = '#@other_bot', header = 'Instinct'; const sent = [];
+  const comp = { tagName: 'DIV', isConnected: true, textContent: '', get innerText() { return this.textContent; }, getBoundingClientRect: () => ({ width: 200, height: 36 }), getAttribute: (n) => (n === 'contenteditable' ? 'true' : n === 'role' ? 'textbox' : null), focus() {}, dispatchEvent() {}, querySelectorAll: () => [] };
+  const sendBtn = { tagName: 'BUTTON', isConnected: true, disabled: false, getAttribute: () => 'Send', getBoundingClientRect: () => ({ width: 44, height: 44 }), querySelectorAll: () => [], click() { sent.push(comp.textContent); comp.textContent = ''; } };
+  let onMsg = null; const localStore = {};
+  const mk = (o) => ({ get: (d, cb) => { const out = { ...d, ...o }; if (cb) { cb(out); return; } return Promise.resolve(out); }, set: (x) => { Object.assign(o, x); return Promise.resolve(); } });
+  const doc = { body: { appendChild() {} }, documentElement: { appendChild() {} }, getElementById: () => null, execCommand: (_c, _u, t) => { comp.textContent = String(t || ''); return true; }, createElement: () => ({ style: {}, setAttribute() {}, addEventListener() {}, remove() {}, textContent: '' }), querySelector: (sel) => (/peer-title|chat-info/.test(sel) ? { innerText: header, textContent: header, closest: () => null } : /input-message-input/.test(sel) ? comp : null), querySelectorAll: (sel) => (/peer-title|chat-info/.test(sel) ? [{ innerText: header, textContent: header, closest: () => null }] : /input-message-input/.test(sel) ? [comp] : /btn-send/.test(sel) ? [sendBtn] : []) };
+  const win = { location: { href: 'https://web.telegram.org/k/', get hash() { return hash; } }, setInterval: () => 1, clearInterval() {}, document: doc, getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }), Event: function(t){this.type=t;}, InputEvent: function(t){this.type=t;}, KeyboardEvent: function(t){this.type=t;}, MouseEvent: function(t){this.type=t;} };
+  win.window = win; const ctx = vm.createContext({ window: win, document: doc, location: win.location, navigator: {}, console, setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {}, Date, URL, Promise, getComputedStyle: win.getComputedStyle, Event: win.Event, InputEvent: win.InputEvent, KeyboardEvent: win.KeyboardEvent, MouseEvent: win.MouseEvent, chrome: { runtime: { id: 't', onMessage: { addListener: (f) => { onMsg = f; }, removeListener() {} } }, storage: { sync: mk(syncStore), local: mk(localStore), onChanged: { addListener() {} } } } });
+  for (const f of ['payment-hold.js', 'approval-runtime.js', 'nudge.js', 'content.js']) vm.runInContext(read(f), ctx);
+  await new Promise((r) => setTimeout(r, 10));
+  const fire = () => new Promise((r) => onMsg({ type: 'nudge-now' }, {}, r));
+  assert.equal((await fire()).ok, false); hash = '#@instinct_telegram_bot';
+  comp.focus = () => { hash = '#@other_bot'; }; assert.equal((await fire()).ok, false); assert.equal(sent.length, 0); assert.equal(Object.keys(localStore.nudgePendingSend || {}).length, 0); comp.focus = () => {}; comp.textContent = '';
+  hash = '#@instinct_telegram_bot'; assert.equal((await fire()).ok, true);
+  assert.equal(sent.pop(), 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.');
+  header = 'Helper Bot'; hash = '#@helper_bot'; assert.equal((await fire()).ok, true);
+  assert.equal(sent.pop(), 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.');
+  if (typeof win.__telegramNudgerCleanup === 'function') win.__telegramNudgerCleanup();
 });

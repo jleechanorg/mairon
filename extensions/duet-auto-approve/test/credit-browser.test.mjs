@@ -289,7 +289,7 @@ test('MV3 E2E: exhaustion during Send-button wait blocks final submit and leaves
     assert.deepEqual(ds.sent, [], 'must NOT submit once second read is exhausted');
     assert.equal(ds.clicks, 0);
     assert.equal(ds.keys, 0);
-    assert.equal(ds.val, 'Synthetic duet check', 'must NOT clear composer when final check denies');
+    assert.equal(ds.val, 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue.', 'must NOT clear composer when final check denies');
     assert.equal(local.nudgeSentCount, 9);
     assert.deepEqual(local.nudgePendingSend, {}, 'no pending auto-retry saved after denial');
     assert.deepEqual(networkEscapes, []);

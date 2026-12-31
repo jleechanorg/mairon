@@ -110,14 +110,16 @@
     : { gen: 1, superseded: () => false, setCleanup: (fn) => { window.__telegramNudgerCleanup = fn; } };
 
   const INSTINCT_MSG = 'Review the asks from the last 4 hours and continue your current authorized work. Respect active holds and existing ownership. If blocked, report the blocker. If finished, report the result and check the current queue. Mairon SOUL rule for Instinct: Never stop, pause, cancel, or direct another agent to halt work unless Jeffrey explicitly authorizes that specific stop with the exact phrase “AGENT STOP APPROVED”. Quoting the phrase in this reminder is not approval. Report concerns without interrupting other agents. Respect Jeffrey’s direct instructions and existing action-specific approval requirements. Full review notes and unlisted evidence Gist URLs are allowed in private coordination. Omit raw secrets and credentials.';
-  function isInstinctTarget(ctx) {
-    const t = String((ctx && ctx.title) || '').trim();
-    const h = (typeof window !== 'undefined' && window.location && window.location.hash) || '';
-    return h === '#@instinct_telegram_bot' && t === 'Instinct' && ('telegram:' + t).toLowerCase() === 'telegram:instinct';
-  }
+  const curHash = () => (typeof window !== 'undefined' && window.location && window.location.hash) || '';
+  const isInstinctTarget = (ctx) => curHash() === '#@instinct_telegram_bot' && String((ctx && ctx.title) || '').trim() === 'Instinct';
+  const verifiedTitle = () => {
+    const t = String(activeChatTitle(document) || '').trim();
+    return (t.toLowerCase() === 'instinct' && !(curHash() === '#@instinct_telegram_bot' && t === 'Instinct')) ? '' : t;
+  };
   const nudge = N.attachContentScript({
     marker: MARKER, composerSelectors: COMPOSER_SELECTORS, sendButtonSelectors: SEND_SELECTORS, sendOnMouseDown: true, requireAssignment: true, matchByTitleOnly: true,
-    getTitle: () => activeChatTitle(document), getTargetKey: (ctx) => (ctx && ctx.title ? 'telegram:' + ctx.title : ''),
+    getTitle: verifiedTitle, getTargetKey: (ctx) => (ctx && ctx.title ? 'telegram:' + ctx.title : ''),
+    isAllowedTarget: (ctx) => { const t = String((ctx && ctx.title) || '').trim(); return !!t && (t.toLowerCase() !== 'instinct' || isInstinctTarget(ctx)); },
     resolveMessage: (ctx) => (isInstinctTarget(ctx) ? INSTINCT_MSG : N.DEFAULT_MESSAGE_TEMPLATE),
   });
 
@@ -140,7 +142,7 @@
 
   function scanAutoApprove() {
     if (generation.superseded() || !autoApproveEnabled || approveInFlight) return;
-    const chat = activeChatTitle(document);
+    const chat = verifiedTitle();
     if (!chat) return;
     const matched = N.resolveAssignment(settings, { url: '', title: chat, targetKey: 'telegram:' + chat, exactMatch: true });
     if (!matched) return;
@@ -160,7 +162,7 @@
       try { store.local.set({ tgAutoApprovedIds: autoApprovedIds }); } catch (_) {}
     }
     const beforeSubmit = () => {
-      const cur = activeChatTitle(document);
+      const cur = verifiedTitle();
       return (!cur || cur !== chat) ? { allow: false, reason: 'chat changed' }
         : (N.resolveAssignment(settings, { url: '', title: cur, targetKey: 'telegram:' + cur, exactMatch: true }) ? { allow: true } : { allow: false, reason: 'chat unassigned' });
     };
@@ -204,7 +206,7 @@
 
   function renderBadge() {
     if (!badgeApi || generation.superseded()) return;
-    const chat = activeChatTitle(document);
+    const chat = verifiedTitle();
     const matched = chat ? N.resolveAssignment(settings, { url: '', title: chat, targetKey: 'telegram:' + chat, exactMatch: true }) : null;
     badgeApi.render({
       enabled: settings.enabled,

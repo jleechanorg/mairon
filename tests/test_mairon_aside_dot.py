@@ -1,15 +1,11 @@
 """Exercise Mairon's actual Aside statement against a disposable in-memory tab."""
-import json
-import os
+import json, os, subprocess, sys, unittest
 from pathlib import Path
-import subprocess
-import sys
-import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-SKILL = Path(__file__).resolve().parents[1]/".claude/skills/mairon-babysit"
-sys.path.insert(0, str(SKILL))
-import dot_aside as dot
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/".claude/skills/mairon-babysit"))
+import cloud, dot_aside as dot
 sys.path.pop(0)
 
 TAB = """
@@ -42,7 +38,6 @@ class AsideDot(unittest.TestCase):
             if case.get("lost") and self.effects[0]:
                 raise SystemExit("DOT_ASIDE_CLI_UNAVAILABLE")
             return node.stdout
-        from tempfile import TemporaryDirectory
         with TemporaryDirectory() as tmp, patch.object(dot,"STATE",Path(tmp)), \
                 patch.object(dot,"binding",return_value=("u2","profile","worker","https://chatgpt.com/dots/home")), \
                 patch.object(dot,"frontmost_app",return_value="cmux"),patch.object(dot,"aside",run):
@@ -87,20 +82,19 @@ class AsideDot(unittest.TestCase):
         self.assertEqual(self.effects,[1,""])
 
     def test_account_selection_ignores_signed_out_default_and_rejects_ambiguity(self):
-        from tempfile import TemporaryDirectory
-        with TemporaryDirectory() as tmp, patch.object(Path,"home",return_value=Path(tmp)), \
-                patch.object(dot,"STATE",Path(tmp)),patch.object(dot,"aside") as cli:
+        with TemporaryDirectory() as tmp, patch.object(Path,"home",return_value=Path(tmp)), patch.object(dot,"STATE",Path(tmp)), patch.object(dot,"aside") as cli:
             (Path(tmp)/"identities.json").write_text('{"test":"worker"}')
-            config=Path(tmp)/".config/dot/config.json"
-            config.parent.mkdir(parents=True)
-            config.write_text(json.dumps({"accounts":{"test":{"url":"https://chatgpt.com/dots/home"}},
-                                          "aliases":{"worker@example.org":"test"}}))
+            cfg=Path(tmp)/".config/dot/config.json"; cfg.parent.mkdir(parents=True)
+            cfg.write_text(json.dumps({"accounts":{"test":{"url":"https://chatgpt.com/dots/home"}},"aliases":{"worker@example.org":"test"}}))
             for count in (0,1,2):
-                rows=[dict(profileId=str(i),connected=True) for i in range(count)]
-                cli.side_effect=["* u0 Local Account signed out\n  u3 worker@example.org signed in  profiles: P",
-                                 json.dumps({"profiles":rows})]
-                if count==1:
-                    self.assertEqual(dot.binding("test")[:2],("u3","0"))
+                cli.side_effect=["* u0 Local Account signed out\n  u3 worker@example.org signed in  profiles: P", json.dumps({"profiles":[dict(profileId=str(i),connected=True) for i in range(count)]})]
+                if count==1: self.assertEqual(dot.binding("test")[:2],("u3","0"))
                 else:
-                    with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_PROFILE_"):
-                        dot.binding("test")
+                    with self.assertRaisesRegex(SystemExit,"DOT_ASIDE_PROFILE_"): dot.binding("test")
+
+    def test_frontmost_app_timeout_emits_focus_unverified(self):
+        err = subprocess.TimeoutExpired("osascript", 8)
+        with patch.object(cloud.subprocess, "run", side_effect=err): self.assertIsNone(cloud.frontmost_app())
+        with TemporaryDirectory() as tmp, patch.object(dot, "STATE", Path(tmp)), patch.object(dot, "binding", return_value=("u2", "profile", "worker", "https://chatgpt.com/dots/home")), patch.object(dot.subprocess, "run", side_effect=err), patch.object(dot, "aside") as cli, patch.object(sys, "argv", ["dot_aside.py", "--account", "test", "read", "5"]):
+            with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_FOCUS_UNVERIFIED$"): dot.main()
+            cli.assert_not_called()

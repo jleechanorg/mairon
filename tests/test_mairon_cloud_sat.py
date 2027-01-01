@@ -214,6 +214,69 @@ class RunOnceTests(unittest.TestCase):
             self.assertLess(len(payload), 1024)
             self.assertEqual(json.loads(payload)["gemini_approved_until"], "2026-12-25T07:15:58Z")
 
+    def test_refresh_never_replaces_coordinator_scratch(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as d, patch.object(Path, "home", return_value=Path(d)):
+            orch, gem = _state_dirs(Path(d))
+            now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+            scratch = {
+                orch / "p0.json": {"updated_at": "2026-12-25T01:00:00Z", "duet_dispatch_hold": True},
+                orch / "p1.json": {"updated_at": "2026-12-25T01:00:00Z", "holds": ["keep"]},
+            }
+            expected = {}
+            old_ns = 1798156800123456789
+            new_ns = 1798156860987654321
+            for path, data in scratch.items():
+                path.write_text(json.dumps(data))
+                os.utime(path, ns=(old_ns, old_ns))
+                expected[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+
+            def tick():
+                snap, payload, _ = cs.run_once(
+                    orch_dir=orch, gemini_dir=gem, now=now,
+                    run_helpers=False, runner=FakeRunner(),
+                )
+                self.assertEqual(json.loads((orch / "cloud.json").read_bytes()), json.loads(payload))
+                self.assertEqual(json.loads((orch / "cloud-sat-status.json").read_bytes())["updated_at"], snap["updated_at"])
+
+            # Normal publication must not even rewrite identical coordinator bytes.
+            tick()
+            for path, (body, mtime) in expected.items():
+                with self.subTest(path=path.name, phase="normal"):
+                    self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (body, mtime))
+
+            # A coordinator writes independently while canonical telemetry is published.
+            # If the old implementation tries a late scratch replace, inject a second
+            # coordinator edit after its final read, immediately before its rename.
+            real_replace = os.replace
+            coordinator_writes = set()
+
+            def coordinator_replace(path, revision):
+                data = {**scratch[path], "updated_at": "2026-12-25T01:59:00Z", "revision": revision}
+                tmp = path.with_suffix(".coord-tmp")
+                tmp.write_text(json.dumps(data))
+                os.utime(tmp, ns=(new_ns, new_ns))
+                real_replace(tmp, path)
+                expected[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+                coordinator_writes.add(path)
+
+            def replace_with_coordinator_edit(src, dst):
+                path = Path(dst)
+                if path.name == "cloud-sat-status.json":
+                    for coordinator_path in scratch:
+                        coordinator_replace(coordinator_path, "during-publish")
+                elif path in scratch:
+                    coordinator_replace(path, "after-final-read")
+                return real_replace(src, dst)
+
+            with patch.object(cs.os, "replace", side_effect=replace_with_coordinator_edit):
+                tick()
+            self.assertEqual(coordinator_writes, set(scratch))
+            for path, (body, mtime) in expected.items():
+                with self.subTest(path=path.name, phase="concurrent"):
+                    self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (body, mtime))
+
     def test_helper_timeout_does_not_crash_and_writes_cloud_json(self):
         helper_calls: list[str] = []
 

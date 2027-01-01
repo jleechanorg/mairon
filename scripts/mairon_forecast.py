@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -255,6 +256,113 @@ def fetch_recent_merge_rates(
     return {"org": org, "source": "github_search_total_count", "overlapping": True, "sum_allowed": False, "unverified": any_unverified, "windows": rates}
 
 
+_MAIN_CI_FAILURES = frozenset(("failure", "timed_out", "action_required", "startup_failure"))
+_MAIN_CI_OTHER = frozenset(("cancelled", "skipped", "neutral", "stale"))
+_MAIN_CI_PENDING = frozenset(("queued", "in_progress", "requested", "waiting", "pending"))
+_MAIN_CI_EVENTS = frozenset(("push", "schedule", "workflow_dispatch", "workflow_run", "repository_dispatch"))
+_PR_EVENTS = frozenset(("pull_request", "pull_request_target", "merge_group"))
+
+
+def _gh_json(path: str, runner: Runner) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        proc = runner(["gh", "api", path], capture_output=True, text=True, timeout=20, check=False)
+    except subprocess.TimeoutExpired:
+        return None, "timeout"
+    except (OSError, subprocess.SubprocessError):
+        return None, "command_error"
+    if proc.returncode:
+        return None, f"exit_{proc.returncode}"
+    try:
+        data = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return None, "invalid_json"
+    return (data, None) if isinstance(data, dict) else (None, "invalid_json")
+
+
+def _main_sha(path: str, runner: Runner) -> tuple[str | None, str | None]:
+    data, error = _gh_json(path, runner)
+    obj = (data or {}).get("object")
+    sha = obj.get("sha") if isinstance(obj, dict) else None
+    if ((data or {}).get("ref") != "refs/heads/main" or not isinstance(obj, dict)
+            or obj.get("type") != "commit" or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)):
+        return None, error or "invalid_main_ref"
+    return sha, None
+
+
+def _latest_main_runs(rows: list[Any], sha: str, repository: str) -> list[dict[str, Any]] | None:
+    """Return the newest run number/attempt per workflow ID, never name or array order."""
+    latest: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        event = row.get("event")
+        if isinstance(event, str) and event in _PR_EVENTS:
+            continue
+        ids = [row.get(k) for k in ("id", "workflow_id", "run_number", "run_attempt")]
+        head_repo = row.get("head_repository")
+        if (not isinstance(event, str) or event not in _MAIN_CI_EVENTS
+                or row.get("head_sha") != sha or row.get("head_branch") != "main"
+                or not isinstance(head_repo, dict) or head_repo.get("full_name") != repository
+                or any(type(x) is not int or x <= 0 for x in ids)):
+            return None
+        name, status, conclusion = (row.get(k) for k in ("name", "status", "conclusion"))
+        if not isinstance(name, str) or not name or not isinstance(status, str):
+            return None
+        if status == "completed":
+            if not isinstance(conclusion, str) or conclusion not in _MAIN_CI_FAILURES | _MAIN_CI_OTHER | {"success"}:
+                return None
+        elif status not in _MAIN_CI_PENDING or conclusion is not None:
+            return None
+        run = dict(zip(("run_id", "workflow_id", "run_number", "run_attempt"), ids))
+        run.update(name=name, status=status, conclusion=conclusion, event=event)
+        key = run["workflow_id"]
+        rank = (run["run_number"], run["run_attempt"])
+        previous = latest.get(key)
+        if previous is None or rank > (previous["run_number"], previous["run_attempt"]):
+            latest[key] = run
+        elif rank == (previous["run_number"], previous["run_attempt"]) and previous != run:
+            return None
+    return [latest[k] for k in sorted(latest)]
+
+
+def _repo_main_ci(repository: str, runner: Runner) -> dict[str, Any]:
+    ref = f"repos/{repository}/git/ref/heads/main"
+    sha, error = _main_sha(ref, runner)
+    report: dict[str, Any] = {"main_sha": sha, "status": "unverified", "unverified": True, "failures": [], "latest": []}
+    if error:
+        return dict(report, error=error)
+    data, error = _gh_json(f"repos/{repository}/actions/runs?branch=main&head_sha={sha}&per_page=100", runner)
+    if error:
+        return dict(report, error=error)
+    rows, count = (data or {}).get("workflow_runs"), (data or {}).get("total_count")
+    # One bounded page. An incomplete set cannot establish latest or healthy.
+    if ((data or {}).get("incomplete_results") or not isinstance(rows, list)
+            or type(count) is not int or count != len(rows) or count > 100):
+        return dict(report, error="incomplete_runs")
+    latest = _latest_main_runs(rows, sha, repository)
+    if latest is None:
+        return dict(report, error="invalid_run_scope_or_state")
+    current, error = _main_sha(ref, runner)
+    if error or current != sha:
+        return dict(report, error=error or "main_moved")
+    if not latest:
+        return dict(report, status="no_runs", error="no_current_main_runs")
+    failures = [run for run in latest if run["conclusion"] in _MAIN_CI_FAILURES]
+    status = ("failing" if failures else "pending" if any(run["status"] != "completed" for run in latest)
+              else "completed_non_success" if any(run["conclusion"] != "success" for run in latest)
+              else "observed_success")
+    return dict(report, status=status, unverified=False, failures=failures, latest=latest)
+
+
+def fetch_current_main_ci(repos: Sequence[str] = DEFAULT_REPOS, *, org: str = "jleechanorg",
+                          runner: Runner = subprocess.run) -> dict[str, Any]:
+    """Current-main workflow observations only, not required-check/branch-green authority."""
+    reports = {repo: _repo_main_ci(f"{org}/{repo}", runner) for repo in repos}
+    return {"org": org, "unverified": any(r["unverified"] for r in reports.values()),
+            "failing_repos": [repo for repo, report in reports.items() if report["failures"]],
+            "repos": reports}
+
+
 def collect_cycle_extras(p0_path: Path | None = None, *, now: datetime | None = None, runner: Runner = subprocess.run) -> dict[str, Any]:
     ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     p0 = None
@@ -274,6 +382,7 @@ def collect_cycle_extras(p0_path: Path | None = None, *, now: datetime | None = 
         "collected_at": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "disk": disk,
         "pr_backlog": fetch_pr_backlog_counts(runner=runner),
+        "main_ci": fetch_current_main_ci(runner=runner),
         "recent_merge_rates": merge_rates,
         "prior_window_baseline": {"basis": "recent_12h_rate", "rate_per_hour": r12, "projected_4h": round(r12 * 4, 1) if r12 is not None else None, "projected_12h": round(r12 * 12, 1) if r12 is not None else None},
         "renewal_assumptions": extract_renewal_assumptions(p0, now=ts),

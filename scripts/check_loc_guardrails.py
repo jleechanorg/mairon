@@ -20,8 +20,8 @@ import sys
 
 # area: (max total lines, max lines in any one file)
 BUDGETS = {
-    "scripts": (15629, 2300),
-    "tests": (16560, 2600),
+    "scripts": (15649, 2300),
+    "tests": (16568, 2600),
     "skills": (2307, 350),
     "docs": (2900, 1900),
     "extensions": (14307, 2060),

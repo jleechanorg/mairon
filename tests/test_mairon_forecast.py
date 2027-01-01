@@ -81,7 +81,8 @@ class ForecastInputsTests(unittest.TestCase):
                         status=status, conclusion=conclusion, **changes)
 
         repos = ("red", "rerun", "pending", "empty", "partial", "auth", "timeout", "stale",
-                 "moving", "pr_only", "not_success", "mixed")
+                 "moving", "pr_only", "not_success", "mixed", "foreign", "bad_ref", "ambiguous",
+                 "bad_state", "partial_flag")
         rows = {
             "red": [run("red", workflow=10), run("red", workflow=11, conclusion="success")],
             "rerun": [run("rerun", attempt=1), run("rerun", attempt=2, conclusion="success")],
@@ -92,7 +93,11 @@ class ForecastInputsTests(unittest.TestCase):
             "moving": [run("moving")],
             "pr_only": [{**run("pr_only"), "event": "pull_request"}],
             "not_success": [run("not_success", conclusion="cancelled")],
-            "mixed": [run("mixed", workflow=10, number=19), run("mixed", workflow=10, number=20, conclusion="success"),
+            "foreign": [{**run("foreign"), "head_repository": {"full_name": "another/repo"}}],
+            "ambiguous": [run("ambiguous"), run("ambiguous", conclusion="success")],
+            "bad_state": [run("bad_state", status="completed", conclusion=None)],
+            "partial_flag": [run("partial_flag")],
+            "mixed": [run("mixed", workflow=10, number=19, attempt=8), run("mixed", workflow=10, number=20, conclusion="success"),
                       run("mixed", workflow=11, number=21, conclusion="timed_out"),
                       run("mixed", workflow=12, number=22, status="in_progress", conclusion=None)],
         }
@@ -106,13 +111,16 @@ class ForecastInputsTests(unittest.TestCase):
             if path.endswith("/git/ref/heads/main"):
                 refs[repo] = refs.get(repo, 0) + 1
                 sha = old_head if repo == "moving" and refs[repo] == 2 else head
-                return subprocess.CompletedProcess(cmd, 0, json.dumps({"object": {"sha": sha}}), "")
+                obj = {"sha": sha, "type": "commit" if repo != "bad_ref" else "blob"}
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"ref": "refs/heads/main", "object": obj}), "")
             self.assertEqual(path, f"repos/jleechanorg/{repo}/actions/runs?branch=main&head_sha={head}&per_page=100")
             if repo == "auth":
                 return subprocess.CompletedProcess(cmd, 1, "", "fake credential error")
             if repo == "timeout":
                 raise subprocess.TimeoutExpired(cmd, 20)
             payload = {"total_count": len(rows[repo]) + (repo == "partial"), "workflow_runs": rows[repo]}
+            if repo == "partial_flag":
+                payload["incomplete_results"] = True
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         result = mf.fetch_current_main_ci(repos, runner=runner)
         self.assertEqual(result["failing_repos"], ["red", "mixed"])
@@ -124,12 +132,13 @@ class ForecastInputsTests(unittest.TestCase):
         self.assertEqual(by_repo["not_success"]["status"], "completed_non_success")
         self.assertEqual(by_repo["empty"]["status"], "no_runs")
         self.assertEqual(by_repo["pr_only"]["status"], "no_runs")
-        for repo in ("empty", "partial", "auth", "timeout", "stale", "moving", "pr_only"):
+        for repo in ("empty", "partial", "auth", "timeout", "stale", "moving", "pr_only",
+                     "foreign", "bad_ref", "ambiguous", "bad_state", "partial_flag"):
             self.assertTrue(by_repo[repo]["unverified"], repo)
             self.assertEqual(by_repo[repo]["failures"], [], repo)
         self.assertTrue(result["unverified"])
         self.assertTrue(all(not any("fake credential" in str(v) for v in data.values()) for data in by_repo.values()))
-        self.assertEqual(sum("/actions/runs?" in cmd[2] for cmd in calls), len(repos))
+        self.assertEqual(sum("/actions/runs?" in cmd[2] for cmd in calls), len(repos) - 1)
 
     def test_cycle_extras_include_current_main_ci_for_default_repos(self):
         head = "a" * 40
@@ -139,7 +148,7 @@ class ForecastInputsTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, df, "")
             path = cmd[2]
             if path.endswith("/git/ref/heads/main"):
-                payload = {"object": {"sha": head}}
+                payload = {"ref": "refs/heads/main", "object": {"sha": head, "type": "commit"}}
             elif "/actions/runs?" in path:
                 repo = path.split("/")[2]
                 payload = {"total_count": 1, "workflow_runs": [{

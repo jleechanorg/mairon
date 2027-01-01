@@ -18,7 +18,7 @@ import mairon_refill as refill
 import mairon_refill_live as live
 
 ORCH = Path(os.path.expanduser("~/.local/state/mairon-orch"))
-COORD = "surface:1000510275"
+COORD = "surface:1000520190"
 STAMP = ORCH / "cloud-sat-routine.json"
 
 
@@ -61,7 +61,7 @@ def _cmux(*args, timeout=20):
 
 def _coord_window(now_iso: str) -> tuple[bool, str]:
     """True when coord surface has a live/idle window we can message."""
-    res = _cmux("capture-pane", "--workspace", "workspace:1000510002",
+    res = _cmux("capture-pane", "--workspace", "workspace:1000520002",
                 "--surface", COORD, "--lines", "12")
     text = (res.stdout or "").strip()
     if res.returncode != 0 or not text:

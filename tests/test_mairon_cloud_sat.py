@@ -214,6 +214,73 @@ class RunOnceTests(unittest.TestCase):
             self.assertLess(len(payload), 1024)
             self.assertEqual(json.loads(payload)["gemini_approved_until"], "2026-12-25T07:15:58Z")
 
+    def test_refresh_never_replaces_coordinator_scratch(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as d, patch.object(Path, "home", return_value=Path(d)):
+            orch, gem = _state_dirs(Path(d))
+            now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+            scratch = {
+                orch / "p0.json": {"updated_at": "2026-12-25T01:00:00Z", "duet_dispatch_hold": True},
+                orch / "p1.json": {"updated_at": "2026-12-25T01:00:00Z", "holds": ["keep"]},
+            }
+            expected = {}
+            old_ns = 1798156800123456789
+            new_ns = 1798156860987654321
+            for path, data in scratch.items():
+                path.write_text(json.dumps(data))
+                os.utime(path, ns=(old_ns, old_ns))
+                expected[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+
+            def tick(at):
+                snap, payload, _ = cs.run_once(
+                    orch_dir=orch, gemini_dir=gem, now=at,
+                    run_helpers=False, runner=FakeRunner(),
+                )
+                cloud = json.loads((orch / "cloud.json").read_bytes())
+                status = json.loads((orch / "cloud-sat-status.json").read_bytes())
+                self.assertEqual(cloud, json.loads(payload))
+                self.assertEqual(cloud["updated_at"], cs.format_iso_utc(at))
+                self.assertEqual(status["updated_at"], snap["updated_at"])
+                self.assertEqual(status["updated_at"], cs.format_iso_utc(at))
+
+            # Normal publication must not even rewrite identical coordinator bytes.
+            tick(now)
+            for path, (body, mtime) in expected.items():
+                with self.subTest(path=path.name, phase="normal"):
+                    self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (body, mtime))
+
+            # A coordinator writes independently while canonical telemetry is published.
+            # If the old implementation tries a late scratch replace, inject a second
+            # coordinator edit after its final read, immediately before its rename.
+            real_replace = os.replace
+            coordinator_writes = set()
+
+            def coordinator_replace(path, revision):
+                data = {**scratch[path], "updated_at": "2026-12-25T01:59:00Z", "revision": revision}
+                tmp = path.with_suffix(".coord-tmp")
+                tmp.write_text(json.dumps(data))
+                os.utime(tmp, ns=(new_ns, new_ns))
+                real_replace(tmp, path)
+                expected[path] = (path.read_bytes(), path.stat().st_mtime_ns)
+                coordinator_writes.add(path)
+
+            def replace_with_coordinator_edit(src, dst):
+                path = Path(dst)
+                if path.name == "cloud-sat-status.json":
+                    for coordinator_path in scratch:
+                        coordinator_replace(coordinator_path, "during-publish")
+                elif path in scratch:
+                    coordinator_replace(path, "after-final-read")
+                return real_replace(src, dst)
+
+            with patch.object(cs.os, "replace", side_effect=replace_with_coordinator_edit):
+                tick(now.replace(minute=1))
+            self.assertEqual(coordinator_writes, set(scratch))
+            for path, (body, mtime) in expected.items():
+                with self.subTest(path=path.name, phase="concurrent"):
+                    self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), (body, mtime))
+
     def test_helper_timeout_does_not_crash_and_writes_cloud_json(self):
         helper_calls: list[str] = []
 
@@ -417,42 +484,6 @@ class LiveSeatsTests(unittest.TestCase):
         self.assertEqual(snap["seats"]["G3"]["s"], "HEALTHY")
         self.assertEqual(snap["util"], "G1:?,G2:1,G3:7")
 
-    def test_sync_orch_telemetry_preserves_coord_time_and_mtime(self) -> None:
-        import os
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            p0 = root / "p0.json"
-            p1 = root / "p1.json"
-            wd = root / "watchdog.json"
-            old_ts = "2026-12-26T16:00:00Z"
-            p0.write_text(json.dumps({"updated_at": old_ts, "holds": ["keep"]}), encoding="utf-8")
-            p1.write_text(json.dumps({"updated_at": old_ts, "cloud": {"ts": old_ts, "G1": "DEGRADED"}}), encoding="utf-8")
-            wd.write_text(json.dumps({"ok": True, "alerts": []}), encoding="utf-8")
-            old_mtime = 1798300000.0
-            os.utime(p0, (old_mtime, old_mtime))
-            os.utime(p1, (old_mtime, old_mtime))
-            snap = {
-                "updated_at": "2026-12-26T18:05:00Z",
-                "util": "G1:4,G2:6,G3:7",
-                "alerts": [],
-                "seats": {"G1": {"s": "HEALTHY"}, "G3": {"s": "HEALTHY"}},
-            }
-            cs.sync_orch_telemetry(root, snap)
-            got_p0 = json.loads(p0.read_text(encoding="utf-8"))
-            got_p1 = json.loads(p1.read_text(encoding="utf-8"))
-            self.assertEqual(got_p0["coord_updated_at"], old_ts)
-            self.assertEqual(got_p0["updated_at"], got_p0["cloud_sat_synced_at"])
-            self.assertEqual(got_p0["holds"], ["keep"])
-            self.assertEqual(got_p0["cloud_sat_synced_at"], "2026-12-26T18:05:00Z")
-            self.assertTrue(got_p0["watchdog_ok"])
-            self.assertEqual(got_p0["watchdog_alerts"], [])
-            self.assertEqual(got_p1["updated_at"], old_ts)
-            self.assertEqual(got_p1["cloud"]["ts"], "2026-12-26T18:05:00Z")
-            self.assertEqual(got_p1["cloud"]["G1"], "HEALTHY")
-            self.assertAlmostEqual(p0.stat().st_mtime, old_mtime, places=1)
-            self.assertAlmostEqual(p1.stat().st_mtime, old_mtime, places=1)
-
     def test_stale_g2_beside_fresh_g1_stays_unverified(self) -> None:
         now = datetime(2026, 12, 26, 18, 0, 0, tzinfo=timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
@@ -471,38 +502,6 @@ class LiveSeatsTests(unittest.TestCase):
         snap = cs.build_snapshot(now=now, tailscale_ok=True, launchd={"dot_door": "ok"}, approved_until="2026-12-26T22:00:00Z", receipts=receipts, seats={"G1": "IDLE", "G2": "HEALTHY", "G3": "IDLE"}, alerts=alerts)
         self.assertEqual(snap["seats"]["G3"]["s"], "UNVERIFIED")
         self.assertEqual((snap["seats"]["G1"]["s"], snap["seats"]["G2"]["s"], snap["util"]), ("HEALTHY", "UNVERIFIED", "G1:4,G2:?,G3:?"))
-
-    def test_sync_orch_telemetry_preserves_concurrent_coordinator_edit(self) -> None:
-        import os
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            p0, p1 = root / "p0.json", root / "p1.json"
-            old_ts, new_ts = "2026-12-26T16:00:00Z", "2026-12-26T18:02:00Z"
-            old_m, new_m = 1798300000.0, 1798307200.0
-            for p, extra in ((p0, {"decision": "old"}), (p1, {"note": "old"})):
-                p.write_text(json.dumps({"updated_at": old_ts, **extra}), encoding="utf-8")
-                os.utime(p, (old_m, old_m))
-            injected = set()
-            def inject_once(path: Path) -> None:
-                if path.name not in injected:
-                    injected.add(path.name)
-                    path.write_text(json.dumps({"updated_at": new_ts, "decision": "keep-coord", "note": "keep-p1"}), encoding="utf-8")
-                    os.utime(path, (new_m, new_m))
-            snap = {"updated_at": "2026-12-26T18:05:00Z", "util": "G1:4", "alerts": [], "seats": {"G1": {"s": "HEALTHY"}}}
-            cs.sync_orch_telemetry(root, snap, _before_replace=inject_once)
-            got0, got1 = json.loads(p0.read_text()), json.loads(p1.read_text())
-            self.assertEqual((got0["coord_updated_at"], got0["decision"], got0["cloud_sat_synced_at"]), (new_ts, "keep-coord", "2026-12-26T18:05:00Z"))
-            self.assertEqual((got1["updated_at"], got1["note"], got1["cloud_synced_at"]), (new_ts, "keep-p1", "2026-12-26T18:05:00Z"))
-            self.assertAlmostEqual(p0.stat().st_mtime, new_m, places=1)
-            self.assertAlmostEqual(p1.stat().st_mtime, new_m, places=1)
-            seq = [0]
-            def always_race(path: Path) -> None:
-                if path.name == "p0.json":
-                    seq[0] += 1
-                    path.write_text(json.dumps({"updated_at": new_ts, "decision": f"race-{seq[0]}"}), encoding="utf-8")
-            cs.sync_orch_telemetry(root, snap, _before_replace=always_race, max_retries=2)
-            self.assertEqual(json.loads(p0.read_text())["decision"], f"race-{seq[0]}")
-
 
 class TailscaleProbeTests(unittest.TestCase):
     def _snapshot(self, runner):

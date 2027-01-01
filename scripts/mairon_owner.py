@@ -19,8 +19,12 @@ def load(path=MAP):
 
 
 def lookup(query, areas=None):
+    if not isinstance(query, str):
+        return {}
+    q = query.strip().lower()
+    if not q:
+        return {}
     areas = areas if areas is not None else load()
-    q = query.lower()
     hits = {}
     for k, v in areas.items():
         if not isinstance(k, str) or not isinstance(v, dict):
@@ -55,7 +59,7 @@ def main(argv):
         return 1 if errors else 0
     hits = lookup(argv[1])
     for k, v in hits.items():
-        print(f"{k}: {v['surface']} [{v['workspace']}] - {v['scope']}")
+        print(f"{k}: {v.get('surface', '<missing>')} [{v.get('workspace', '<missing>')}] - {v.get('scope', '<missing>')}")
     return 0 if hits else 1
 
 

@@ -57,5 +57,23 @@ class OwnerMapTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mo.load(p)
 
+    def test_lookup_rejects_empty_or_whitespace_query(self):
+        areas = {"good": {"surface": "s", "workspace": "w", "scope": "alpha"}}
+        self.assertEqual(mo.lookup("", areas), {})
+        self.assertEqual(mo.lookup("   ", areas), {})
+        self.assertEqual(mo.lookup(None, areas), {})
+
+    def test_main_prints_missing_placeholder_instead_of_keyerror(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        buf = io.StringIO()
+        with patch.object(mo, "lookup", return_value={"partial": {"surface": "s"}}):
+            with redirect_stdout(buf):
+                rc = mo.main(["mairon_owner.py", "partial"])
+        self.assertEqual(rc, 0)
+        self.assertIn("partial: s [<missing>] - <missing>", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

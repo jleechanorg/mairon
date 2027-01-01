@@ -180,3 +180,18 @@ test("historic drawer fallback cannot expose stale proof or decision authority",
   assert.equal(reviewFacts(fresh.card, fresh.current).proof, "Evidence supplied · see review details");
   assert.equal(reviewFacts(fresh.card, fresh.current).decision, "Decision requested");
 });
+
+test("negative production LOC counts are rejected by decodeCard and decodeSnapshot", () => {
+  for (const badLoc of [
+    { added: -1, deleted: 0 },
+    { added: 0, deleted: -1 },
+    { added: -5, deleted: -2 },
+    { added: 1.5, deleted: 0 },
+  ]) {
+    assert.throws(() => decodeCard({ ...legacy, prodLoc: badLoc }), /Invalid production LOC/);
+    assert.throws(
+      () => decodeSnapshot({ cards: [{ ...legacy, prodLoc: badLoc }], history: [], errors: [] }),
+      /Invalid production LOC/,
+    );
+  }
+});

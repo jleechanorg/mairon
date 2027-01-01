@@ -82,7 +82,7 @@ export function decodeCard(value: unknown): Card {
     throw new Error("Invalid review card");
   }
   const loc = value.prodLoc;
-  if (loc != null && (!object(loc) || !integer(loc.added) || !integer(loc.deleted)))
+  if (loc != null && (!object(loc) || !integer(loc.added) || !integer(loc.deleted) || loc.added < 0 || loc.deleted < 0))
     throw new Error("Invalid production LOC");
   const blockers = value.blockers;
   if (blockers != null && (!Array.isArray(blockers) || !blockers.every((item) =>

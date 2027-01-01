@@ -1,0 +1,523 @@
+{
+  "schema_version": 1,
+  "spec": "docs/superpowers/specs/2026-12-22-mairon-conversation-ux-design.md",
+  "scenarios": [
+    {
+      "name": "draft_to_outbox_crash_matched",
+      "description": "Draft carries sendingTurnId matching an existing durable outbox turn on the same route; recovery drops the duplicate draft without losing the outbox turn.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "instinct",
+            "text": "ship status update",
+            "reply_to": null
+          },
+          "expect": {
+            "active_route": "instinct",
+            "draft_text": "ship status update",
+            "outbox_count": 0
+          }
+        },
+        {
+          "action": {
+            "type": "begin_send",
+            "route": "instinct",
+            "turn_id": "t-crash-1",
+            "text": "ship status update",
+            "created_at": 100
+          },
+          "expect": {
+            "draft_text": "ship status update",
+            "draft_sending_turn_id": "t-crash-1",
+            "outbox_count": 1,
+            "turn_states": {
+              "t-crash-1": "queued"
+            }
+          }
+        },
+        {
+          "action": {
+            "type": "recover_after_restart"
+          },
+          "expect": {
+            "draft_text": null,
+            "outbox_count": 1,
+            "turn_states": {
+              "t-crash-1": "queued"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "draft_to_outbox_crash_unmatched",
+      "description": "Draft carries a sendingTurnId with no matching durable turn in the route outbox; recovery preserves the draft intact.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "instinct",
+            "text": "keep this draft",
+            "reply_to": null,
+            "sending_turn_id": "t-missing"
+          }
+        },
+        {
+          "action": {
+            "type": "recover_after_restart"
+          },
+          "expect": {
+            "draft_text": "keep this draft",
+            "draft_sending_turn_id": "t-missing",
+            "outbox_count": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "accepted_reply_after_two_waits",
+      "description": "Accepted turn remains tracked across two pending polls and transitions to replied on the third observation without re-sending.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "begin_send",
+            "route": "instinct",
+            "turn_id": "t-wait-1",
+            "text": "check queue",
+            "created_at": 200
+          }
+        },
+        {
+          "action": {
+            "type": "update_turn",
+            "route": "instinct",
+            "turn_id": "t-wait-1",
+            "state": "pending",
+            "epoch": "ep-1"
+          },
+          "expect": {
+            "turn_states": {
+              "t-wait-1": "pending"
+            },
+            "send_attempts": {
+              "t-wait-1": 1
+            }
+          }
+        },
+        {
+          "action": {
+            "type": "observe_turn",
+            "route": "instinct",
+            "turn_id": "t-wait-1",
+            "state": "pending",
+            "epoch": "ep-1"
+          },
+          "expect": {
+            "turn_states": {
+              "t-wait-1": "pending"
+            },
+            "poll_count": {
+              "t-wait-1": 1
+            }
+          }
+        },
+        {
+          "action": {
+            "type": "observe_turn",
+            "route": "instinct",
+            "turn_id": "t-wait-1",
+            "state": "pending",
+            "epoch": "ep-1"
+          },
+          "expect": {
+            "turn_states": {
+              "t-wait-1": "pending"
+            },
+            "poll_count": {
+              "t-wait-1": 2
+            }
+          }
+        },
+        {
+          "action": {
+            "type": "observe_turn",
+            "route": "instinct",
+            "turn_id": "t-wait-1",
+            "state": "replied",
+            "reply": "Queue is clear.",
+            "epoch": "ep-1"
+          },
+          "expect": {
+            "turn_states": {
+              "t-wait-1": "replied"
+            },
+            "poll_count": {
+              "t-wait-1": 3
+            },
+            "send_attempts": {
+              "t-wait-1": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "scan_failure_preserves_history",
+      "description": "Transient history scan failure preserves cached entries and marks route stale instead of wiping history or draft.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "apply_page",
+            "route": "instinct",
+            "epoch": "ep-1",
+            "cursor": "c-1",
+            "entries": [
+              {
+                "guid": "g-1",
+                "ts": 300,
+                "text": "hello",
+                "retracted": false,
+                "reply_to": null
+              }
+            ]
+          },
+          "expect": {
+            "entry_count": 1,
+            "stale": false,
+            "epoch": "ep-1",
+            "cursor": "c-1"
+          }
+        },
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "instinct",
+            "text": "unsent thought",
+            "reply_to": null
+          }
+        },
+        {
+          "action": {
+            "type": "scan_failed",
+            "route": "instinct",
+            "reason": "timeout"
+          },
+          "expect": {
+            "entry_count": 1,
+            "stale": true,
+            "last_error": "timeout",
+            "draft_text": "unsent thought",
+            "cursor": "c-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "retraction_redacts_quote_and_blocks_resurrect",
+      "description": "Retracting an entry clears its text, redacts quoting reply excerpts, and blocks later non-retracted replays of the same GUID.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "apply_page",
+            "route": "instinct",
+            "epoch": "ep-1",
+            "cursor": "c-1",
+            "entries": [
+              {
+                "guid": "g-orig",
+                "ts": 400,
+                "text": "secret line",
+                "retracted": false,
+                "reply_to": null
+              },
+              {
+                "guid": "g-reply",
+                "ts": 410,
+                "text": "ack",
+                "retracted": false,
+                "reply_to": {
+                  "guid": "g-orig",
+                  "excerpt": "secret line"
+                }
+              }
+            ]
+          },
+          "expect": {
+            "entry_count": 2,
+            "retracted_guids": []
+          }
+        },
+        {
+          "action": {
+            "type": "apply_page",
+            "route": "instinct",
+            "epoch": "ep-1",
+            "cursor": "c-2",
+            "entries": [
+              {
+                "guid": "g-orig",
+                "ts": 400,
+                "text": null,
+                "retracted": true,
+                "reply_to": null
+              }
+            ]
+          },
+          "expect": {
+            "retracted_guids": ["g-orig"],
+            "entry_text": {
+              "g-orig": null,
+              "g-reply": "ack"
+            },
+            "reply_excerpt": {
+              "g-reply": null
+            }
+          }
+        },
+        {
+          "action": {
+            "type": "apply_page",
+            "route": "instinct",
+            "epoch": "ep-1",
+            "cursor": "c-3",
+            "entries": [
+              {
+                "guid": "g-orig",
+                "ts": 400,
+                "text": "secret line resurrected",
+                "retracted": false,
+                "reply_to": null
+              }
+            ]
+          },
+          "expect": {
+            "retracted_guids": ["g-orig"],
+            "entry_text": {
+              "g-orig": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "route_switch_isolates_draft_and_outbox",
+      "description": "Switching routes changes view only; drafts, outbox turns, and history updates stay strictly isolated to their route.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "instinct",
+            "text": "instinct draft",
+            "reply_to": null
+          }
+        },
+        {
+          "action": {
+            "type": "begin_send",
+            "route": "instinct",
+            "turn_id": "t-instinct",
+            "text": "ping instinct",
+            "created_at": 500
+          }
+        },
+        {
+          "action": {
+            "type": "select_route",
+            "route": "cmux:surface-1"
+          },
+          "expect": {
+            "active_route": "cmux:surface-1",
+            "draft_text": null,
+            "outbox_count": 0
+          }
+        },
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "cmux:surface-1",
+            "text": "coord draft",
+            "reply_to": null
+          },
+          "expect": {
+            "active_route": "cmux:surface-1",
+            "draft_text": "coord draft"
+          }
+        },
+        {
+          "action": {
+            "type": "update_turn",
+            "route": "instinct",
+            "turn_id": "t-instinct",
+            "state": "pending",
+            "epoch": "ep-i"
+          },
+          "expect": {
+            "active_route": "cmux:surface-1",
+            "draft_text": "coord draft",
+            "outbox_count": 0
+          }
+        },
+        {
+          "action": {
+            "type": "select_route",
+            "route": "instinct"
+          },
+          "expect": {
+            "active_route": "instinct",
+            "draft_text": "instinct draft",
+            "outbox_count": 1,
+            "turn_states": {
+              "t-instinct": "pending"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "uncertain_delivery_never_auto_retries",
+      "description": "Ambiguous submission failure marks turn uncertain, disables automatic retry, and preserves the user draft.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "instinct",
+            "text": "important note",
+            "reply_to": null
+          }
+        },
+        {
+          "action": {
+            "type": "begin_send",
+            "route": "instinct",
+            "turn_id": "t-unc-1",
+            "text": "important note",
+            "created_at": 600
+          }
+        },
+        {
+          "action": {
+            "type": "update_turn",
+            "route": "instinct",
+            "turn_id": "t-unc-1",
+            "state": "uncertain",
+            "error": "adapter_timeout"
+          },
+          "expect": {
+            "turn_states": {
+              "t-unc-1": "uncertain"
+            },
+            "auto_retry_allowed": {
+              "t-unc-1": false
+            },
+            "draft_text": "important note"
+          }
+        }
+      ]
+    },
+    {
+      "name": "monotonic_state_regression_rejected",
+      "description": "A replied turn ignores late pending or uncertain status updates so delivery state never regresses.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "begin_send",
+            "route": "instinct",
+            "turn_id": "t-mono-1",
+            "text": "status",
+            "created_at": 700
+          }
+        },
+        {
+          "action": {
+            "type": "update_turn",
+            "route": "instinct",
+            "turn_id": "t-mono-1",
+            "state": "replied",
+            "reply": "done"
+          }
+        },
+        {
+          "action": {
+            "type": "observe_turn",
+            "route": "instinct",
+            "turn_id": "t-mono-1",
+            "state": "pending"
+          },
+          "expect": {
+            "turn_states": {
+              "t-mono-1": "replied"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "epoch_change_clears_stale_projection_keeps_draft",
+      "description": "An epoch mismatch resets stale entries and retracted cache for the new epoch while keeping the user draft.",
+      "initial_route": "instinct",
+      "steps": [
+        {
+          "action": {
+            "type": "apply_page",
+            "route": "instinct",
+            "epoch": "ep-old",
+            "cursor": "c-old",
+            "entries": [
+              {
+                "guid": "g-old",
+                "ts": 800,
+                "text": "old message",
+                "retracted": false,
+                "reply_to": null
+              }
+            ]
+          }
+        },
+        {
+          "action": {
+            "type": "set_draft",
+            "route": "instinct",
+            "text": "keep across epoch reset",
+            "reply_to": null
+          }
+        },
+        {
+          "action": {
+            "type": "apply_page",
+            "route": "instinct",
+            "epoch": "ep-new",
+            "cursor": "c-new",
+            "entries": [
+              {
+                "guid": "g-new",
+                "ts": 900,
+                "text": "new message",
+                "retracted": false,
+                "reply_to": null
+              }
+            ]
+          },
+          "expect": {
+            "epoch": "ep-new",
+            "cursor": "c-new",
+            "entry_count": 1,
+            "entry_text": {
+              "g-new": "new message"
+            },
+            "draft_text": "keep across epoch reset",
+            "stale": false
+          }
+        }
+      ]
+    }
+  ]
+}

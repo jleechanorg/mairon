@@ -895,6 +895,7 @@ def run_once(
                     before_screen=uncertain.get("before_screen") or "",
                     enter_sent=int(uncertain.get("enter_sent") or 1),
                     brief_path=uncertain.get("brief_path"),
+                    receipt_id=uncertain.get("receipt_id"),
                     runner=runner,
                     timeout=15,
                 )
@@ -922,7 +923,7 @@ def run_once(
                         state["uncertain"] = {
                             "alerts": cur_alerts, "workspace": result.workspace, "surface": result.surface,
                             "payload": result.payload, "before_screen": result.before_screen,
-                            "enter_sent": result.enter_sent, "brief_path": result.brief_path, "reason": result.reason,
+                            "enter_sent": result.enter_sent, "brief_path": result.brief_path, "receipt_id": result.receipt_id, "reason": result.reason,
                         }
                         write_json_atomic(notified_path, json.dumps(state, separators=(",", ":")).encode("utf-8"))
                     else:

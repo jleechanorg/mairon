@@ -1076,7 +1076,7 @@ def run_watchdog(
                     res = cs.reconcile(
                         unc.get("surface") or target, unc.get("payload") or "",
                         workspace=unc.get("workspace"), before_screen=unc.get("before_screen") or "",
-                        enter_sent=int(unc.get("enter_sent") or 1), brief_path=unc.get("brief_path"),
+                        enter_sent=int(unc.get("enter_sent") or 1), brief_path=unc.get("brief_path"), receipt_id=unc.get("receipt_id"),
                         runner=runner, timeout=SUBPROCESS_TIMEOUT_S,
                     )
                     if res.delivered:
@@ -1105,7 +1105,7 @@ def run_watchdog(
                         uncertain_targets[target] = {
                             "fingerprint": fingerprint, "workspace": res.workspace, "surface": res.surface,
                             "payload": res.payload, "before_screen": res.before_screen,
-                            "enter_sent": res.enter_sent, "brief_path": res.brief_path, "reason": res.reason,
+                            "enter_sent": res.enter_sent, "brief_path": res.brief_path, "receipt_id": res.receipt_id, "reason": res.reason,
                         }
                         updated = True
                         failures += 1

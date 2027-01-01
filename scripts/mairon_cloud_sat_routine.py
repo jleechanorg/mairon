@@ -606,7 +606,7 @@ def main() -> int:
                 unc.get("surface") or COORD, unc.get("payload") or "",
                 workspace=unc.get("workspace") or COORD_WORKSPACE, expected_role="coord",
                 before_screen=unc.get("before_screen") or "", enter_sent=int(unc.get("enter_sent") or 1),
-                brief_path=unc.get("brief_path"), cmux_bin=CMUX_BIN, runner=_cmux_runner,
+                brief_path=unc.get("brief_path"), receipt_id=unc.get("receipt_id"), cmux_bin=CMUX_BIN, runner=_cmux_runner,
             )
             orig_scope = unc.get("scope") if isinstance(unc.get("scope"), dict) else None
         else:
@@ -639,6 +639,7 @@ def main() -> int:
                 "payload": result.payload or (unc or {}).get("payload", ""),
                 "before_screen": result.before_screen or (unc or {}).get("before_screen", ""),
                 "enter_sent": result.enter_sent, "brief_path": result.brief_path or (unc or {}).get("brief_path"),
+                "receipt_id": result.receipt_id or (unc or {}).get("receipt_id", ""),
                 "reason": result.reason,
                 "scope": orig_scope,
             }

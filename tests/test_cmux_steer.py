@@ -95,13 +95,15 @@ class FakeCmux:
                 mode = self.post_send_mode.get(sf, "pickup")
                 p = self.last_sent.get(sf, "")
                 if mode == "pickup":
-                    self.screens[sf] = f"❯ {p}\n● Handling {p} now.\n❯ \n"
+                    rid = cs.extract_receipt_id(p) or ""
+                    self.screens[sf] = f"❯ {p}\n● ACK [steer-id:{rid}].\n❯ \n"
                 elif mode == "unchanged":
                     self.screens[sf] = "❯ \n"
                 elif mode == "echo_only":
                     self.screens[sf] = f"❯ {p}\n❯ \n"
                 elif mode == "composer_once":
-                    self.screens[sf] = f"❯ {p}\n" if self.enter_count[sf] == 1 else f"❯ {p}\n● Picked up {p} after retry.\n❯ \n"
+                    rid = cs.extract_receipt_id(p) or ""
+                    self.screens[sf] = f"❯ {p}\n" if self.enter_count[sf] == 1 else f"❯ {p}\n● ACK [steer-id:{rid}].\n❯ \n"
                 elif mode == "composer_always":
                     self.screens[sf] = f"❯ {p}\n"
                 elif mode == "unrelated_draft":
@@ -136,12 +138,15 @@ class CmuxSteerTests(unittest.TestCase):
         ):
             with self.subTest(after=after):
                 self.assertFalse(cs._has_correlated_pickup(">", after, "do a specific job"))
-        # Valid correlated pickup:
+        # Valid correlated pickup requires exact receipt_id in post-echo response line:
         self.assertTrue(cs._has_correlated_pickup(
-            "❯ \n", "❯ [cloud-sat] alert-42\n● Checked alert-42; investigating.\n❯ \n", "[cloud-sat] alert-42"
+            "❯ \n", "❯ [steer-id:aabbccdd11] [cloud-sat] alert-42\n● ACK [steer-id:aabbccdd11].\n❯ \n",
+            "[steer-id:aabbccdd11] [cloud-sat] alert-42",
         ))
         self.assertTrue(cs._has_correlated_pickup(
-            "❯ \n", "❯ deploy watchdog patch\nStarting the watchdog patch now.\n❯ \n", "deploy watchdog patch"
+            "❯ \n", "❯ [steer-id:1122334455] deploy watchdog patch\n● Done [steer-id:1122334455].\n❯ \n",
+            "[steer-id:1122334455] deploy watchdog patch",
+            receipt_id="1122334455",
         ))
 
     def test_durable_brief_retained_on_uncertain_and_cleaned_on_delivery(self) -> None:
@@ -159,7 +164,7 @@ class CmuxSteerTests(unittest.TestCase):
             self.assertTrue(os.path.exists(res.brief_path), "brief must be retained when uncertain")
 
             # Now reconcile once agent actually responds -> delivered and cleaned up.
-            fake_unc.screens["surface:200"] = f"❯ {res.payload}\n● Read {res.brief_path} and handled it.\n❯ \n"
+            fake_unc.screens["surface:200"] = f"❯ {res.payload}\n● Read brief [steer-id:{res.receipt_id}].\n❯ \n"
             rec = cs.reconcile("surface:200", res.payload, workspace="workspace:100", expected_role="mairon p1",
                                before_screen=res.before_screen, enter_sent=res.enter_sent,
                                brief_path=res.brief_path, runner=fake_unc, settle_seconds=0)
@@ -252,7 +257,7 @@ class CmuxSteerTests(unittest.TestCase):
 
                 # Tick 4: response appears -> reconciled to delivered without retype!
                 payload = state["uncertain"]["payload"]
-                fake.screens["surface:200"] = f"❯ {payload}\n● Checked alerts.\n❯ \n"
+                fake.screens["surface:200"] = f"❯ {payload}\n● Checked alerts [steer-id:{state['uncertain']['receipt_id']}].\n❯ \n"
                 cloud_sat.run_once(orch_dir=orch, gemini_dir=gem, now=now, notify=True, run_helpers=False, runner=fake)
                 self.assertEqual(len(fake.sends()), 1)
                 final = json.loads(notified.read_text(encoding="utf-8"))
@@ -278,7 +283,7 @@ class CmuxSteerTests(unittest.TestCase):
 
                 # Next tick: surface:200 not duplicated, surface:201 reconciled (not retyped).
                 p201 = st["uncertain"]["surface:201"]["payload"]
-                fake.screens["surface:201"] = f"❯ {p201}\n● Acknowledged {p201}.\n❯ \n"
+                fake.screens["surface:201"] = f"❯ {p201}\n● Acknowledged [steer-id:{st['uncertain']['surface:201']['receipt_id']}].\n❯ \n"
                 wd.run_watchdog(orch_dir=orch, gemini_dir=gem, cmux_targets=("surface:200", "surface:201"),
                                 now=now, notify_cmux_enabled=True, runner=fake)
                 self.assertEqual((len(fake.sends("surface:200")), len(fake.sends("surface:201"))), (1, 1))
@@ -310,11 +315,40 @@ class CmuxSteerTests(unittest.TestCase):
         self.assertFalse(cs._has_correlated_pickup(
             "›", "› verify release 713\n• Working (1s • esc to interrupt)", "verify release 713"
         ))
-        # Positive wrapped submission + timely matching ACK MUST return True:
+        # CMUX-STEER-2122 failing counterexamples MUST return False:
+        self.assertFalse(cs._has_correlated_pickup(
+            "›", "› verify release 713\n• ACK verify release 812.\n›", "verify release 713"
+        ))
+        self.assertFalse(cs._has_correlated_pickup(
+            "›",
+            "› [mairon-watchdog] check eligibility\n› Ask Codex to do anything\nGPT-6.3-Astra · ~/projects/mairon-watchdog",
+            "[mairon-watchdog] check eligibility",
+        ))
+        # Wrong receipt ID & substring longer ID MUST return False:
+        self.assertFalse(cs._has_correlated_pickup(
+            "›", "› [steer-id:deadbeef01] verify release 713\n• ACK [steer-id:deadbeef02].\n›",
+            "[steer-id:deadbeef01] verify release 713",
+        ))
+        self.assertFalse(cs._has_correlated_pickup(
+            "›", "› [steer-id:deadbeef01] verify release 713\n• ACK [steer-id:deadbeef0199].\n›",
+            "[steer-id:deadbeef01] verify release 713",
+        ))
+        # Sender tag in footer / noise lines / truncated wrapped echo MUST return False:
+        self.assertFalse(cs._has_correlated_pickup(
+            "›",
+            "› [steer-id:deadbeef01] [mairon-watchdog] check\nGPT-6.3-Astra · ~/projects/mairon-watchdog deadbeef01\n← for agents · ? for shortcuts",
+            "[steer-id:deadbeef01] [mairon-watchdog] check",
+        ))
+        self.assertFalse(cs._has_correlated_pickup(
+            "›\n",
+            "› [steer-id:deadbeef01] verify\n  release 713\n›\n",
+            "[steer-id:deadbeef01] verify release 713",
+        ))
+        # Positive wrapped submission + genuine ACK echoing exact receipt_id MUST return True:
         self.assertTrue(cs._has_correlated_pickup(
             "›\n",
-            "› verify release\n  713\n• Verified release 713; all checks green.\n›\n",
-            "verify release 713",
+            "› [steer-id:deadbeef01] verify\n  release 713\n• Verified release 713 [steer-id:deadbeef01].\n›\n",
+            "[steer-id:deadbeef01] verify release 713",
         ))
 
     def test_resolve_target_terminal_only_and_exact_role(self) -> None:
@@ -386,11 +420,11 @@ class CmuxSteerTests(unittest.TestCase):
         def pickup_corr(cmd, **kwargs):
             r = FakeCmux.__call__(fake_ok, cmd, **kwargs)
             if list(cmd)[:2] == ["cmux", "send-key"]:
-                fake_ok.screens["surface:201"] = f"› {payload}\n• Verified release 713.\n› \n"
+                fake_ok.screens["surface:201"] = f"› {payload}\n• Verified [steer-id:cafebabe01].\n› \n"
             return r
         res_ok = cs._maybe_retry_enter(
             target, payload, "› \n", f"› {payload}\n", enter_sent=1, brief_path=None,
-            expected_role="coord", cmux_bin="cmux", runner=pickup_corr, sleeper=None,
+            expected_role="coord", receipt_id="cafebabe01", cmux_bin="cmux", runner=pickup_corr, sleeper=None,
             settle_seconds=0, capture_lines=100, timeout=5, cleanup_on_delivery=True,
         )
         self.assertTrue(res_ok.delivered)
@@ -485,7 +519,7 @@ class CmuxSteerTests(unittest.TestCase):
 
                 # Tick 2: Alert B appears (new p0.json stale -> different fp_B) AND A responds.
                 (orch / "p0.json").write_text(json.dumps({"updated_at": "2020-01-01T00:00:00Z"}))
-                fake.screens["surface:200"] = f"❯ {p_a}\n● Acknowledged {p_a}.\n❯ \n"
+                fake.screens["surface:200"] = f"❯ {p_a}\n● Acknowledged [steer-id:{st1['uncertain']['surface:200']['receipt_id']}].\n❯ \n"
                 snap_b, _, _ = wd.run_watchdog(orch_dir=orch, gemini_dir=gem, cmux_targets=("surface:200",),
                                                now=now, notify_cmux_enabled=True, runner=fake)
                 fp_b = snap_b["fingerprint"]
@@ -495,6 +529,38 @@ class CmuxSteerTests(unittest.TestCase):
                 self.assertEqual(st2["targets"]["surface:200"], fp_a)
                 self.assertNotEqual(st2["targets"]["surface:200"], fp_b)
                 self.assertEqual(len(fake.sends("surface:200")), 1)
+
+    def test_e2e_wrong_receipt_stays_uncertain_and_brief_reconciles_by_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bdir = Path(tmp) / "briefs"
+            long_msg = "Release check\n" + ("details " * 40)
+            fake = FakeCmux(screens={"surface:200": "❯ \n"})
+
+            def wrong_ack(cmd, **kwargs):
+                r = FakeCmux.__call__(fake, cmd, **kwargs)
+                if list(cmd)[:2] == ["cmux", "send-key"]:
+                    fake.screens["surface:200"] = f"❯ {fake.last_sent['surface:200']}\n● ACK [steer-id:0000000000].\n❯ \n"
+                return r
+
+            res = cs.steer(
+                "surface:200", long_msg, workspace="workspace:100", expected_role="mairon p1",
+                receipt_id="abcdef1234", brief_dir=bdir, runner=wrong_ack, settle_seconds=0,
+            )
+            self.assertEqual(res.status, "uncertain")
+            self.assertEqual(res.receipt_id, "abcdef1234")
+            self.assertIn("[steer-id:abcdef1234]", res.payload)
+            self.assertTrue(os.path.exists(res.brief_path))
+
+            # Reconcile with matching exact receipt_id promotes to delivered & cleans brief.
+            fake.screens["surface:200"] = f"❯ {res.payload}\n● Handled [steer-id:abcdef1234].\n❯ \n"
+            rec = cs.reconcile(
+                "surface:200", res.payload, workspace="workspace:100", expected_role="mairon p1",
+                before_screen=res.before_screen, enter_sent=res.enter_sent,
+                brief_path=res.brief_path, receipt_id=res.receipt_id, runner=fake, settle_seconds=0,
+            )
+            self.assertTrue(rec.delivered)
+            self.assertFalse(os.path.exists(res.brief_path))
+            self.assertEqual(len(fake.sends()), 1)
 
 if __name__ == "__main__":
     unittest.main()

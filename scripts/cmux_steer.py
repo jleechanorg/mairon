@@ -77,11 +77,19 @@ _NOISE_LINE_RE = re.compile(
     r"^\s*(?:status|idle|ready|waiting|listening|connected|ok)\s*\.?\s*$|"
     r"^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]+\s*$)", re.I,
 )
-_STOPWORDS = frozenset({
-    "the", "and", "for", "with", "this", "that", "from", "into", "your", "have",
-    "has", "are", "was", "were", "will", "not", "but", "you", "all", "can",
-    "read", "brief", "respond", "concisely", "please", "specific", "check",
-})
+_RECEIPT_RE = re.compile(r"\[steer-id:([0-9a-f]{8,16})\]")
+_FOOTER_RE = re.compile(
+    r"(?:←\s*for\s+agents|\?\s*for\s+shortcuts|\s+·\s+(?:~|/)|\bGPT-[\w.-]+\b.*·)", re.I
+)
+
+
+def make_receipt_id() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+def extract_receipt_id(text: str) -> str | None:
+    m = _RECEIPT_RE.search(text or "")
+    return m.group(1) if m else None
 
 
 @dataclass(frozen=True)
@@ -104,6 +112,7 @@ class DeliveryResult:
     payload: str = ""
     brief_path: str | None = None
     before_screen: str = ""
+    receipt_id: str = ""
     verified: bool = False
 
     @property
@@ -254,30 +263,19 @@ def classify_screen(screen: str) -> tuple[str, str]:
     return "uncertain", "no_idle_composer"
 
 
-def _distinctive_tokens(payload: str) -> set[str]:
-    return {
-        tok for tok in re.findall(r"[a-zA-Z0-9_:/.-]{3,}", payload.lower())
-        if tok not in _STOPWORDS
-    }
-
-
-def _find_echo_end(lines: Sequence[str], payload_s: str, marker: str | None) -> int:
+def _find_echo_end(lines: Sequence[str], payload_s: str, token: str | None) -> int:
     """Return index of the last line of the (possibly wrapped) payload echo, or -1."""
     if not payload_s:
         return -1
     norm_payload = " ".join(payload_s.split())
-    stripped_contents = []
-    for ln in lines:
-        m = _COMPOSER_RE.match(ln)
-        stripped_contents.append(m.group(1).strip() if m else ln.strip())
-    for i, content in enumerate(stripped_contents):
-        if content == payload_s or (marker and marker in content and len(content) <= len(payload_s) + 8):
+    contents = [(m.group(1).strip() if (m := _COMPOSER_RE.match(ln)) else ln.strip()) for ln in lines]
+    for i, content in enumerate(contents):
+        if content == payload_s or (token and token in content and len(content) <= len(payload_s) + 8):
             return i
-        # Support payload wrapped across 2-4 consecutive lines.
         if content and not _RESPONSE_MARKER_RE.search(lines[i]):
             acc = content
-            for j in range(i + 1, min(i + 4, len(stripped_contents))):
-                nxt = stripped_contents[j]
+            for j in range(i + 1, min(i + 4, len(contents))):
+                nxt = contents[j]
                 if not nxt or _RESPONSE_MARKER_RE.search(lines[j]):
                     break
                 acc = " ".join((acc + " " + nxt).split())
@@ -288,8 +286,10 @@ def _find_echo_end(lines: Sequence[str], payload_s: str, marker: str | None) -> 
     return -1
 
 
-def _has_correlated_pickup(before: str, after: str, payload: str, *, marker: str | None = None) -> bool:
-    """True only when ``after`` shows payload-specific evidence tied to THIS submission."""
+def _has_correlated_pickup(
+    before: str, after: str, expected_text: str, receipt_id: str | None = None
+) -> bool:
+    """True only when a post-echo response line contains the exact ``receipt_id``."""
     if not after.strip() or after.strip() == before.strip():
         return False
     after_lines = _tail(after, 25)
@@ -305,27 +305,24 @@ def _has_correlated_pickup(before: str, after: str, payload: str, *, marker: str
     if not new_lines:
         return False
 
-    payload_s = payload.strip()
-    echo_idx = _find_echo_end(new_lines, payload_s, marker)
-    candidate_lines = new_lines[echo_idx + 1:] if echo_idx >= 0 else new_lines
-    tokens = _distinctive_tokens(payload_s)
-    if marker:
-        tokens.add(marker.lower())
-    if not tokens:
+    rid = (receipt_id or "").strip() or extract_receipt_id(expected_text)
+    if not rid:
+        # Fail closed: never fall back to arbitrary keyword or sender-tag overlap.
         return False
+
+    token = f"[steer-id:{rid}]"
+    rid_re = re.compile(rf"(?<![0-9A-Za-z_-]){re.escape(rid)}(?![0-9A-Za-z_-])")
+    payload_s = expected_text.strip()
+    echo_idx = _find_echo_end(new_lines, payload_s, token)
+    candidate_lines = new_lines[echo_idx + 1:] if echo_idx >= 0 else new_lines
 
     for ln in candidate_lines:
         stripped = ln.strip()
-        m = _COMPOSER_RE.match(ln)
-        if m and m.group(1).strip().lower() in _PLACEHOLDERS:
+        if not stripped or _COMPOSER_RE.match(ln):
             continue
-        if stripped == payload_s or (m and m.group(1).strip() == payload_s):
+        if stripped == payload_s or _FOOTER_RE.search(stripped) or _NOISE_LINE_RE.search(stripped):
             continue
-        if _NOISE_LINE_RE.search(stripped):
-            continue
-        low = stripped.lower()
-        correlated = bool((marker and marker.lower() in low) or any(tok in low for tok in tokens))
-        if correlated and len(stripped) >= 4:
+        if rid_re.search(stripped):
             return True
     return False
 
@@ -396,35 +393,35 @@ def _retry_enter_blocker(screen: str, payload: str) -> str | None:
 def _maybe_retry_enter(
     target: TargetRef, payload: str, before_screen: str, observed_screen: str,
     *, enter_sent: int, brief_path: str | None, expected_role: str | None = None,
-    cmux_bin: str, runner: Runner, sleeper: Sleeper | None, settle_seconds: float,
-    capture_lines: int, timeout: int, cleanup_on_delivery: bool,
+    receipt_id: str | None = None, cmux_bin: str, runner: Runner, sleeper: Sleeper | None,
+    settle_seconds: float, capture_lines: int, timeout: int, cleanup_on_delivery: bool,
 ) -> DeliveryResult:
+    rid = (receipt_id or "").strip() or extract_receipt_id(payload) or ""
     if enter_sent >= 2:
         return DeliveryResult("uncertain", "submitted_uncertain", target.workspace, target.surface,
-                              "retry_budget_exhausted", enter_sent, payload, brief_path, before_screen)
+                              "retry_budget_exhausted", enter_sent, payload, brief_path, before_screen, rid)
     blocker = _retry_enter_blocker(observed_screen, payload)
     if blocker is not None:
         return DeliveryResult("uncertain", f"retry_blocked_{blocker}", target.workspace, target.surface,
-                              blocker, enter_sent, payload, brief_path, before_screen)
-    # Re-verify destination (terminal-only + exact role) immediately before retry enter.
+                              blocker, enter_sent, payload, brief_path, before_screen, rid)
     target_now, why_now = resolve_target(target.surface, workspace=target.workspace, expected_role=expected_role,
                                          cmux_bin=cmux_bin, runner=runner, timeout=timeout)
     if target_now is None or target_now.workspace != target.workspace or target_now.surface != target.surface:
         return DeliveryResult("uncertain", why_now if target_now is None else "stale_target",
-                              target.workspace, target.surface, "", enter_sent, payload, brief_path, before_screen)
+                              target.workspace, target.surface, "", enter_sent, payload, brief_path, before_screen, rid)
     ok_now, fresh_screen = _capture(target_now, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
     if not ok_now:
         return DeliveryResult("uncertain", "post_send_unreadable", target_now.workspace, target_now.surface,
-                              fresh_screen, enter_sent, payload, brief_path, before_screen)
-    if _has_correlated_pickup(before_screen, fresh_screen, payload):
+                              fresh_screen, enter_sent, payload, brief_path, before_screen, rid)
+    if _has_correlated_pickup(before_screen, fresh_screen, payload, receipt_id=rid):
         if cleanup_on_delivery:
             cleanup_brief_file(brief_path)
         return DeliveryResult("delivered", "pickup_verified_reconciled", target_now.workspace, target_now.surface,
-                              "", enter_sent, payload, brief_path, before_screen, verified=True)
+                              "", enter_sent, payload, brief_path, before_screen, rid, verified=True)
     blocker_now = _retry_enter_blocker(fresh_screen, payload)
     if blocker_now is not None:
         return DeliveryResult("uncertain", f"retry_blocked_{blocker_now}", target_now.workspace, target_now.surface,
-                              blocker_now, enter_sent, payload, brief_path, before_screen)
+                              blocker_now, enter_sent, payload, brief_path, before_screen, rid)
     retry = _run_cmux(
         ["send-key", "--workspace", target_now.workspace, "--surface", target_now.surface, "enter"],
         cmux_bin=cmux_bin, runner=runner, timeout=timeout,
@@ -432,17 +429,17 @@ def _maybe_retry_enter(
     enter_sent += 1
     if retry.returncode != 0:
         return DeliveryResult("uncertain", "retry_enter_failed", target_now.workspace, target_now.surface,
-                              (retry.stderr or retry.stdout or "").strip(), enter_sent, payload, brief_path, before_screen)
+                              (retry.stderr or retry.stdout or "").strip(), enter_sent, payload, brief_path, before_screen, rid)
     if settle_seconds > 0:
         (sleeper or time.sleep)(settle_seconds)
     ok_r, r_screen = _capture(target_now, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
-    if ok_r and _has_correlated_pickup(before_screen, r_screen, payload):
+    if ok_r and _has_correlated_pickup(before_screen, r_screen, payload, receipt_id=rid):
         if cleanup_on_delivery:
             cleanup_brief_file(brief_path)
         return DeliveryResult("delivered", "pickup_verified_after_retry_enter", target_now.workspace, target_now.surface,
-                              "", enter_sent, payload, brief_path, before_screen, verified=True)
+                              "", enter_sent, payload, brief_path, before_screen, rid, verified=True)
     return DeliveryResult("uncertain", "unsubmitted_after_retry", target_now.workspace, target_now.surface,
-                          "", enter_sent, payload, brief_path, before_screen)
+                          "", enter_sent, payload, brief_path, before_screen, rid)
 
 
 def reconcile(
@@ -454,6 +451,7 @@ def reconcile(
     before_screen: str = "",
     enter_sent: int = 1,
     brief_path: str | None = None,
+    receipt_id: str | None = None,
     cmux_bin: str = DEFAULT_CMUX_BIN,
     runner: Runner = subprocess.run,
     sleeper: Sleeper | None = None,
@@ -463,23 +461,25 @@ def reconcile(
     cleanup_on_delivery: bool = True,
 ) -> DeliveryResult:
     """Reconcile a previously submitted ``uncertain`` delivery without retyping."""
+    rid = (receipt_id or "").strip() or extract_receipt_id(payload) or ""
     target, why = resolve_target(surface, workspace=workspace, expected_role=expected_role,
                                  cmux_bin=cmux_bin, runner=runner, timeout=timeout)
     if target is None:
-        return DeliveryResult("uncertain", why, workspace, surface, "", enter_sent, payload, brief_path, before_screen)
+        return DeliveryResult("uncertain", why, workspace, surface, "", enter_sent, payload, brief_path, before_screen, rid)
     ok, screen = _capture(target, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
     if not ok:
         return DeliveryResult("uncertain", "post_send_unreadable", target.workspace, target.surface,
-                              screen, enter_sent, payload, brief_path, before_screen)
-    if _has_correlated_pickup(before_screen, screen, payload):
+                              screen, enter_sent, payload, brief_path, before_screen, rid)
+    if _has_correlated_pickup(before_screen, screen, payload, receipt_id=rid):
         if cleanup_on_delivery:
             cleanup_brief_file(brief_path)
         return DeliveryResult("delivered", "pickup_verified_reconciled", target.workspace, target.surface,
-                              "", enter_sent, payload, brief_path, before_screen, verified=True)
+                              "", enter_sent, payload, brief_path, before_screen, rid, verified=True)
     return _maybe_retry_enter(
-        target, payload, before_screen, screen, enter_sent=enter_sent, brief_path=brief_path, expected_role=expected_role,
-        cmux_bin=cmux_bin, runner=runner, sleeper=sleeper, settle_seconds=settle_seconds,
-        capture_lines=capture_lines, timeout=timeout, cleanup_on_delivery=cleanup_on_delivery,
+        target, payload, before_screen, screen, enter_sent=enter_sent, brief_path=brief_path,
+        expected_role=expected_role, receipt_id=rid, cmux_bin=cmux_bin, runner=runner, sleeper=sleeper,
+        settle_seconds=settle_seconds, capture_lines=capture_lines, timeout=timeout,
+        cleanup_on_delivery=cleanup_on_delivery,
     )
 
 
@@ -490,6 +490,7 @@ def steer(
     workspace: str | None = None,
     expected_role: str | None = None,
     sender: str = "",
+    receipt_id: str | None = None,
     brief_dir: Path | str | None = None,
     cleanup_on_delivery: bool = True,
     cmux_bin: str = DEFAULT_CMUX_BIN,
@@ -519,16 +520,19 @@ def steer(
         reasons = {"draft": "existing_draft", "shell": "shell_prompt", "dialog": "dialog_present"}
         return DeliveryResult("skipped", reasons.get(state, "uncertain_state"), target.workspace, target.surface, detail)
 
+    rid = (receipt_id or "").strip() or make_receipt_id()
+    token = f"[steer-id:{rid}]"
     prefix = f"[{_one_line(sender)}] " if sender else ""
     full_text = f"{prefix}{raw_msg}" if prefix else raw_msg
     brief_path: str | None = None
-    if "\n" in full_text or "\r" in full_text or len(full_text) > max_inline_chars:
-        brief_path = _write_private_brief(full_text, brief_dir=brief_dir)
-        payload = _one_line(f"{prefix}Read brief at {brief_path} and respond concisely.")
+    inline_candidate = _one_line(f"{token} {full_text}")
+    if "\n" in full_text or "\r" in full_text or len(inline_candidate) > max_inline_chars:
+        brief_path = _write_private_brief(f"{token}\n{full_text}", brief_dir=brief_dir)
+        payload = _one_line(f"{token} {prefix}Read brief at {brief_path} and reply with {token}.")
         if len(payload) > max_inline_chars:
-            payload = _one_line(f"Read brief at {brief_path}")
+            payload = _one_line(f"{token} Read brief at {brief_path}")
     else:
-        payload = _one_line(full_text)
+        payload = inline_candidate
 
     # TOCTOU guard: re-verify destination/role and readiness immediately before typing.
     target2, why2 = resolve_target(target.surface, workspace=target.workspace, expected_role=expected_role,
@@ -556,7 +560,7 @@ def steer(
     )
     if send_proc.returncode != 0:
         return DeliveryResult("uncertain", "send_uncertain", target2.workspace, target2.surface,
-                              (send_proc.stderr or send_proc.stdout or "").strip(), 0, payload, brief_path, before_screen)
+                              (send_proc.stderr or send_proc.stdout or "").strip(), 0, payload, brief_path, before_screen, rid)
     enter_proc = _run_cmux(
         ["send-key", "--workspace", target2.workspace, "--surface", target2.surface, "enter"],
         cmux_bin=cmux_bin, runner=runner, timeout=timeout,
@@ -564,22 +568,23 @@ def steer(
     enter_sent = 1
     if enter_proc.returncode != 0:
         return DeliveryResult("uncertain", "enter_uncertain", target2.workspace, target2.surface,
-                              (enter_proc.stderr or enter_proc.stdout or "").strip(), enter_sent, payload, brief_path, before_screen)
+                              (enter_proc.stderr or enter_proc.stdout or "").strip(), enter_sent, payload, brief_path, before_screen, rid)
     if settle_seconds > 0:
         (sleeper or time.sleep)(settle_seconds)
     ok_after, after_screen = _capture(target2, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
     if not ok_after:
         return DeliveryResult("uncertain", "post_send_unreadable", target2.workspace, target2.surface,
-                              after_screen, enter_sent, payload, brief_path, before_screen)
-    if _has_correlated_pickup(before_screen, after_screen, payload):
+                              after_screen, enter_sent, payload, brief_path, before_screen, rid)
+    if _has_correlated_pickup(before_screen, after_screen, payload, receipt_id=rid):
         if cleanup_on_delivery:
             cleanup_brief_file(brief_path)
         return DeliveryResult("delivered", "pickup_verified", target2.workspace, target2.surface,
-                              "", enter_sent, payload, brief_path, before_screen, verified=True)
+                              "", enter_sent, payload, brief_path, before_screen, rid, verified=True)
     return _maybe_retry_enter(
-        target2, payload, before_screen, after_screen, enter_sent=enter_sent, brief_path=brief_path, expected_role=expected_role,
-        cmux_bin=cmux_bin, runner=runner, sleeper=sleeper, settle_seconds=settle_seconds,
-        capture_lines=capture_lines, timeout=timeout, cleanup_on_delivery=cleanup_on_delivery,
+        target2, payload, before_screen, after_screen, enter_sent=enter_sent, brief_path=brief_path,
+        expected_role=expected_role, receipt_id=rid, cmux_bin=cmux_bin, runner=runner, sleeper=sleeper,
+        settle_seconds=settle_seconds, capture_lines=capture_lines, timeout=timeout,
+        cleanup_on_delivery=cleanup_on_delivery,
     )
 
 

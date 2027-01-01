@@ -50,15 +50,49 @@ class FakeRunner:
         )
         self.launchctl_rc = launchctl_rc
         self.cmux_calls: list[list[str]] = []
+        self._last_sent: dict[str, str] = {}
+        self._submitted: set[str] = set()
 
     def __call__(self, cmd, **kwargs):
         if cmd[:2] == ["tailscale", "status"]:
             return _make_proc(json.dumps(self.tailscale_json), self.tailscale_rc)
         if cmd[:2] == ["launchctl", "list"]:
             return _make_proc(self.launchctl_out, self.launchctl_rc)
-        if cmd[:3] == ["cmux", "agent", "message"]:
-            self.cmux_calls.append(list(cmd))
-            return _make_proc("ok", 0)
+        if cmd[:1] == ["cmux"]:
+            assert "--force" not in cmd
+            assert cmd[1] not in ("select-workspace", "select-pane", "focus-pane", "focus-workspace")
+            if cmd[1:3] == ["tree", "--all"]:
+                tree = {
+                    "workspaces": [
+                        {
+                            "workspace_ref": "workspace:1000500001",
+                            "title": "orch",
+                            "surfaces": [
+                                {"surface_ref": "surface:1000500289", "title": "coord"},
+                                {"surface_ref": "surface:1000500207", "title": "mairon p1"},
+                            ],
+                        }
+                    ]
+                }
+                return _make_proc(json.dumps(tree), 0)
+            if cmd[1] == "capture-pane":
+                sf = cmd[cmd.index("--surface") + 1]
+                if sf in self._submitted:
+                    self._submitted.discard(sf)
+                    msg = self._last_sent.get(sf, "")
+                    return _make_proc(f"❯ {msg}\n● Acknowledged alert.\n❯ \n", 0)
+                return _make_proc("❯ \n", 0)
+            if cmd[1] == "send":
+                sf = cmd[cmd.index("--surface") + 1]
+                self._last_sent[sf] = cmd[-1]
+                self.cmux_calls.append(list(cmd))
+                return _make_proc("OK", 0)
+            if cmd[1] == "send-key":
+                assert cmd[-1].lower() != "tab"
+                sf = cmd[cmd.index("--surface") + 1]
+                if cmd[-1].lower() == "enter" and sf in self._last_sent:
+                    self._submitted.add(sf)
+                return _make_proc("OK", 0)
         raise AssertionError(f"Unexpected command: {cmd}")
 
 
@@ -71,8 +105,11 @@ class MaironWatchdogTests(unittest.TestCase):
         self.orch_dir.mkdir()
         self.gemini_dir.mkdir()
         self.now = datetime(2026, 12, 22, 21, 35, 0, tzinfo=timezone.utc)
+        self._sleep_patch = mock.patch("cmux_steer.time.sleep", return_value=None)
+        self._sleep_patch.start()
 
     def tearDown(self) -> None:
+        self._sleep_patch.stop()
         self.tmp.cleanup()
 
     def _seed_healthy(self, secret_url: str = "https://secret-door.example/tok_XYZ") -> None:

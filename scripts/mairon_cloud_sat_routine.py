@@ -13,12 +13,15 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cmux_steer
 import mairon_dispatch_receipt as dispatch
 import mairon_refill as refill
 import mairon_refill_live as live
 
 ORCH = Path(os.path.expanduser("~/.local/state/mairon-orch"))
+COORD_WORKSPACE = "workspace:1000520002"
 COORD = "surface:1000520190"
+CMUX_BIN = "/Applications/cmux.app/Contents/Resources/bin/cmux"
 STAMP = ORCH / "cloud-sat-routine.json"
 
 
@@ -52,17 +55,30 @@ def _load(p: Path):
 def _cmux(*args, timeout=20):
     try:
         return subprocess.run(
-            ["/Applications/cmux.app/Contents/Resources/bin/cmux", *args],
+            [CMUX_BIN, *args],
             capture_output=True, text=True, timeout=timeout,
         )
     except Exception as exc:  # noqa: BLE001
         return subprocess.CompletedProcess(args, 1, "", str(exc))
 
 
+def _cmux_runner(cmd, **kwargs):
+    timeout = kwargs.get("timeout", 20)
+    return _cmux(*cmd[1:], timeout=timeout)
+
+
 def _coord_window(now_iso: str) -> tuple[bool, str]:
     """True when coord surface has a live/idle window we can message."""
-    res = _cmux("capture-pane", "--workspace", "workspace:1000520002",
-                "--surface", COORD, "--lines", "12")
+    target, why = cmux_steer.resolve_target(
+        COORD,
+        workspace=COORD_WORKSPACE,
+        cmux_bin=CMUX_BIN,
+        runner=_cmux_runner,
+    )
+    if target is None:
+        return False, why
+    res = _cmux("capture-pane", "--workspace", target.workspace,
+                "--surface", target.surface, "--lines", "12")
     text = (res.stdout or "").strip()
     if res.returncode != 0 or not text:
         return False, "coord_unreadable"
@@ -552,12 +568,12 @@ def main() -> int:
     pending = alerts.keys() - delivered
     # Make the referenced rows readable before notifying. A failed send remains pending.
     idle_delivered = {k: v for k, v in idle.items() if k not in idle_pending}
-    stamp = {**handoff, "at": now, "alarms": alarms, "last_alert": now[:16], "util": cloud.get("util"),
+    stamp = {**handoff, "at": now, "alarms": prev.get("alarms", []) if health_due else alarms,
+             "last_alert": prev.get("last_alert") if health_due else now[:16], "util": cloud.get("util"),
              "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts)),
              "idle_notified": sorted(idle_delivered), "idle_generation": idle_delivered}
     dispatch._write_json_atomic(STAMP, stamp)
     if health_due or pending or idle_pending:
-        ok, why = _coord_window(now)
         msg = f"CloudSat routine {now}: alerts={alarms} util={cloud.get('util')} seats={ {k: v.get('s') for k, v in cloud.get('seats', {}).items()} }"
         if pending:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
@@ -582,17 +598,27 @@ def main() -> int:
                     f"Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
                     "hold and sender checks, then a serialized live claim before any send. "
                     "Refresh ranked targets and have the sole Cloud Sat operator run the live claim after source verification.")
-        if ok:
-            sent = _cmux("agent", "message", COORD, "--from", "Cloud Sat routine", msg)
-            if sent.returncode == 0 and pending:
+        result = cmux_steer.steer(
+            COORD,
+            msg,
+            workspace=COORD_WORKSPACE,
+            sender="Cloud Sat routine",
+            cmux_bin=CMUX_BIN,
+            runner=_cmux_runner,
+        )
+        stamp["last_delivery"] = {"status": result.status, "reason": result.reason, "at": now}
+        if result.delivered:
+            if health_due:
+                stamp["alarms"] = alarms
+                stamp["last_alert"] = now[:16]
+            if pending:
                 stamp["work_notified"] = sorted(alerts)
-            if sent.returncode == 0 and idle_pending:
+            if idle_pending:
                 stamp["idle_notified"] = sorted(idle)
                 stamp["idle_generation"] = idle
-            if sent.returncode == 0 and (pending or idle_pending):
-                dispatch._write_json_atomic(STAMP, stamp)
         else:
-            print("coord unreadable:", why, msg)
+            print("coord steer deferred:", result.status, result.reason, msg)
+        dispatch._write_json_atomic(STAMP, stamp)
     print(json.dumps({"at": now, "alarms": alarms, "changed": changed, "util": cloud.get("util"),
                       "comparisons": len(rows), "unknown": sum(r["proof"] == "unknown" for r in rows),
                       "idle_notified": stamp["idle_notified"]}))

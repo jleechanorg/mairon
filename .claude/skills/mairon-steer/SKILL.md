@@ -29,16 +29,19 @@ Steer **local (`cmux`)** and **cloud** agents safely through Mairon without inte
 
 ## 1. Steering Local Agents (`cmux`)
 
-1. **Resolve live target by name** (surface IDs change across restarts):
-   `CMUX_QUIET=1 cmux list-workspaces` and `CMUX_QUIET=1 cmux list-pane-surfaces --workspace <ws>`.
-2. **Inspect before sending** (2 samples 20–30s apart before calling a seat idle):
-   `CMUX_QUIET=1 cmux capture-pane --workspace <ws> --surface <sf> --scrollback --lines 1500`.
-   Preserve drafts and unanswered dialogs.
-3. **Use one message channel.** Wait for a busy Codex surface to finish. Never queue a follow-up or type into a working terminal. Send a direct terminal line with Enter only after two unchanged samples prove the terminal is idle and no task, draft, dialog, queued follow-up, or goal is active. For briefs >200 chars, write a file under `~/.local/state/mairon-orch/dispatches/` and send a pointer through that same channel:
-   - Agent-to-agent queue: `CMUX_QUIET=1 cmux agent message <sf> --from "<role>" "<one-line message>"`
-   - Direct terminal steer: `CMUX_QUIET=1 cmux send --workspace <ws> --surface <sf> -- "<one-line>" && CMUX_QUIET=1 cmux send-key --workspace <ws> --surface <sf> enter`
-4. **Verify echo-back** 5–15s later via `cmux read-screen` (distinguish queued vs new turn vs first tool action).
-5. **Placement hygiene:** Keep `payments`, `2d + autobattle`, and `pet` local when needed; offload portable WorldAI tests/reviews/Chrome to cloud seats when local CPU idle is `<25%`.
+Automated Mairon senders (`scripts/mairon_cloud_sat.py`, `scripts/mairon_cloud_sat_routine.py`, `scripts/mairon_watchdog.py`) route all local `cmux` sends through the shared helper **`scripts/cmux_steer.py`** (`steer(...)`, `steer_batch(...)`, returning `DeliveryResult(status, reason, workspace, surface, detail, enter_sent, payload_excerpt, brief_path, verified)`):
+
+1. **Resolve and verify BOTH `workspace` and `surface`** via `cmux tree --all` (never implicit focus, never a workspace-filtered initial lookup). Reject stale, missing, or ambiguous targets without typing.
+2. **Inspect before sending** via headless `cmux capture-pane --workspace <ws> --surface <sf> --lines <N>` (never focus/select/switch/reorder panes or workspaces). Never type into a busy/working terminal (`pending_retry`), existing unrelated draft, shell prompt, dialog/modal, or uncertain/unreadable screen (`skipped`/`failed`).
+3. **One literal line + explicit `enter`:**
+   - Send via `cmux send --workspace <ws> --surface <sf> -- "<one-line>"` followed by `cmux send-key --workspace <ws> --surface <sf> enter`.
+   - **Never** pass `--force`, never send `Tab` / queued hooks, and never use blind `cmux agent message` in automated senders.
+   - For multiline or `>200`-char briefs, `cmux_steer` writes a private `0600` temp file, sends a short single-line pointer referencing it, and cleans up the temp file safely afterward.
+4. **Verify correlated pickup after settle wait (5–15s):** re-read the same `(workspace, surface)` via `capture-pane`. CLI `OK` or typed echo alone never counts as `delivered`.
+   - If the **exact** still-unsent owned payload sits in the composer with no unrelated draft or new response, allow **at most one** extra targeted `enter` and re-verify.
+   - Never press extra `enter` on an unrelated draft or uncertain screen, and never duplicate-type when ambiguous or already submitted.
+5. **Dedup & retry discipline:** callers advance notified/dedup state **only** when `result.delivered` is `True` (`status == "delivered" and verified`). Busy/failed recipients preserve prior state for next-tick retry; in multi-recipient batches (`steer_batch`), one recipient's failure/defer never drops or reverts another recipient's verified success.
+6. **Placement hygiene:** Keep `payments`, `2d + autobattle`, and `pet` local when needed; offload portable WorldAI tests/reviews/Chrome to cloud seats when local CPU idle is `<25%`.
 
 ---
 

@@ -36,7 +36,21 @@ class ComparisonRoutineTests(unittest.TestCase):
                     "dispatched_at": dt.datetime.fromtimestamp((self.now-120)*60, dt.timezone.utc).isoformat(),
                     "comparison": self.sample}
         self.write(self.record)
-        self.sent = self.enterContext(patch.object(routine, "_cmux", return_value=subprocess.CompletedProcess([], 0, "ready", "")))
+        self.delivered = routine.cmux_steer.DeliveryResult(
+            status="delivered",
+            reason="pickup_verified",
+            workspace=routine.COORD_WORKSPACE,
+            surface=routine.COORD,
+            enter_sent=1,
+            verified=True,
+        )
+        self.failed_delivery = routine.cmux_steer.DeliveryResult(
+            status="pending_retry",
+            reason="target_busy",
+            workspace=routine.COORD_WORKSPACE,
+            surface=routine.COORD,
+        )
+        self.sent = self.enterContext(patch.object(routine.cmux_steer, "steer", return_value=self.delivered))
         self.enterContext(patch.multiple(routine, ORCH=self.root, STAMP=self.stamp))
         (self.root / "cloud.json").write_text(json.dumps({"seats": {}, "alerts": []}))
         (self.root / "watchdog.json").write_text(json.dumps({"alerts": []}))
@@ -57,7 +71,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         stamp = self.run_once()
         self.assertEqual(stamp["comparisons"][0]["proof"], "matched")
         self.assertEqual(stamp["comparisons"][0]["action"], "verify_outcome")
-        self.assertEqual(self.sent.call_args.args[:2], ("agent", "message"))
+        self.assertEqual(self.sent.call_args.args[0], routine.COORD)
         count = len(self.sent.call_args_list)
         self.run_once()
         self.assertEqual(len(self.sent.call_args_list), count)
@@ -83,7 +97,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         stamp = self.run_once()
         self.assertTrue(any(row["proof"] == "unknown" for row in stamp["comparisons"]))
         self.assertEqual(stamp["alarms"], ["G1:stale"])
-        self.assertIn("G1:stale", self.sent.call_args.args[-1])
+        self.assertIn("G1:stale", self.sent.call_args.args[1])
 
     def test_same_seat_unrelated_result_cannot_hide_due_work(self):
         (self.root / "seats.json").write_text(json.dumps({"seats": {"TestDot": {
@@ -93,7 +107,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.assertFalse(row["legacy_overdue"])
         self.assertEqual(row["action"], "inspect_now")
         self.assertEqual(self.assignment_path.read_bytes(), before)
-        self.assertIn("inspect_now", self.sent.call_args.args[-1])
+        self.assertIn("inspect_now", self.sent.call_args.args[1])
 
     def test_held_closed_and_wrong_binding(self):
         record = json.loads(self.assignment_path.read_text())
@@ -103,22 +117,20 @@ class ComparisonRoutineTests(unittest.TestCase):
             self.assertEqual(self.run_once()["comparisons"][0]["action"], action)
         self.write(dict(record, completed=True))
         self.assertEqual(self.run_once()["comparisons"], [])
-        self.assertEqual(len(self.sent.call_args_list), 2)  # one capture and one unknown summary
-        self.assertIn("unknown", self.sent.call_args.args[-1])
+        self.assertEqual(len(self.sent.call_args_list), 1)  # one unknown summary via cmux_steer.steer
+        self.assertIn("unknown", self.sent.call_args.args[1])
 
     def test_failed_delivery_retries_until_ack_and_never_echoes_identifiers(self):
-        def observe_send(*args):
-            if args[0] == "agent":
-                stamp = json.loads(self.stamp.read_text())
-                self.assertEqual(stamp["comparisons"][0]["action"], "inspect_now")
-                self.assertFalse(stamp["work_notified"])
-                return subprocess.CompletedProcess([], 1)
-            return self.sent.return_value
+        def observe_send(*args, **kwargs):
+            stamp = json.loads(self.stamp.read_text())
+            self.assertEqual(stamp["comparisons"][0]["action"], "inspect_now")
+            self.assertFalse(stamp["work_notified"])
+            return self.failed_delivery
         self.sent.side_effect = observe_send
         self.assertFalse(self.run_once()["work_notified"])
         self.sent.side_effect = None
         self.assertTrue(self.run_once()["work_notified"])
-        self.assertNotIn("attempt-1", self.sent.call_args.args[-1])
+        self.assertNotIn("attempt-1", self.sent.call_args.args[1])
         self.sent.reset_mock()
         self.run_once()
         self.sent.assert_not_called()
@@ -128,15 +140,15 @@ class ComparisonRoutineTests(unittest.TestCase):
         (self.root / "refill-live-window.json").write_text(json.dumps({"until": until}))
         (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
-        self.assertIn("Refresh ranked targets", self.sent.call_args.args[-1])
+        self.assertIn("Refresh ranked targets", self.sent.call_args.args[1])
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
-        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        idle_msgs = [call.args[1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[1]]
         self.assertEqual(len(idle_msgs), 1)
 
     def test_missing_or_malformed_lease_requests_repair_once(self):
         (self.root / "cloud.json").write_text('{"seats":{"G1":{"s":"IDLE"}}}')
         self.assertTrue(self.run_once()["lease_needs_refresh"])
-        self.assertIn("refresh_sender_lease", self.sent.call_args.args[-1])
+        self.assertIn("refresh_sender_lease", self.sent.call_args.args[1])
         self.sent.reset_mock()
         for value in ("{", "{}", '{"until":"invalid"}'):
             (self.root / "refill-live-window.json").write_text(value)
@@ -148,8 +160,8 @@ class ComparisonRoutineTests(unittest.TestCase):
         (self.root / "refill-live-window.json").write_text(json.dumps({"until": expired}))
         (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
         self.assertEqual(self.run_once()["idle_notified"], [])
-        self.assertIn("refresh_sender_lease", self.sent.call_args.args[-1])
-        self.assertFalse(any("idle cloud seats" in call.args[-1] for call in self.sent.call_args_list))
+        self.assertIn("refresh_sender_lease", self.sent.call_args.args[1])
+        self.assertFalse(any("idle cloud seats" in call.args[1] for call in self.sent.call_args_list))
 
     def test_busy_to_idle_transition_notifies_and_busy_clears_dedup(self):
         until = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5)).isoformat()
@@ -160,7 +172,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.assertEqual(self.run_once()["idle_notified"], [])
         (self.root / "cloud.json").write_text(json.dumps({"seats": {"G1": {"s": "IDLE"}}, "alerts": []}))
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
-        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        idle_msgs = [call.args[1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[1]]
         self.assertEqual(len(idle_msgs), 2)
 
     def test_finished_short_job_rearms_seat_when_both_samples_are_idle(self):
@@ -175,10 +187,10 @@ class ComparisonRoutineTests(unittest.TestCase):
             '{"finish":1,"evidence":"/private/proof.json"}\n'
         )
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
-        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        idle_msgs = [call.args[1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[1]]
         self.assertEqual(len(idle_msgs), 2)
         self.assertEqual(self.run_once()["idle_notified"], ["G1"])
-        idle_msgs = [call.args[-1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[-1]]
+        idle_msgs = [call.args[1] for call in self.sent.call_args_list if "idle cloud seats" in call.args[1]]
         self.assertEqual(len(idle_msgs), 2)
 
     def idle_feed(self):
@@ -201,7 +213,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         (self.root / "cloud.json").write_text('{"seats":{"G1":{"s":"HEALTHY"}}}')
         feed["until"] = "2000-01-01T00:00:00Z"
         self.assertEqual(self.offer(feed)["idle_status"], "refresh")
-        self.assertIn("refresh_owner_feed", self.sent.call_args.args[-1])
+        self.assertIn("refresh_owner_feed", self.sent.call_args.args[1])
         self.sent.reset_mock()
         self.offer(feed)
         self.sent.assert_not_called()
@@ -226,7 +238,7 @@ class ComparisonRoutineTests(unittest.TestCase):
             api.return_value = json.dumps([[item]])
             stamp = self.offer(feed)
             self.assertEqual(stamp["review_results"]["1"]["source"], item["html_url"])
-            self.assertIn("verify_review", self.sent.call_args.args[-1])
+            self.assertIn("verify_review", self.sent.call_args.args[1])
             self.assertNotIn("G1", stamp["idle_work"])
             self.sent.reset_mock()
             self.offer(feed)
@@ -244,18 +256,18 @@ class ComparisonRoutineTests(unittest.TestCase):
         stamp = self.offer(feed)
         self.assertEqual(stamp["idle_work"], {"G1": fixed, "G2": first})
         self.assertEqual(stamp["idle_status"], "ready")
-        self.assertIn("specific", self.sent.call_args.args[-1])
+        self.assertIn("specific", self.sent.call_args.args[1])
         self.sent.reset_mock()
         feed["revision"] = "R2"  # Republish without a work change.
         self.offer(feed)
         self.sent.assert_not_called()
         fixed["first_action"] = "Inspect results"
         self.offer(feed)
-        self.assertEqual(self.sent.call_args.args[:2], ("agent", "message"))
+        self.assertEqual(self.sent.call_args.args[0], routine.COORD)
 
     def test_failed_idle_cue_retries_and_stamp_survives(self):
         feed = self.idle_feed()
-        self.sent.side_effect = [subprocess.CompletedProcess([], n, "ready", "") for n in (0, 1, 0, 0)]
+        self.sent.side_effect = [self.failed_delivery, self.delivered]
         first = self.offer(feed)
         self.assertEqual(first["idle_notified"], [])
         self.assertTrue(first["idle_work"])
@@ -311,7 +323,7 @@ class ComparisonRoutineTests(unittest.TestCase):
         self.sent.assert_not_called()
         self.assignment_path.write_text('{"comparison":null,"comparison":{}}')
         self.assertEqual(len(self.run_once()["comparisons"]), 2)
-        self.assertIn("unknown", self.sent.call_args.args[-1])
+        self.assertIn("unknown", self.sent.call_args.args[1])
 
     def test_clock_advances_without_promoting_future_data(self):
         record = json.loads(self.assignment_path.read_text())

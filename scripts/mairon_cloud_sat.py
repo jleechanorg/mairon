@@ -714,18 +714,67 @@ def load_previous_alerts(path: Path) -> list[str]:
     return [a for a in alerts if isinstance(a, str)] if isinstance(alerts, list) else []
 
 
-def notify_cmux(message: str, runner: Runner = subprocess.run) -> int:
+DEFAULT_CMUX_TARGET = "mairon p1"
+ALERTS_NOTIFIED_PATH = "cloud-sat-alerts-notified.json"
+
+
+def _cmux_steer_module():
     try:
-        proc = runner(
-            ["cmux", "agent", "message", "mairon p1", "--from", "cloud-sat", message],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        return 0 if proc.returncode == 0 else 1
-    except (OSError, subprocess.SubprocessError):
-        return 1
+        import cmux_steer as cs
+        return cs
+    except ImportError:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import cmux_steer as cs
+        return cs
+
+
+def load_notified_alerts(path: Path) -> list[str] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    alerts = data.get("alerts") if isinstance(data, dict) else None
+    return [a for a in alerts if isinstance(a, str)] if isinstance(alerts, list) else None
+
+
+def notify_cmux_result(
+    message: str,
+    *,
+    target: str = DEFAULT_CMUX_TARGET,
+    workspace: str | None = None,
+    runner: Runner = subprocess.run,
+    settle_seconds: float = 5.0,
+):
+    cs = _cmux_steer_module()
+    return cs.steer(
+        target,
+        message,
+        workspace=workspace,
+        sender="cloud-sat",
+        runner=runner,
+        timeout=15,
+        settle_seconds=settle_seconds,
+    )
+
+
+def notify_cmux(
+    message: str,
+    runner: Runner = subprocess.run,
+    *,
+    target: str = DEFAULT_CMUX_TARGET,
+    workspace: str | None = None,
+    settle_seconds: float = 5.0,
+) -> int:
+    result = notify_cmux_result(
+        message,
+        target=target,
+        workspace=workspace,
+        runner=runner,
+        settle_seconds=settle_seconds,
+    )
+    return 0 if result.delivered else 1
 
 
 def run_once(
@@ -831,11 +880,29 @@ def run_once(
         write_json_atomic(cloud_path, payload)
         write_json_atomic(orch_dir / DEFAULT_STATUS_PATH, status_payload)
         sync_orch_telemetry(orch_dir, snapshot)
-        if notify and sorted(set(alerts)) != sorted(set(previous_alerts)):
-            notify_cmux(
-                f"[cloud-sat] {len(alerts)} alert(s): {','.join(sorted(set(alerts)))[:400]}",
-                runner=runner,
-            )
+        if notify:
+            notified_path = orch_dir / ALERTS_NOTIFIED_PATH
+            last_notified = load_notified_alerts(notified_path)
+            baseline_alerts = last_notified if last_notified is not None else []
+            cur_alerts = sorted(set(alerts))
+            if cur_alerts != sorted(set(baseline_alerts)):
+                result = notify_cmux_result(
+                    f"[cloud-sat] {len(cur_alerts)} alert(s): {','.join(cur_alerts)[:400]}",
+                    runner=runner,
+                )
+                if result.delivered:
+                    write_json_atomic(
+                        notified_path,
+                        json.dumps(
+                            {"alerts": cur_alerts, "verified_at": format_iso_utc(ts)},
+                            separators=(",", ":"),
+                        ).encode("utf-8"),
+                    )
+                else:
+                    print(
+                        f"[cloud-sat] warning: alert notification {result.status} ({result.reason}); keeping prior dedup state",
+                        file=sys.stderr,
+                    )
 
     exit_code = 0 if not alerts else 1
     return snapshot, payload, exit_code

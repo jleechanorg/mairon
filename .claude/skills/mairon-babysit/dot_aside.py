@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 from cloud import frontmost_app
+from dot_aside_attachments import AttachmentError, resolve_attachment_plan
 
 STATE = Path.home() / ".local/state/mairon-babysit"
 
@@ -48,7 +49,24 @@ def binding(account):
     return accounts[0], live[0], expected, url
 
 
-def invoke(account, message, limit):
+def _load_attachment_plan(attachment_path=None, signed_url_file=None, *, now=None):
+    signed_url = None
+    if signed_url_file is not None:
+        url_path = Path(signed_url_file).expanduser()
+        require(url_path.is_file(), "SIGNED_URL_FILE_MISSING")
+        signed_url = url_path.read_text(encoding="utf-8").strip()
+        require(signed_url, "SIGNED_URL_INVALID")
+    try:
+        return resolve_attachment_plan(attachment_path, signed_url, now=now)
+    except AttachmentError as exc:
+        raise SystemExit("DOT_ASIDE_" + exc.code) from None
+
+
+def invoke(account, message, limit, attachment_path=None, signed_url_file=None, *, now=None):
+    plan = None
+    if attachment_path is not None or signed_url_file is not None:
+        require(message is not None, "ATTACHMENT_REQUIRES_SEND")
+        plan = _load_attachment_plan(attachment_path, signed_url_file, now=now)
     user, profile, expected, url = binding(account)
     require(re.fullmatch(r"[a-zA-Z0-9_-]+", profile), "PROFILE_INVALID")
     # One writer per profile across scheduled and manual dispatch (mairon-steer step 3).
@@ -64,13 +82,21 @@ def invoke(account, message, limit):
         if pinned is not None:
             require(pinned == url or re.fullmatch(r"https://chatgpt\.com/dots/[a-f0-9-]{36}~[a-f0-9]{32}", pinned),
                     "DESTINATION")
-        params = json.dumps(dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit))
+        js_attachment = None
+        intent_suffix = ""
+        if plan is not None:
+            js_attachment = {"path": plan["path"], "fallbackText": plan["fallbackText"]}
+            intent_suffix = json.dumps([plan["mode"], plan.get("sha256"), plan.get("signedMeta", {}).get("path") if plan.get("signedMeta") else None])
+        params_dict = dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit)
+        if js_attachment is not None:
+            params_dict["attachment"] = js_attachment
+        params = json.dumps(params_dict)
         # The CLI accepts one REPL statement per line. Keep message contents off argv.
         script = "await (" + " ".join(code.splitlines()) + ")(" + params + ")\n"
         if message is not None:
             # A lost response after submission is ambiguous. Reconcile instead of replaying.
             require(pinned, "READ_FIRST")
-            intent = STATE / ("dot-request-" + hashlib.sha256((key+message).encode()).hexdigest())
+            intent = STATE / ("dot-request-" + hashlib.sha256((key + message + intent_suffix).encode()).hexdigest())
             with intent.open("a+") as file:
                 file.seek(0)
                 prior = file.read()
@@ -106,18 +132,25 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", required=True)
+    parser.add_argument("--attachment", default=None, help="Optional local attachment file (<= 20 MB)")
+    parser.add_argument(
+        "--signed-url-file",
+        default=None,
+        help="Optional file containing a private HTTPS signed GCS URL fallback",
+    )
     parser.add_argument("operation", choices=("read", "send-once"))
     parser.add_argument("value")
     args = parser.parse_args()
     try:
         if args.operation == "read":
+            require(args.attachment is None and args.signed_url_file is None, "ATTACHMENT_REQUIRES_SEND")
             n = int(args.value)
             require(n > 0, "INVALID_LIMIT")
             print(invoke(args.account, None, n))
         else:
             text = Path(args.value).read_text().strip()
             require(text, "EMPTY_MESSAGE")
-            print(invoke(args.account, text, 0))
+            print(invoke(args.account, text, 0, args.attachment, args.signed_url_file))
     except (KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         sys.exit("DOT_ASIDE_CONFIG_OR_RESULT_INVALID")
 

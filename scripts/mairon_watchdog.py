@@ -1069,8 +1069,7 @@ def run_watchdog(
             failures = 0
             to_send: list[str] = []
             for target in cmux_targets:
-                if notified_targets.get(target) == fingerprint:
-                    uncertain_targets.pop(target, None)
+                if target not in uncertain_targets and notified_targets.get(target) == fingerprint:
                     continue
                 if target in uncertain_targets:
                     unc = uncertain_targets[target]

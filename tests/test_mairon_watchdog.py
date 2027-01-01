@@ -80,7 +80,7 @@ class FakeRunner:
                 if sf in self._submitted:
                     self._submitted.discard(sf)
                     msg = self._last_sent.get(sf, "")
-                    return _make_proc(f"❯ {msg}\n● Acknowledged alert.\n❯ \n", 0)
+                    return _make_proc(f"❯ {msg}\n● Acknowledged {msg}.\n❯ \n", 0)
                 return _make_proc("❯ \n", 0)
             if cmd[1] == "send":
                 sf = cmd[cmd.index("--surface") + 1]

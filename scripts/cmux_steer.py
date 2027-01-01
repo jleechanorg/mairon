@@ -48,17 +48,22 @@ _FORBIDDEN_SUBS = frozenset({
 _WS_RE = re.compile(r"\b(workspace:[^\s,\]\)]+)")
 _SF_RE = re.compile(r"\b(surface:[^\s,\]\)]+)")
 _TITLE_RE = re.compile(r'["\']([^"\']+)["\']')
+_KIND_RE = re.compile(r"\[([a-zA-Z0-9_-]+)\]")
 _DIALOG_RE = re.compile(
     r"(?:Switch model\?|Yes, switch|Do you want to proceed|Allow once|Always allow|"
     r"\[[Yy]/[Nn]\]|\([Yy]/[Nn]\)|Choose an option|Press Enter to confirm|"
     r"Approve this|Trust this folder)", re.I,
 )
+_QUEUED_RE = re.compile(r"(?:queued\s+follow[- ]?up|follow[- ]?up\s+inputs?|added\s+to\s+queue|\bqueued\b)", re.I)
 _BUSY_RE = re.compile(
     r"(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]|esc to interrupt|esc to cancel|\bWorking\b|"
     r"\bThinking\b|\bGenerating\b|queued\s+follow[- ]?up|\bRunning\b\.\.\.)", re.I,
 )
 _COMPOSER_RE = re.compile(r"^\s*(?:❯|›|>>>|>)\s*(.*)$")
-_PLACEHOLDERS = frozenset({"", "ask anything", "type a message", "enter a message", "type your message", "send a message"})
+_PLACEHOLDERS = frozenset({
+    "", "ask anything", "ask codex to do anything", "type a message",
+    "enter a message", "type your message", "send a message",
+})
 _SHELL_RE = re.compile(
     r"^(?:[\w.-]+@[\w.-]+[:\s].*[$#%]\s*|(?:bash|zsh|sh)(?:-[\d.]+)?[$#%]\s*|"
     r"(?:~|/[\w./-]*)\s*[$#%]\s*)$"
@@ -66,6 +71,7 @@ _SHELL_RE = re.compile(
 _RESPONSE_MARKER_RE = re.compile(r"(?:^\s*[●•◆▸]|\b(?:assistant|reply)\s*:|^\[response\])", re.I)
 _NOISE_LINE_RE = re.compile(
     r"(?:^\s*queued\b|follow[- ]?up\s+inputs?|added\s+to\s+queue|"
+    r"esc to interrupt|esc to cancel|\bworking\b|\bthinking\b|\bgenerating\b|\brunning\b\.\.\.|"
     r"^\s*clock\s+tick\b|^\s*tick\s+\d{1,2}:\d{2}|^\s*heartbeat\b|"
     r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]m|utc|pt|pst|pdt|z)?\s*$|"
     r"^\s*(?:status|idle|ready|waiting|listening|connected|ok)\s*\.?\s*$|"
@@ -84,6 +90,7 @@ class TargetRef:
     surface: str
     workspace_title: str = ""
     surface_title: str = ""
+    surface_kind: str = "terminal"
 
 
 @dataclass(frozen=True)
@@ -148,9 +155,10 @@ def _iter_tree_targets(tree_text: str) -> list[TargetRef]:
             if not isinstance(ws, dict):
                 continue
             if ws.get("workspace") and ws.get("surface"):
+                kind = str(ws.get("kind") or ws.get("type") or ws.get("surface_kind") or "terminal").strip().lower()
                 found.append(TargetRef(str(ws["workspace"]).strip(), str(ws["surface"]).strip(),
                                        str(ws.get("workspace_title") or "").strip(),
-                                       str(ws.get("surface_title") or "").strip()))
+                                       str(ws.get("surface_title") or "").strip(), kind))
                 continue
             ws_ref = str(ws.get("workspace_ref") or ws.get("ref") or ws.get("id") or "").strip()
             ws_title = str(ws.get("title") or ws.get("name") or ws.get("label") or "").strip()
@@ -159,8 +167,9 @@ def _iter_tree_targets(tree_text: str) -> list[TargetRef]:
             for sf in _collect_surfaces(ws):
                 sf_ref = str(sf.get("surface_ref") or sf.get("ref") or sf.get("id") or "").strip()
                 if sf_ref:
+                    kind = str(sf.get("kind") or sf.get("type") or sf.get("surface_type") or "terminal").strip().lower()
                     found.append(TargetRef(ws_ref, sf_ref, ws_title,
-                                           str(sf.get("title") or sf.get("name") or sf.get("label") or "").strip()))
+                                           str(sf.get("title") or sf.get("name") or sf.get("label") or "").strip(), kind))
         return found
     found, cur_ws, cur_ws_t = [], "", ""
     for line in raw.splitlines():
@@ -168,8 +177,10 @@ def _iter_tree_targets(tree_text: str) -> list[TargetRef]:
         if wm and not sm:
             cur_ws, cur_ws_t = wm.group(1), (tm.group(1).strip() if tm else "")
         elif sm and (wm or cur_ws):
+            km = _KIND_RE.search(line[sm.end():])
+            kind = km.group(1).lower() if km else "terminal"
             found.append(TargetRef(wm.group(1) if wm else cur_ws, sm.group(1),
-                                   "" if wm else cur_ws_t, tm.group(1).strip() if tm else ""))
+                                   "" if wm else cur_ws_t, tm.group(1).strip() if tm else "", kind))
     return found
 
 
@@ -193,8 +204,11 @@ def resolve_target(
     targets = _iter_tree_targets(proc.stdout)
     if not targets:
         return None, "tree_unreadable"
+    # Filter to [terminal] surfaces BEFORE uniqueness/ambiguity checks so
+    # same-named [browser]/non-terminal tabs do not mask or collide.
+    terminal_targets = [t for t in targets if t.surface_kind == "terminal"]
     matches = [
-        t for t in targets
+        t for t in terminal_targets
         if (want_ws is None or want_ws in (t.workspace, t.workspace_title))
         and want_sf in (t.surface, t.surface_title)
     ]
@@ -203,8 +217,11 @@ def resolve_target(
     if len(matches) > 1:
         return None, "target_ambiguous"
     target = matches[0]
-    if expected_role and expected_role.strip().lower() not in target.surface_title.lower():
-        return None, "role_mismatch"
+    if expected_role:
+        norm_role = " ".join(expected_role.lower().split())
+        norm_title = " ".join(target.surface_title.lower().split())
+        if norm_title != norm_role:
+            return None, "role_mismatch"
     return target, "ok"
 
 
@@ -240,12 +257,39 @@ def classify_screen(screen: str) -> tuple[str, str]:
 def _distinctive_tokens(payload: str) -> set[str]:
     return {
         tok for tok in re.findall(r"[a-zA-Z0-9_:/.-]{3,}", payload.lower())
-        if tok not in _STOPWORDS and not tok.isdigit()
+        if tok not in _STOPWORDS
     }
 
 
+def _find_echo_end(lines: Sequence[str], payload_s: str, marker: str | None) -> int:
+    """Return index of the last line of the (possibly wrapped) payload echo, or -1."""
+    if not payload_s:
+        return -1
+    norm_payload = " ".join(payload_s.split())
+    stripped_contents = []
+    for ln in lines:
+        m = _COMPOSER_RE.match(ln)
+        stripped_contents.append(m.group(1).strip() if m else ln.strip())
+    for i, content in enumerate(stripped_contents):
+        if content == payload_s or (marker and marker in content and len(content) <= len(payload_s) + 8):
+            return i
+        # Support payload wrapped across 2-4 consecutive lines.
+        if content and not _RESPONSE_MARKER_RE.search(lines[i]):
+            acc = content
+            for j in range(i + 1, min(i + 4, len(stripped_contents))):
+                nxt = stripped_contents[j]
+                if not nxt or _RESPONSE_MARKER_RE.search(lines[j]):
+                    break
+                acc = " ".join((acc + " " + nxt).split())
+                if acc == norm_payload:
+                    return j
+                if len(acc) > len(norm_payload):
+                    break
+    return -1
+
+
 def _has_correlated_pickup(before: str, after: str, payload: str, *, marker: str | None = None) -> bool:
-    """True only when ``after`` shows evidence tied to THIS submission."""
+    """True only when ``after`` shows payload-specific evidence tied to THIS submission."""
     if not after.strip() or after.strip() == before.strip():
         return False
     after_lines = _tail(after, 25)
@@ -262,17 +306,13 @@ def _has_correlated_pickup(before: str, after: str, payload: str, *, marker: str
         return False
 
     payload_s = payload.strip()
-    echo_idx = -1
-    for i, ln in enumerate(new_lines):
-        stripped = ln.strip()
-        m = _COMPOSER_RE.match(ln)
-        content = m.group(1).strip() if m else stripped
-        if payload_s and (content == payload_s or (marker and marker in content and len(content) <= len(payload_s) + 8)):
-            echo_idx = i
+    echo_idx = _find_echo_end(new_lines, payload_s, marker)
     candidate_lines = new_lines[echo_idx + 1:] if echo_idx >= 0 else new_lines
     tokens = _distinctive_tokens(payload_s)
     if marker:
         tokens.add(marker.lower())
+    if not tokens:
+        return False
 
     for ln in candidate_lines:
         stripped = ln.strip()
@@ -285,9 +325,7 @@ def _has_correlated_pickup(before: str, after: str, payload: str, *, marker: str
             continue
         low = stripped.lower()
         correlated = bool((marker and marker.lower() in low) or any(tok in low for tok in tokens))
-        if _RESPONSE_MARKER_RE.search(stripped) and (echo_idx >= 0 or correlated or not payload_s):
-            return True
-        if echo_idx >= 0 and correlated and len(stripped) >= 4:
+        if correlated and len(stripped) >= 4:
             return True
     return False
 
@@ -337,33 +375,74 @@ def _capture(target: TargetRef, *, cmux_bin: str, runner: Runner, lines: int, ti
     return (proc.returncode == 0, proc.stdout or "" if proc.returncode == 0 else (proc.stderr or "").strip())
 
 
+def _retry_enter_blocker(screen: str, payload: str) -> str | None:
+    lines = _tail(screen, 15)
+    if not lines:
+        return "empty_screen"
+    tail_text = "\n".join(lines)
+    if _DIALOG_RE.search(tail_text):
+        return "dialog_present"
+    if _QUEUED_RE.search(tail_text):
+        return "target_queued"
+    if _BUSY_RE.search(tail_text):
+        return "target_busy"
+    if _SHELL_RE.match(lines[-1]):
+        return "shell_prompt"
+    if not _exact_unsent_in_composer(screen, payload):
+        return "composer_mismatch"
+    return None
+
+
 def _maybe_retry_enter(
     target: TargetRef, payload: str, before_screen: str, observed_screen: str,
-    *, enter_sent: int, brief_path: str | None, cmux_bin: str, runner: Runner,
-    sleeper: Sleeper | None, settle_seconds: float, capture_lines: int, timeout: int,
-    cleanup_on_delivery: bool,
+    *, enter_sent: int, brief_path: str | None, expected_role: str | None = None,
+    cmux_bin: str, runner: Runner, sleeper: Sleeper | None, settle_seconds: float,
+    capture_lines: int, timeout: int, cleanup_on_delivery: bool,
 ) -> DeliveryResult:
-    if enter_sent < 2 and _exact_unsent_in_composer(observed_screen, payload):
-        retry = _run_cmux(
-            ["send-key", "--workspace", target.workspace, "--surface", target.surface, "enter"],
-            cmux_bin=cmux_bin, runner=runner, timeout=timeout,
-        )
-        enter_sent += 1
-        if retry.returncode != 0:
-            return DeliveryResult("uncertain", "retry_enter_failed", target.workspace, target.surface,
-                                  (retry.stderr or retry.stdout or "").strip(), enter_sent, payload, brief_path, before_screen)
-        if settle_seconds > 0:
-            (sleeper or time.sleep)(settle_seconds)
-        ok_r, r_screen = _capture(target, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
-        if ok_r and _has_correlated_pickup(before_screen, r_screen, payload):
-            if cleanup_on_delivery:
-                cleanup_brief_file(brief_path)
-            return DeliveryResult("delivered", "pickup_verified_after_retry_enter", target.workspace, target.surface,
-                                  "", enter_sent, payload, brief_path, before_screen, verified=True)
-        return DeliveryResult("uncertain", "unsubmitted_after_retry", target.workspace, target.surface,
-                              "", enter_sent, payload, brief_path, before_screen)
-    return DeliveryResult("uncertain", "submitted_uncertain", target.workspace, target.surface,
-                          "no_correlated_response", enter_sent, payload, brief_path, before_screen)
+    if enter_sent >= 2:
+        return DeliveryResult("uncertain", "submitted_uncertain", target.workspace, target.surface,
+                              "retry_budget_exhausted", enter_sent, payload, brief_path, before_screen)
+    blocker = _retry_enter_blocker(observed_screen, payload)
+    if blocker is not None:
+        return DeliveryResult("uncertain", f"retry_blocked_{blocker}", target.workspace, target.surface,
+                              blocker, enter_sent, payload, brief_path, before_screen)
+    # Re-verify destination (terminal-only + exact role) immediately before retry enter.
+    target_now, why_now = resolve_target(target.surface, workspace=target.workspace, expected_role=expected_role,
+                                         cmux_bin=cmux_bin, runner=runner, timeout=timeout)
+    if target_now is None or target_now.workspace != target.workspace or target_now.surface != target.surface:
+        return DeliveryResult("uncertain", why_now if target_now is None else "stale_target",
+                              target.workspace, target.surface, "", enter_sent, payload, brief_path, before_screen)
+    ok_now, fresh_screen = _capture(target_now, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
+    if not ok_now:
+        return DeliveryResult("uncertain", "post_send_unreadable", target_now.workspace, target_now.surface,
+                              fresh_screen, enter_sent, payload, brief_path, before_screen)
+    if _has_correlated_pickup(before_screen, fresh_screen, payload):
+        if cleanup_on_delivery:
+            cleanup_brief_file(brief_path)
+        return DeliveryResult("delivered", "pickup_verified_reconciled", target_now.workspace, target_now.surface,
+                              "", enter_sent, payload, brief_path, before_screen, verified=True)
+    blocker_now = _retry_enter_blocker(fresh_screen, payload)
+    if blocker_now is not None:
+        return DeliveryResult("uncertain", f"retry_blocked_{blocker_now}", target_now.workspace, target_now.surface,
+                              blocker_now, enter_sent, payload, brief_path, before_screen)
+    retry = _run_cmux(
+        ["send-key", "--workspace", target_now.workspace, "--surface", target_now.surface, "enter"],
+        cmux_bin=cmux_bin, runner=runner, timeout=timeout,
+    )
+    enter_sent += 1
+    if retry.returncode != 0:
+        return DeliveryResult("uncertain", "retry_enter_failed", target_now.workspace, target_now.surface,
+                              (retry.stderr or retry.stdout or "").strip(), enter_sent, payload, brief_path, before_screen)
+    if settle_seconds > 0:
+        (sleeper or time.sleep)(settle_seconds)
+    ok_r, r_screen = _capture(target_now, cmux_bin=cmux_bin, runner=runner, lines=capture_lines, timeout=timeout)
+    if ok_r and _has_correlated_pickup(before_screen, r_screen, payload):
+        if cleanup_on_delivery:
+            cleanup_brief_file(brief_path)
+        return DeliveryResult("delivered", "pickup_verified_after_retry_enter", target_now.workspace, target_now.surface,
+                              "", enter_sent, payload, brief_path, before_screen, verified=True)
+    return DeliveryResult("uncertain", "unsubmitted_after_retry", target_now.workspace, target_now.surface,
+                          "", enter_sent, payload, brief_path, before_screen)
 
 
 def reconcile(
@@ -398,7 +477,7 @@ def reconcile(
         return DeliveryResult("delivered", "pickup_verified_reconciled", target.workspace, target.surface,
                               "", enter_sent, payload, brief_path, before_screen, verified=True)
     return _maybe_retry_enter(
-        target, payload, before_screen, screen, enter_sent=enter_sent, brief_path=brief_path,
+        target, payload, before_screen, screen, enter_sent=enter_sent, brief_path=brief_path, expected_role=expected_role,
         cmux_bin=cmux_bin, runner=runner, sleeper=sleeper, settle_seconds=settle_seconds,
         capture_lines=capture_lines, timeout=timeout, cleanup_on_delivery=cleanup_on_delivery,
     )
@@ -498,7 +577,7 @@ def steer(
         return DeliveryResult("delivered", "pickup_verified", target2.workspace, target2.surface,
                               "", enter_sent, payload, brief_path, before_screen, verified=True)
     return _maybe_retry_enter(
-        target2, payload, before_screen, after_screen, enter_sent=enter_sent, brief_path=brief_path,
+        target2, payload, before_screen, after_screen, enter_sent=enter_sent, brief_path=brief_path, expected_role=expected_role,
         cmux_bin=cmux_bin, runner=runner, sleeper=sleeper, settle_seconds=settle_seconds,
         capture_lines=capture_lines, timeout=timeout, cleanup_on_delivery=cleanup_on_delivery,
     )

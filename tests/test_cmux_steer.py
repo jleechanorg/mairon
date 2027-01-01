@@ -95,13 +95,13 @@ class FakeCmux:
                 mode = self.post_send_mode.get(sf, "pickup")
                 p = self.last_sent.get(sf, "")
                 if mode == "pickup":
-                    self.screens[sf] = f"❯ {p}\n● Handling request now.\n❯ \n"
+                    self.screens[sf] = f"❯ {p}\n● Handling {p} now.\n❯ \n"
                 elif mode == "unchanged":
                     self.screens[sf] = "❯ \n"
                 elif mode == "echo_only":
                     self.screens[sf] = f"❯ {p}\n❯ \n"
                 elif mode == "composer_once":
-                    self.screens[sf] = f"❯ {p}\n" if self.enter_count[sf] == 1 else f"❯ {p}\n● Picked up after retry.\n❯ \n"
+                    self.screens[sf] = f"❯ {p}\n" if self.enter_count[sf] == 1 else f"❯ {p}\n● Picked up {p} after retry.\n❯ \n"
                 elif mode == "composer_always":
                     self.screens[sf] = f"❯ {p}\n"
                 elif mode == "unrelated_draft":
@@ -153,13 +153,13 @@ class CmuxSteerTests(unittest.TestCase):
             res = cs.steer("surface:200", long_msg, workspace="workspace:100", expected_role="mairon p1",
                            brief_dir=bdir, runner=fake_unc, settle_seconds=0)
             self.assertEqual(res.status, "uncertain")
-            self.assertEqual(res.reason, "submitted_uncertain")
+            self.assertEqual(res.reason, "retry_blocked_composer_mismatch")
             self.assertEqual(stat.S_IMODE(os.stat(bdir).st_mode), 0o700)
             self.assertEqual(fake_unc.brief_modes[res.brief_path], 0o600)
             self.assertTrue(os.path.exists(res.brief_path), "brief must be retained when uncertain")
 
             # Now reconcile once agent actually responds -> delivered and cleaned up.
-            fake_unc.screens["surface:200"] = f"❯ {res.payload}\n● Read brief and handled it.\n❯ \n"
+            fake_unc.screens["surface:200"] = f"❯ {res.payload}\n● Read {res.brief_path} and handled it.\n❯ \n"
             rec = cs.reconcile("surface:200", res.payload, workspace="workspace:100", expected_role="mairon p1",
                                before_screen=res.before_screen, enter_sent=res.enter_sent,
                                brief_path=res.brief_path, runner=fake_unc, settle_seconds=0)
@@ -278,7 +278,7 @@ class CmuxSteerTests(unittest.TestCase):
 
                 # Next tick: surface:200 not duplicated, surface:201 reconciled (not retyped).
                 p201 = st["uncertain"]["surface:201"]["payload"]
-                fake.screens["surface:201"] = f"❯ {p201}\n● Acknowledged alert.\n❯ \n"
+                fake.screens["surface:201"] = f"❯ {p201}\n● Acknowledged {p201}.\n❯ \n"
                 wd.run_watchdog(orch_dir=orch, gemini_dir=gem, cmux_targets=("surface:200", "surface:201"),
                                 now=now, notify_cmux_enabled=True, runner=fake)
                 self.assertEqual((len(fake.sends("surface:200")), len(fake.sends("surface:201"))), (1, 1))
@@ -287,6 +287,214 @@ class CmuxSteerTests(unittest.TestCase):
                 self.assertIn("surface:201", st2["targets"])
                 self.assertEqual(st2["uncertain"], {})
 
+
+    def test_codex_empty_placeholder_with_footer_is_idle(self) -> None:
+        codex_idle = (
+            "› Ask Codex to do anything\n"
+            " GPT-6.3-Astra medium · ~/projects/mairon\n"
+            " ← for agents · ? for shortcuts"
+        )
+        self.assertEqual(cs.classify_screen(codex_idle)[0], "idle")
+        # Real drafts must still be rejected as draft.
+        self.assertEqual(cs.classify_screen("› finish the release notes\n")[0], "draft")
+        self.assertEqual(cs.classify_screen("› Ask Codex to do anything extra\n")[0], "draft")
+
+    def test_pickup_counterexamples_and_wrapped_ack(self) -> None:
+        # CMUX-STEER-2116 failing counterexamples MUST return False:
+        self.assertFalse(cs._has_correlated_pickup(
+            "›", "› verify release 713\n• Unrelated job completed.\n›", "verify release 713"
+        ))
+        self.assertFalse(cs._has_correlated_pickup(
+            "›", "› verify release 713\n• Working (1s • esc to interrupt)\n›", "verify release 713"
+        ))
+        self.assertFalse(cs._has_correlated_pickup(
+            "›", "› verify release 713\n• Working (1s • esc to interrupt)", "verify release 713"
+        ))
+        # Positive wrapped submission + timely matching ACK MUST return True:
+        self.assertTrue(cs._has_correlated_pickup(
+            "›\n",
+            "› verify release\n  713\n• Verified release 713; all checks green.\n›\n",
+            "verify release 713",
+        ))
+
+    def test_resolve_target_terminal_only_and_exact_role(self) -> None:
+        tree_pet = (
+            '├── workspace workspace:200 "------ P0"\n'
+            '│   ├── surface surface:202 [terminal] "pet coord" tty=ttys004\n'
+        )
+        fake_pet = FakeCmux()
+        with mock.patch.object(cs, "_run_cmux", return_value=subprocess.CompletedProcess([], 0, tree_pet, "")):
+            tgt, why = cs.resolve_target("surface:202", workspace="workspace:200", expected_role="coord", runner=fake_pet)
+        self.assertIsNone(tgt)
+        self.assertEqual(why, "role_mismatch")
+
+        tree_browser_only = (
+            '├── workspace workspace:200 "------ P0"\n'
+            '│   ├── surface surface:202 [browser] "coord" https://example.org/\n'
+        )
+        with mock.patch.object(cs, "_run_cmux", return_value=subprocess.CompletedProcess([], 0, tree_browser_only, "")):
+            tgt2, why2 = cs.resolve_target("surface:202", workspace="workspace:200", expected_role="coord", runner=fake_pet)
+        self.assertIsNone(tgt2)
+        self.assertEqual(why2, "stale_target")
+
+        tree_both = (
+            '├── workspace workspace:200 "------ P0"\n'
+            '│   ├── surface surface:202 [terminal] "coord" tty=ttys004\n'
+            '│   ├── surface surface:203 [browser] "coord" https://example.org/\n'
+        )
+        with mock.patch.object(cs, "_run_cmux", return_value=subprocess.CompletedProcess([], 0, tree_both, "")):
+            tgt3, why3 = cs.resolve_target("coord", workspace="workspace:200", expected_role="coord", runner=fake_pet)
+        self.assertIsNotNone(tgt3)
+        self.assertEqual((tgt3.surface, why3), ("surface:202", "ok"))
+
+    def test_maybe_retry_enter_blocks_busy_queued_dialog_shell_and_role_change(self) -> None:
+        target = cs.TargetRef("workspace:100", "surface:201", "orch", "coord")
+        payload = "verify release 713"
+        for screen, expected_reason in (
+            (f"• Working (1s • esc to interrupt)\n› {payload}\n", "retry_blocked_target_busy"),
+            (f"Queued follow-up inputs\n› {payload}\n", "retry_blocked_target_queued"),
+            (f"Switch model?\nYes, switch\n› {payload}\n", "retry_blocked_dialog_present"),
+            (f"› {payload}\nuser@host:~/mairon$ \n", "retry_blocked_shell_prompt"),
+            ("› unrelated draft\n", "retry_blocked_composer_mismatch"),
+        ):
+            with self.subTest(reason=expected_reason):
+                fake = FakeCmux(screens={"surface:201": screen})
+                res = cs._maybe_retry_enter(
+                    target, payload, "› \n", screen, enter_sent=1, brief_path=None,
+                    expected_role="coord", cmux_bin="cmux", runner=fake, sleeper=None,
+                    settle_seconds=0, capture_lines=100, timeout=5, cleanup_on_delivery=True,
+                )
+                self.assertEqual((res.status, res.reason), ("uncertain", expected_reason))
+                self.assertEqual(fake.enters("surface:201"), [])
+
+        # Role changed between initial send and retry enter -> ZERO extra enter.
+        tree_changed = {"workspaces": [{"workspace_ref": "workspace:100", "title": "orch",
+                                        "surfaces": [{"surface_ref": "surface:201", "title": "pet coord"}]}]}
+        fake_role = FakeCmux(tree=tree_changed, screens={"surface:201": f"› {payload}\n"})
+        res_role = cs._maybe_retry_enter(
+            target, payload, "› \n", f"› {payload}\n", enter_sent=1, brief_path=None,
+            expected_role="coord", cmux_bin="cmux", runner=fake_role, sleeper=None,
+            settle_seconds=0, capture_lines=100, timeout=5, cleanup_on_delivery=True,
+        )
+        self.assertEqual((res_role.status, res_role.reason), ("uncertain", "role_mismatch"))
+        self.assertEqual(fake_role.enters("surface:201"), [])
+
+        # Positive retry: exact unsent owned text on idle verified terminal -> 1 extra enter -> delivered.
+        fake_ok = FakeCmux(screens={"surface:201": f"› {payload}\n"}, post_send_mode={"surface:201": "pickup"})
+        fake_ok.last_sent["surface:201"] = payload
+        # Ensure pickup response correlates with payload:
+        def pickup_corr(cmd, **kwargs):
+            r = FakeCmux.__call__(fake_ok, cmd, **kwargs)
+            if list(cmd)[:2] == ["cmux", "send-key"]:
+                fake_ok.screens["surface:201"] = f"› {payload}\n• Verified release 713.\n› \n"
+            return r
+        res_ok = cs._maybe_retry_enter(
+            target, payload, "› \n", f"› {payload}\n", enter_sent=1, brief_path=None,
+            expected_role="coord", cmux_bin="cmux", runner=pickup_corr, sleeper=None,
+            settle_seconds=0, capture_lines=100, timeout=5, cleanup_on_delivery=True,
+        )
+        self.assertTrue(res_ok.delivered)
+        self.assertEqual(res_ok.enter_sent, 2)
+        self.assertEqual(len(fake_ok.enters("surface:201")), 1)
+
+    def test_routine_a_to_b_reconcile_applies_only_a_scope_and_keeps_uncertain_on_initial_write(self) -> None:
+        import mairon_cloud_sat_routine as routine
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "orch"
+            root.mkdir()
+            stamp = root / "cloud-sat-routine.json"
+            (root / "watchdog.json").write_text(json.dumps({"alerts": []}))
+            (root / "cloud.json").write_text(json.dumps({"seats": {}, "alerts": ["ALERT_A"]}))
+            unc_a = cs.DeliveryResult(
+                status="uncertain", reason="submitted_uncertain",
+                workspace=routine.COORD_WORKSPACE, surface=routine.COORD,
+                payload="msg-A", before_screen="› \n", enter_sent=1,
+            )
+            deliv_a = cs.DeliveryResult(
+                status="delivered", reason="pickup_verified_reconciled",
+                workspace=routine.COORD_WORKSPACE, surface=routine.COORD,
+                payload="msg-A", enter_sent=1, verified=True,
+            )
+            deliv_b = cs.DeliveryResult(
+                status="delivered", reason="pickup_verified",
+                workspace=routine.COORD_WORKSPACE, surface=routine.COORD,
+                payload="msg-B", enter_sent=1, verified=True,
+            )
+            writes: list[dict] = []
+            orig_write = routine.dispatch._write_json_atomic
+
+            def spy_write(path, data):
+                writes.append(json.loads(json.dumps(data)))
+                return orig_write(path, data)
+
+            with (
+                mock.patch.multiple(routine, ORCH=root, STAMP=stamp),
+                mock.patch.object(routine.dispatch, "_write_json_atomic", side_effect=spy_write),
+                mock.patch.object(routine.cmux_steer, "steer", return_value=unc_a) as m_steer,
+                mock.patch.object(routine.cmux_steer, "reconcile", return_value=deliv_a) as m_rec,
+            ):
+                # Tick 1: Alert A -> uncertain, scope stores ["ALERT_A"]
+                with redirect_stdout(StringIO()):
+                    routine.main()
+                st1 = json.loads(stamp.read_text())
+                self.assertEqual(st1["uncertain_delivery"]["scope"]["alarms"], ["ALERT_A"])
+
+                # Tick 2: Alert B arrives alongside A; reconcile verifies ONLY A.
+                (root / "cloud.json").write_text(json.dumps({"seats": {}, "alerts": ["ALERT_A", "ALERT_B"]}))
+                writes.clear()
+                with redirect_stdout(StringIO()):
+                    routine.main()
+                # Initial write BEFORE reconcile must retain uncertain_delivery (crash safety).
+                self.assertIn("uncertain_delivery", writes[0])
+                m_rec.assert_called_once()
+                st2 = json.loads(stamp.read_text())
+                # Only A's original scope is applied; ALERT_B stays pending!
+                self.assertEqual(st2["alarms"], ["ALERT_A"])
+                self.assertNotIn("uncertain_delivery", st2)
+
+                # Tick 3: ALERT_B is now sent cleanly!
+                m_steer.return_value = deliv_b
+                m_steer.reset_mock()
+                with redirect_stdout(StringIO()):
+                    routine.main()
+                m_steer.assert_called_once()
+                self.assertIn("ALERT_B", m_steer.call_args.args[1])
+                st3 = json.loads(stamp.read_text())
+                self.assertEqual(st3["alarms"], ["ALERT_A", "ALERT_B"])
+
+    def test_watchdog_a_to_b_reconciles_a_without_marking_b_notified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orch, gem = Path(tmp) / "orch", Path(tmp) / "gem"
+            orch.mkdir(); gem.mkdir()
+            now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=timezone.utc)
+            fake = FakeCmux(
+                screens={"surface:200": "❯ \n"},
+                post_send_mode={"surface:200": "unchanged"},
+            )
+            with mock.patch("cmux_steer.time.sleep", return_value=None):
+                # Tick 1: Alert A -> uncertain (stores fp_A).
+                snap_a, _, _ = wd.run_watchdog(orch_dir=orch, gemini_dir=gem, cmux_targets=("surface:200",),
+                                               now=now, notify_cmux_enabled=True, runner=fake)
+                fp_a = snap_a["fingerprint"]
+                st1 = json.loads((orch / wd.WATCHDOG_NOTIFIED_NAME).read_text(encoding="utf-8"))
+                self.assertEqual(st1["uncertain"]["surface:200"]["fingerprint"], fp_a)
+                p_a = st1["uncertain"]["surface:200"]["payload"]
+
+                # Tick 2: Alert B appears (new p0.json stale -> different fp_B) AND A responds.
+                (orch / "p0.json").write_text(json.dumps({"updated_at": "2020-01-01T00:00:00Z"}))
+                fake.screens["surface:200"] = f"❯ {p_a}\n● Acknowledged {p_a}.\n❯ \n"
+                snap_b, _, _ = wd.run_watchdog(orch_dir=orch, gemini_dir=gem, cmux_targets=("surface:200",),
+                                               now=now, notify_cmux_enabled=True, runner=fake)
+                fp_b = snap_b["fingerprint"]
+                self.assertNotEqual(fp_a, fp_b)
+                st2 = json.loads((orch / wd.WATCHDOG_NOTIFIED_NAME).read_text(encoding="utf-8"))
+                # Only fp_a is recorded as notified — fp_b is NOT marked notified!
+                self.assertEqual(st2["targets"]["surface:200"], fp_a)
+                self.assertNotEqual(st2["targets"]["surface:200"], fp_b)
+                self.assertEqual(len(fake.sends("surface:200")), 1)
 
 if __name__ == "__main__":
     unittest.main()

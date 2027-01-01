@@ -568,12 +568,15 @@ def main() -> int:
     pending = alerts.keys() - delivered
     # Make the referenced rows readable before notifying. A failed send remains pending.
     idle_delivered = {k: v for k, v in idle.items() if k not in idle_pending}
+    unc = prev.get("uncertain_delivery") if isinstance(prev.get("uncertain_delivery"), dict) else None
     stamp = {**handoff, "at": now, "alarms": prev.get("alarms", []) if health_due else alarms,
              "last_alert": prev.get("last_alert") if health_due else now[:16], "util": cloud.get("util"),
              "comparisons": rows, "work_notified": sorted(delivered.intersection(alerts)),
              "idle_notified": sorted(idle_delivered), "idle_generation": idle_delivered}
+    if unc is not None:
+        stamp["uncertain_delivery"] = unc
     dispatch._write_json_atomic(STAMP, stamp)
-    if health_due or pending or idle_pending:
+    if unc is not None or health_due or pending or idle_pending:
         msg = f"CloudSat routine {now}: alerts={alarms} util={cloud.get('util')} seats={ {k: v.get('s') for k, v in cloud.get('seats', {}).items()} }"
         if pending:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
@@ -598,7 +601,6 @@ def main() -> int:
                     f"Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
                     "hold and sender checks, then a serialized live claim before any send. "
                     "Refresh ranked targets and have the sole Cloud Sat operator run the live claim after source verification.")
-        unc = prev.get("uncertain_delivery") if isinstance(prev.get("uncertain_delivery"), dict) else None
         if unc is not None:
             result = cmux_steer.reconcile(
                 unc.get("surface") or COORD, unc.get("payload") or "",
@@ -606,23 +608,31 @@ def main() -> int:
                 before_screen=unc.get("before_screen") or "", enter_sent=int(unc.get("enter_sent") or 1),
                 brief_path=unc.get("brief_path"), cmux_bin=CMUX_BIN, runner=_cmux_runner,
             )
+            orig_scope = unc.get("scope") if isinstance(unc.get("scope"), dict) else None
         else:
             result = cmux_steer.steer(
                 COORD, msg, workspace=COORD_WORKSPACE, expected_role="coord",
                 sender="Cloud Sat routine", brief_dir=ORCH / "cmux-steer-briefs",
                 cmux_bin=CMUX_BIN, runner=_cmux_runner,
             )
+            orig_scope = {
+                "alarms": list(alarms) if health_due else list(stamp["alarms"]),
+                "last_alert": now[:16] if health_due else stamp["last_alert"],
+                "work_notified": sorted(alerts) if pending else list(stamp["work_notified"]),
+                "idle_notified": sorted(idle) if idle_pending else list(stamp["idle_notified"]),
+                "idle_generation": dict(idle) if idle_pending else dict(stamp["idle_generation"]),
+            }
         stamp["last_delivery"] = {"status": result.status, "reason": result.reason, "at": now}
         if result.delivered:
             stamp.pop("uncertain_delivery", None)
-            if health_due:
-                stamp["alarms"] = alarms
-                stamp["last_alert"] = now[:16]
-            if pending:
-                stamp["work_notified"] = sorted(alerts)
-            if idle_pending:
-                stamp["idle_notified"] = sorted(idle)
-                stamp["idle_generation"] = idle
+            if orig_scope is not None:
+                stamp["alarms"] = list(orig_scope.get("alarms", stamp["alarms"]))
+                stamp["last_alert"] = orig_scope.get("last_alert", stamp["last_alert"])
+                stamp["work_notified"] = sorted(set(stamp["work_notified"]).union(orig_scope.get("work_notified", [])))
+                merged_idle_gen = dict(stamp["idle_generation"])
+                merged_idle_gen.update(orig_scope.get("idle_generation") or {})
+                stamp["idle_generation"] = merged_idle_gen
+                stamp["idle_notified"] = sorted(merged_idle_gen)
         elif result.status == "uncertain":
             stamp["uncertain_delivery"] = {
                 "workspace": result.workspace or COORD_WORKSPACE, "surface": result.surface or COORD,
@@ -630,6 +640,7 @@ def main() -> int:
                 "before_screen": result.before_screen or (unc or {}).get("before_screen", ""),
                 "enter_sent": result.enter_sent, "brief_path": result.brief_path or (unc or {}).get("brief_path"),
                 "reason": result.reason,
+                "scope": orig_scope,
             }
             print("coord steer uncertain (no retype):", result.reason)
         else:

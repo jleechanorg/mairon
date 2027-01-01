@@ -598,16 +598,23 @@ def main() -> int:
                     f"Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
                     "hold and sender checks, then a serialized live claim before any send. "
                     "Refresh ranked targets and have the sole Cloud Sat operator run the live claim after source verification.")
-        result = cmux_steer.steer(
-            COORD,
-            msg,
-            workspace=COORD_WORKSPACE,
-            sender="Cloud Sat routine",
-            cmux_bin=CMUX_BIN,
-            runner=_cmux_runner,
-        )
+        unc = prev.get("uncertain_delivery") if isinstance(prev.get("uncertain_delivery"), dict) else None
+        if unc is not None:
+            result = cmux_steer.reconcile(
+                unc.get("surface") or COORD, unc.get("payload") or "",
+                workspace=unc.get("workspace") or COORD_WORKSPACE, expected_role="coord",
+                before_screen=unc.get("before_screen") or "", enter_sent=int(unc.get("enter_sent") or 1),
+                brief_path=unc.get("brief_path"), cmux_bin=CMUX_BIN, runner=_cmux_runner,
+            )
+        else:
+            result = cmux_steer.steer(
+                COORD, msg, workspace=COORD_WORKSPACE, expected_role="coord",
+                sender="Cloud Sat routine", brief_dir=ORCH / "cmux-steer-briefs",
+                cmux_bin=CMUX_BIN, runner=_cmux_runner,
+            )
         stamp["last_delivery"] = {"status": result.status, "reason": result.reason, "at": now}
         if result.delivered:
+            stamp.pop("uncertain_delivery", None)
             if health_due:
                 stamp["alarms"] = alarms
                 stamp["last_alert"] = now[:16]
@@ -616,7 +623,17 @@ def main() -> int:
             if idle_pending:
                 stamp["idle_notified"] = sorted(idle)
                 stamp["idle_generation"] = idle
+        elif result.status == "uncertain":
+            stamp["uncertain_delivery"] = {
+                "workspace": result.workspace or COORD_WORKSPACE, "surface": result.surface or COORD,
+                "payload": result.payload or (unc or {}).get("payload", ""),
+                "before_screen": result.before_screen or (unc or {}).get("before_screen", ""),
+                "enter_sent": result.enter_sent, "brief_path": result.brief_path or (unc or {}).get("brief_path"),
+                "reason": result.reason,
+            }
+            print("coord steer uncertain (no retype):", result.reason)
         else:
+            stamp.pop("uncertain_delivery", None)
             print("coord steer deferred:", result.status, result.reason, msg)
         dispatch._write_json_atomic(STAMP, stamp)
     print(json.dumps({"at": now, "alarms": alarms, "changed": changed, "util": cloud.get("util"),

@@ -880,15 +880,21 @@ def _cmux_steer_module():
         return cs
 
 
-def load_notified_targets(path: Path) -> dict[str, str]:
+def _load_wd_notify_state(path: Path) -> tuple[dict[str, str], dict[str, dict[str, Any]]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {}
-    targets = data.get("targets") if isinstance(data, dict) else None
-    if not isinstance(targets, dict):
-        return {}
-    return {str(k): str(v) for k, v in targets.items() if isinstance(k, str) and isinstance(v, str)}
+        return {}, {}
+    if not isinstance(data, dict):
+        return {}, {}
+    raw_t, raw_u = data.get("targets"), data.get("uncertain")
+    targets = {str(k): str(v) for k, v in raw_t.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(raw_t, dict) else {}
+    uncertain = {str(k): v for k, v in raw_u.items() if isinstance(k, str) and isinstance(v, dict)} if isinstance(raw_u, dict) else {}
+    return targets, uncertain
+
+
+def load_notified_targets(path: Path) -> dict[str, str]:
+    return _load_wd_notify_state(path)[0]
 
 
 def notify_cmux_results(
@@ -896,18 +902,13 @@ def notify_cmux_results(
     message: str,
     *,
     workspace: str | None = None,
+    brief_dir: Path | None = None,
     runner: Runner = subprocess.run,
     settle_seconds: float = 5.0,
 ):
-    cs = _cmux_steer_module()
-    return cs.steer_batch(
-        targets,
-        message,
-        workspace=workspace,
-        sender="mairon-watchdog",
-        runner=runner,
-        timeout=SUBPROCESS_TIMEOUT_S,
-        settle_seconds=settle_seconds,
+    return _cmux_steer_module().steer_batch(
+        targets, message, workspace=workspace, sender="mairon-watchdog",
+        brief_dir=brief_dir, runner=runner, timeout=SUBPROCESS_TIMEOUT_S, settle_seconds=settle_seconds,
     )
 
 
@@ -1062,38 +1063,62 @@ def run_watchdog(
                     write_snapshot_atomic(state, b"[]")
         if notify_cmux_enabled:
             notified_path = orch_dir / WATCHDOG_NOTIFIED_NAME
-            notified_targets = load_notified_targets(notified_path)
-            pending_targets: list[str] = []
+            notified_targets, uncertain_targets = _load_wd_notify_state(notified_path)
+            cs = _cmux_steer_module()
+            updated = False
+            failures = 0
+            to_send: list[str] = []
             for target in cmux_targets:
                 if notified_targets.get(target) == fingerprint:
+                    uncertain_targets.pop(target, None)
+                    continue
+                if target in uncertain_targets:
+                    unc = uncertain_targets[target]
+                    res = cs.reconcile(
+                        unc.get("surface") or target, unc.get("payload") or "",
+                        workspace=unc.get("workspace"), before_screen=unc.get("before_screen") or "",
+                        enter_sent=int(unc.get("enter_sent") or 1), brief_path=unc.get("brief_path"),
+                        runner=runner, timeout=SUBPROCESS_TIMEOUT_S,
+                    )
+                    if res.delivered:
+                        notified_targets[target] = str(unc.get("fingerprint") or fingerprint)
+                        uncertain_targets.pop(target, None)
+                    else:
+                        uncertain_targets[target] = {**unc, "enter_sent": res.enter_sent, "reason": res.reason}
+                        failures += 1
+                    updated = True
                     continue
                 if message is not None or len(sorted_alerts) > 0 or notified_targets.get(target) is not None:
-                    pending_targets.append(target)
+                    to_send.append(target)
             target_msg = message
-            if target_msg is None and pending_targets:
+            if target_msg is None and to_send:
                 recovered = len(sorted_alerts) == 0
                 visible = [a for a in sorted_alerts if a not in fleet_alerts]
                 target_msg = format_nudger_message({**snapshot, "alerts": visible}, snap_path, recovered=recovered)
-            if pending_targets and target_msg is not None:
-                results = notify_cmux_results(pending_targets, target_msg, runner=runner)
-                updated = False
-                failures = 0
+            if to_send and target_msg is not None:
+                results = notify_cmux_results(to_send, target_msg, brief_dir=orch_dir / "cmux-steer-briefs", runner=runner)
                 for target, res in results.items():
                     if res.delivered:
                         notified_targets[target] = fingerprint
+                        uncertain_targets.pop(target, None)
                         updated = True
+                    elif res.status == "uncertain":
+                        uncertain_targets[target] = {
+                            "fingerprint": fingerprint, "workspace": res.workspace, "surface": res.surface,
+                            "payload": res.payload, "before_screen": res.before_screen,
+                            "enter_sent": res.enter_sent, "brief_path": res.brief_path, "reason": res.reason,
+                        }
+                        updated = True
+                        failures += 1
                     else:
                         failures += 1
-                if updated:
-                    write_snapshot_atomic(
-                        notified_path,
-                        json.dumps({"targets": notified_targets}, sort_keys=True).encode("utf-8"),
-                    )
-                if failures:
-                    print(
-                        f"[mairon-watchdog] warning: {failures} cmux notification(s) deferred/failed",
-                        file=sys.stderr,
-                    )
+            if updated:
+                write_snapshot_atomic(
+                    notified_path,
+                    json.dumps({"targets": notified_targets, "uncertain": uncertain_targets}, sort_keys=True).encode("utf-8"),
+                )
+            if failures:
+                print(f"[mairon-watchdog] warning: {failures} cmux notification(s) deferred/uncertain", file=sys.stderr)
 
     return snapshot, payload, message
 

@@ -259,7 +259,12 @@ def fetch_recent_merge_rates(
 _MAIN_CI_FAILURES = frozenset(("failure", "timed_out", "action_required", "startup_failure"))
 _MAIN_CI_OTHER = frozenset(("cancelled", "skipped", "neutral", "stale"))
 _MAIN_CI_PENDING = frozenset(("queued", "in_progress", "requested", "waiting", "pending"))
-_MAIN_CI_EVENTS = frozenset(("push", "schedule", "workflow_dispatch", "workflow_run", "repository_dispatch"))
+# Push, schedule and workflow_dispatch carry the pushed/directly selected ref.
+# workflow_run and repository_dispatch can use default-main
+# SHA/ref without proving the triggering work was on main:
+# https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows
+_MAIN_CI_EVENTS = frozenset(("push", "schedule", "workflow_dispatch"))
+_INDIRECT_EVENTS = frozenset(("workflow_run", "repository_dispatch"))
 _PR_EVENTS = frozenset(("pull_request", "pull_request_target", "merge_group"))
 
 
@@ -289,14 +294,18 @@ def _main_sha(path: str, runner: Runner) -> tuple[str | None, str | None]:
     return sha, None
 
 
-def _latest_main_runs(rows: list[Any], sha: str, repository: str) -> list[dict[str, Any]] | None:
-    """Return the newest run number/attempt per workflow ID, never name or array order."""
+def _latest_main_runs(rows: list[Any], sha: str, repository: str) -> tuple[list[dict[str, Any]], int] | None:
+    """Select latest direct main runs by workflow ID; count unknown indirect provenance."""
     latest: dict[int, dict[str, Any]] = {}
+    indirect = 0
     for row in rows:
         if not isinstance(row, dict):
             return None
         event = row.get("event")
         if isinstance(event, str) and event in _PR_EVENTS:
+            continue
+        if isinstance(event, str) and event in _INDIRECT_EVENTS:
+            indirect += 1
             continue
         ids = [row.get(k) for k in ("id", "workflow_id", "run_number", "run_attempt")]
         head_repo = row.get("head_repository")
@@ -322,13 +331,14 @@ def _latest_main_runs(rows: list[Any], sha: str, repository: str) -> list[dict[s
             latest[key] = run
         elif rank == (previous["run_number"], previous["run_attempt"]) and previous != run:
             return None
-    return [latest[k] for k in sorted(latest)]
+    return [latest[k] for k in sorted(latest)], indirect
 
 
 def _repo_main_ci(repository: str, runner: Runner) -> dict[str, Any]:
     ref = f"repos/{repository}/git/ref/heads/main"
     sha, error = _main_sha(ref, runner)
-    report: dict[str, Any] = {"main_sha": sha, "status": "unverified", "unverified": True, "failures": [], "latest": []}
+    report: dict[str, Any] = {"main_sha": sha, "status": "unverified", "unverified": True,
+                              "failures": [], "latest": [], "indirect_unverified_count": 0}
     if error:
         return dict(report, error=error)
     data, error = _gh_json(f"repos/{repository}/actions/runs?branch=main&head_sha={sha}&per_page=100", runner)
@@ -339,24 +349,27 @@ def _repo_main_ci(repository: str, runner: Runner) -> dict[str, Any]:
     if ((data or {}).get("incomplete_results") or not isinstance(rows, list)
             or type(count) is not int or count != len(rows) or count > 100):
         return dict(report, error="incomplete_runs")
-    latest = _latest_main_runs(rows, sha, repository)
-    if latest is None:
+    observed = _latest_main_runs(rows, sha, repository)
+    if observed is None:
         return dict(report, error="invalid_run_scope_or_state")
+    latest, indirect = observed
     current, error = _main_sha(ref, runner)
     if error or current != sha:
         return dict(report, error=error or "main_moved")
+    if indirect:
+        report.update(indirect_unverified_count=indirect, error="indirect_event_provenance")
     if not latest:
-        return dict(report, status="no_runs", error="no_current_main_runs")
+        return report if indirect else dict(report, status="no_runs", error="no_current_main_runs")
     failures = [run for run in latest if run["conclusion"] in _MAIN_CI_FAILURES]
     status = ("failing" if failures else "pending" if any(run["status"] != "completed" for run in latest)
-              else "completed_non_success" if any(run["conclusion"] != "success" for run in latest)
+              else "unverified" if indirect else "completed_non_success" if any(run["conclusion"] != "success" for run in latest)
               else "observed_success")
-    return dict(report, status=status, unverified=False, failures=failures, latest=latest)
+    return dict(report, status=status, unverified=bool(indirect), failures=failures, latest=latest)
 
 
 def fetch_current_main_ci(repos: Sequence[str] = DEFAULT_REPOS, *, org: str = "jleechanorg",
                           runner: Runner = subprocess.run) -> dict[str, Any]:
-    """Current-main workflow observations only, not required-check/branch-green authority."""
+    """Direct push/schedule/manual-main observations, not required-check/branch-green authority."""
     reports = {repo: _repo_main_ci(f"{org}/{repo}", runner) for repo in repos}
     return {"org": org, "unverified": any(r["unverified"] for r in reports.values()),
             "failing_repos": [repo for repo, report in reports.items() if report["failures"]],

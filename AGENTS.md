@@ -50,7 +50,7 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 15,649 | 2,300 |
+| `scripts` | `scripts/` | 15,662 | 2,300 |
 | `tests` | `tests/` | 16,586 | 2,600 |
 | `skills` | `.claude/` | 2,307 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
@@ -88,4 +88,4 @@ December 31 Dot submit-draft-vs-block (using CSS-aware `innerText` with `visibil
 
 December 31 Duet credit-aware nudging (`DUET-CREDIT-1005` + `DUET-CREDIT-REVIEW-4FAF` fail-closed/freshness/P0/P1 fixes) adds `credit.js`, `mairon_duet_credit.py`, credit gates in `nudge-mode.js`/`semantic-approver.js`/`mairon_fleet.py`/`mairon_cloud_sat_routine.py`, regression tests, and isolated Chromium MV3 E2E tests (`scripts` 15,617; `tests` 16,401; `extensions` 14,307 with `nudge.test.js` at 2,057 -> per-file cap 2,060).
 January 1 cycle disk-headroom correction (bd-kzjr) adds 12 script lines for writable-volume selection and evidence validation and 74 test lines for synthetic Darwin/Linux and fallback regressions; scripts/tests totals track the measured base plus exact change, with file caps unchanged.
-January 1 main-CI cycle inputs (bd-dko3) add 109 script and 112 test lines; budgets track measured main 15,540/16,474 plus exact growth, with all file caps unchanged.
+January 1 main-CI cycle inputs (bd-dko3) add 122 script and 112 test lines; budgets track measured main 15,540/16,474 plus exact growth, with all file caps unchanged.

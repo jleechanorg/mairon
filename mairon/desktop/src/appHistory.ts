@@ -60,9 +60,14 @@ export async function collectAppHistory(revision: string, fetchPage: (cursor?: s
 /** A locally accepted send already owns its ID. Observe only that ID, never send it again. */
 export async function waitForAppReply(id: string, revision: string,
                                      status: (waitMs: number) => Promise<unknown>,
-                                     current: () => boolean): Promise<boolean> {
-  for (let attempt = 0; attempt < 2 && current(); attempt++) {
-    const raw = await status(6000);
+                                     current: () => boolean,
+                                     options?: {maxAttempts?: number; waitMs?: number}): Promise<boolean> {
+  const maxAttempts = options?.maxAttempts !== undefined && Number.isInteger(options.maxAttempts) && options.maxAttempts > 0
+    ? options.maxAttempts : 2;
+  const waitMs = options?.waitMs !== undefined && Number.isFinite(options.waitMs) && options.waitMs > 0
+    ? options.waitMs : 6000;
+  for (let attempt = 0; attempt < maxAttempts && current(); attempt++) {
+    const raw = await status(waitMs);
     if (!current() || !raw || typeof raw !== "object") return false;
     const result = raw as {id?: unknown; revision?: unknown; state?: unknown};
     if (result.id !== id || result.revision !== revision) return false;

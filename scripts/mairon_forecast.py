@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,8 +41,8 @@ def parse_df_k(output: str, mount: str = "/") -> dict[str, Any]:
     lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
     if len(lines) < 2:
         return {"unverified": True, "error": "empty df output", "mount": mount}
-    parts = lines[-1].split()
-    if len(parts) < 5:
+    parts = lines[-1].split(maxsplit=5)
+    if len(parts) < 6:
         return {"unverified": True, "error": "malformed df output", "mount": mount}
     try:
         total_kb, used_kb, avail_kb = int(parts[1]), int(parts[2]), int(parts[3])
@@ -54,7 +55,7 @@ def parse_df_k(output: str, mount: str = "/") -> dict[str, Any]:
     gib = 1024 * 1024
     return {
         "unverified": False,
-        "mount": parts[5] if len(parts) >= 6 else mount,
+        "mount": parts[5],
         "total_gib": round(total_kb / gib, 2),
         "used_gib": round(used_kb / gib, 2),
         "free_gib": round(avail_kb / gib, 2),
@@ -264,9 +265,14 @@ def collect_cycle_extras(p0_path: Path | None = None, *, now: datetime | None = 
             p0 = None
     merge_rates = fetch_recent_merge_rates(now=ts, runner=runner)
     r12 = (merge_rates["windows"].get("12h") or {}).get("rate_per_hour")
+    # macOS's sealed system root is not the writable Data volume.
+    disk_path = "/System/Volumes/Data" if sys.platform == "darwin" else "/"
+    disk = capture_disk_headroom(disk_path, runner=runner)
+    if not disk["unverified"] and disk["mount"] != disk_path:
+        disk = {"unverified": True, "error": "expected volume not mounted", "mount": disk_path}
     return {
         "collected_at": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "disk": capture_disk_headroom("/", runner=runner),
+        "disk": disk,
         "pr_backlog": fetch_pr_backlog_counts(runner=runner),
         "recent_merge_rates": merge_rates,
         "prior_window_baseline": {"basis": "recent_12h_rate", "rate_per_hour": r12, "projected_4h": round(r12 * 4, 1) if r12 is not None else None, "projected_12h": round(r12 * 12, 1) if r12 is not None else None},

@@ -50,8 +50,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
-| `scripts` | `scripts/` | 15,617 | 2,300 |
-| `tests` | `tests/` | 16,401 | 2,600 |
+| `scripts` | `scripts/` | 15,629 | 2,300 |
+| `tests` | `tests/` | 16,475 | 2,600 |
 | `skills` | `.claude/` | 2,307 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 14,307 | 2,060 |
@@ -87,3 +87,4 @@ The `/duet` path/composer scope guard, warn-only stale-tab context check, and Ch
 December 31 Dot submit-draft-vs-block (using CSS-aware `innerText` with `visibility:hidden` `try/finally` isolation and occurrence-count receipt verification) sets `skills` to 2,307 and `tests` to 16,196 to match measured totals with all per-file caps unchanged.
 
 December 31 Duet credit-aware nudging (`DUET-CREDIT-1005` + `DUET-CREDIT-REVIEW-4FAF` fail-closed/freshness/P0/P1 fixes) adds `credit.js`, `mairon_duet_credit.py`, credit gates in `nudge-mode.js`/`semantic-approver.js`/`mairon_fleet.py`/`mairon_cloud_sat_routine.py`, regression tests, and isolated Chromium MV3 E2E tests (`scripts` 15,617; `tests` 16,401; `extensions` 14,307 with `nudge.test.js` at 2,057 -> per-file cap 2,060).
+January 1 cycle disk-headroom correction (bd-kzjr) adds 12 script lines for writable-volume selection and evidence validation and 74 test lines for synthetic Darwin/Linux and fallback regressions; scripts/tests totals track the measured base plus exact change, with file caps unchanged.

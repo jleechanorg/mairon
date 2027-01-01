@@ -13,7 +13,7 @@ const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 function validScope(value: unknown): value is Scope {
   return object(value) && value.lane === "instinct" &&
-    scopeKeys.every(k => typeof value[k] === "string" && value[k] !== "") &&
+    scopeKeys.every(k => typeof value[k] === "string" && value[k].trim() !== "") &&
     typeof value.revision === "string" && /^[a-f0-9]{64}$/.test(value.revision) &&
     typeof value.provenanceBinding === "string" && /^[a-f0-9]{64}$/.test(value.provenanceBinding);
 }

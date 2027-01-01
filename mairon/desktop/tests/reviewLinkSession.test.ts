@@ -227,3 +227,26 @@ test("reported verdict belongs only to the verified row and is withdrawn with it
   const cleared = session.accept(revoked, parsed, threadList(next), session.request())!;
   assert.equal(reviewCardFor(cleared, rows[0], scope, scope.epoch, []), undefined);
 });
+
+test("validScope rejects whitespace-only bindings and decodeBindings fails closed on traversal/oversize/reserved guids", () => {
+  for (const field of ["account", "conversation", "epoch", "pairingGeneration"] as const) {
+    const session = new ReviewLinkSession();
+    session.bind({ ...scope, [field]: "   " });
+    assert.equal(session.request().scope, null, `expected whitespace ${field} to be rejected by bind`);
+    const bad = page({ review_links: { ...snapshot, scope: { ...snapshot.scope, [field]: "   " } } });
+    const started = start();
+    assert.equal(started.session.accept(bad, parseThreadPage(bad), started.rows, started.session.request())?.rows.size, 0);
+  }
+  for (const badRepo of ["../repo", "org/..", "org/."]) {
+    const badCard = { ...card, repository: badRepo, url: `https://github.com/${badRepo}/pull/${card.number}` };
+    const badLink = { ...snapshot.links[0], repository: badRepo };
+    assert.equal(start(page({ review_links: { ...snapshot, links: [badLink], cards: [badCard] } })).bindings.rows.size, 0);
+  }
+  for (const reservedGuid of ["turn:t1", "placeholder:p1"]) {
+    const badItem = { ...row, guid: reservedGuid };
+    const badLink = { ...snapshot.links[0], row_guid: reservedGuid };
+    assert.equal(start(page({ items: [badItem], review_links: { ...snapshot, links: [badLink] } })).bindings.rows.size, 0);
+  }
+  const tooManyLinks = Array.from({ length: 101 }, (_, i) => ({ ...snapshot.links[0], row_guid: `G${i}` }));
+  assert.equal(start(page({ review_links: { ...snapshot, links: tooManyLinks } })).bindings.rows.size, 0);
+});

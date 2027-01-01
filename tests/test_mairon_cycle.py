@@ -147,6 +147,50 @@ class CycleScriptTests(unittest.TestCase):
             self.assertEqual(len(list(Path(home).glob(".local/state/mairon-cycle/4h/*/skipped"))), 1)
             self.assertFalse(claude_log.exists(), "pre-steering gate must block analyst if expired mid-run")
 
+    def test_disk_fallback_uses_platform_volume_and_marks_unavailable_unverified(self):
+        data_mount = "/System/Volumes/Data"
+        for platform, outcome, target, expected_pct in (
+            ("Darwin", "ok", data_mount, "95%"),
+            ("Darwin", "missing", data_mount, None),
+            ("Darwin", "wrong_mount", data_mount, None),
+            ("Linux", "ok", "/", "29%"),
+        ):
+            with self.subTest(platform=platform, outcome=outcome), tempfile.TemporaryDirectory() as home:
+                home = Path(home)
+                p0 = {"autonomy_timebox": {"approved_until": "2026-12-26T18:21:36Z", "state": "ACTIVE"}}
+                _setup_home(home, p0_raw=p0)
+                # A copied script has no adjacent forecast collector; the fixture repo has none either.
+                script = home / "cycle.sh"
+                script.write_text(SCRIPT.read_text())
+                _write_exec(home / "bin/uname", f"#!/bin/bash\necho {platform}\n")
+                _write_exec(home / "bin/df", f"""#!/bin/bash
+printf '%s\\n' "$*" > "$HOME/df.args"
+if [ "${{*: -1}}" = "{data_mount}" ]; then
+  if [ "{outcome}" = "missing" ]; then exit 1; fi
+  if [ "{outcome}" != "wrong_mount" ]; then
+    echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+    echo '/dev/data 1000 950 50 95% {data_mount}'
+    exit 0
+  fi
+fi
+echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+echo '/dev/root 1000 290 710 29% /'
+""")
+                env = {**os.environ, "HOME": str(home), "MAIRON_CYCLE_NOW": "2026-12-26T10:25:00Z"}
+                r = subprocess.run(["bash", str(script), "4"], env=env, timeout=30)
+                self.assertEqual(r.returncode, 0)
+                run = next(p for p in home.glob(".local/state/mairon-cycle/4h/*") if p.is_dir())
+                self.assertEqual((home / "df.args").read_text().strip().split()[-1], target)
+                disk = (run / "disk.txt").read_text()
+                stages = json.loads((run / "stages.json").read_text())
+                if expected_pct is None:
+                    self.assertIn("UNVERIFIED", disk)
+                    self.assertNotIn("29%", disk)
+                    self.assertEqual(stages["stages"]["collection"]["status"], "partial")
+                else:
+                    self.assertIn(expected_pct, disk)
+                    self.assertEqual(stages["stages"]["collection"]["status"], "ok")
+
     def test_plists_valid(self):
         for h in (4, 12):
             with open(SCRIPT.parent.parent / "launchd" / f"org.mairon.cycle-{h}h.plist", "rb") as f:

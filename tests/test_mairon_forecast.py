@@ -41,6 +41,39 @@ class ForecastInputsTests(unittest.TestCase):
         ra = mf.extract_renewal_assumptions({"autonomy_timebox": {"approved_until": "2026-12-26T07:58:29Z", "state": "ACTIVE"}}, now=datetime(2026, 12, 26, 4, 0, tzinfo=timezone.utc), horizon_end=datetime(2026, 12, 26, 16, 10, tzinfo=timezone.utc))
         self.assertEqual((ra["covers_full_horizon"], sorted(ra["scenarios"]), type(mf.extract_renewal_assumptions(None)["scenarios"]), sorted(mf.extract_renewal_assumptions(None)["scenarios"])), (False, ["no_renewal", "renewed"], dict, ["no_renewal", "renewed"]))
 
+    def test_collect_disk_headroom_uses_data_on_darwin_and_root_on_linux(self):
+        data_mount = "/System/Volumes/Data"
+        for platform, outcome, target, expected_pct in (
+            ("darwin", "ok", data_mount, 95),
+            ("darwin", "missing", data_mount, None),
+            ("darwin", "wrong_mount", data_mount, None),
+            ("linux", "ok", "/", 29),
+        ):
+            with self.subTest(platform=platform, outcome=outcome):
+                disk_calls = []
+
+                def runner(cmd, **kwargs):
+                    if cmd[0] == "gh":
+                        return subprocess.CompletedProcess(cmd, 0, '{"total_count":0,"incomplete_results":false}', "")
+                    disk_calls.append(cmd)
+                    mount = cmd[-1]
+                    if mount == data_mount and outcome == "missing":
+                        return subprocess.CompletedProcess(cmd, 1, "", "volume unavailable")
+                    if mount == data_mount and outcome != "wrong_mount":
+                        used, avail, pct, mounted = 950, 50, 95, data_mount
+                    else:
+                        used, avail, pct, mounted = 290, 710, 29, "/"
+                    df = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                          f"/dev/test 1000 {used} {avail} {pct}% {mounted}\n")
+                    return subprocess.CompletedProcess(cmd, 0, df, "")
+
+                with mock.patch.object(sys, "platform", platform):
+                    disk = mf.collect_cycle_extras(runner=runner)["disk"]
+                self.assertEqual(disk_calls, [["df", "-Pk", target]])
+                self.assertEqual(disk["mount"], target)
+                self.assertEqual(disk["unverified"], expected_pct is None)
+                self.assertEqual(disk.get("used_pct"), expected_pct)
+
     def test_replay_four_overlapping_forecast_windows_without_summing(self):
         windows = [
             {"id": "4h-1410", "start": "2026-12-25T22:30:00Z", "end": "2026-12-26T02:30:00Z", "predicted_merges": 10, "lo": 5, "hi": 20, "actual_merges": 24, "named": [{"p": 0.9, "actual": True}, {"p": 0.1, "actual": False}]},

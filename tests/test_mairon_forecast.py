@@ -82,7 +82,8 @@ class ForecastInputsTests(unittest.TestCase):
 
         repos = ("red", "rerun", "pending", "empty", "partial", "auth", "timeout", "stale",
                  "moving", "pr_only", "not_success", "mixed", "foreign", "bad_ref", "ambiguous",
-                 "bad_state", "partial_flag")
+                 "bad_state", "partial_flag", "chained_failure", "dispatch_success", "mixed_scope",
+                 "direct_failure_with_indirect", "scheduled", "manual")
         rows = {
             "red": [run("red", workflow=10), run("red", workflow=11, conclusion="success")],
             "rerun": [run("rerun", attempt=1), run("rerun", attempt=2, conclusion="success")],
@@ -97,6 +98,14 @@ class ForecastInputsTests(unittest.TestCase):
             "ambiguous": [run("ambiguous"), run("ambiguous", conclusion="success")],
             "bad_state": [run("bad_state", status="completed", conclusion=None)],
             "partial_flag": [run("partial_flag")],
+            "chained_failure": [{**run("chained_failure"), "event": "workflow_run", "name": "Test Infra Retry"}],
+            "dispatch_success": [{**run("dispatch_success", conclusion="success"), "event": "repository_dispatch"}],
+            "mixed_scope": [run("mixed_scope", number=19, conclusion="success"),
+                            {**run("mixed_scope", number=20), "event": "workflow_run"}],
+            "direct_failure_with_indirect": [run("direct_failure_with_indirect", number=19),
+                            {**run("direct_failure_with_indirect", number=20, conclusion="success"), "event": "repository_dispatch"}],
+            "scheduled": [{**run("scheduled"), "event": "schedule"}],
+            "manual": [{**run("manual", conclusion="success"), "event": "workflow_dispatch"}],
             "mixed": [run("mixed", workflow=10, number=19, attempt=8), run("mixed", workflow=10, number=20, conclusion="success"),
                       run("mixed", workflow=11, number=21, conclusion="timed_out"),
                       run("mixed", workflow=12, number=22, status="in_progress", conclusion=None)],
@@ -123,7 +132,7 @@ class ForecastInputsTests(unittest.TestCase):
                 payload["incomplete_results"] = True
             return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
         result = mf.fetch_current_main_ci(repos, runner=runner)
-        self.assertEqual(result["failing_repos"], ["red", "mixed"])
+        self.assertEqual(result["failing_repos"], ["red", "mixed", "direct_failure_with_indirect", "scheduled"])
         by_repo = result["repos"]
         self.assertEqual([x["workflow_id"] for x in by_repo["red"]["failures"]], [10])
         self.assertEqual([x["workflow_id"] for x in by_repo["mixed"]["failures"]], [11])
@@ -132,6 +141,15 @@ class ForecastInputsTests(unittest.TestCase):
         self.assertEqual(by_repo["not_success"]["status"], "completed_non_success")
         self.assertEqual(by_repo["empty"]["status"], "no_runs")
         self.assertEqual(by_repo["pr_only"]["status"], "no_runs")
+        self.assertEqual(by_repo["manual"]["status"], "observed_success")
+        for repo in ("chained_failure", "dispatch_success", "mixed_scope", "direct_failure_with_indirect"):
+            self.assertTrue(by_repo[repo]["unverified"], repo)
+            self.assertEqual(by_repo[repo]["indirect_unverified_count"], 1, repo)
+        for repo in ("chained_failure", "dispatch_success", "mixed_scope"):
+            self.assertEqual(by_repo[repo]["status"], "unverified", repo)
+            self.assertEqual(by_repo[repo]["failures"], [], repo)
+        self.assertEqual(by_repo["mixed_scope"]["latest"][0]["event"], "push")
+        self.assertEqual(by_repo["direct_failure_with_indirect"]["failures"][0]["event"], "push")
         for repo in ("empty", "partial", "auth", "timeout", "stale", "moving", "pr_only",
                      "foreign", "bad_ref", "ambiguous", "bad_state", "partial_flag"):
             self.assertTrue(by_repo[repo]["unverified"], repo)

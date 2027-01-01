@@ -71,6 +71,91 @@ class ForecastInputsTests(unittest.TestCase):
                     self.assertEqual(disk["unverified"], outcome != "ok")
                     self.assertEqual(disk.get("used_pct"), pct if outcome == "ok" else None)
 
+    def test_current_main_ci_inputs_report_verified_failures_and_distinguish_unknown(self):
+        head = "a" * 40
+        old_head = "b" * 40
+        def run(repo, workflow=10, number=20, attempt=1, status="completed", conclusion="failure", **changes):
+            return dict(id=number * 10 + workflow, workflow_id=workflow, name="Shared name",
+                        run_number=number, run_attempt=attempt, head_sha=head, head_branch="main",
+                        head_repository={"full_name": f"jleechanorg/{repo}"}, event="push",
+                        status=status, conclusion=conclusion, **changes)
+
+        repos = ("red", "rerun", "pending", "empty", "partial", "auth", "timeout", "stale",
+                 "moving", "pr_only", "not_success", "mixed")
+        rows = {
+            "red": [run("red", workflow=10), run("red", workflow=11, conclusion="success")],
+            "rerun": [run("rerun", attempt=1), run("rerun", attempt=2, conclusion="success")],
+            "pending": [run("pending", attempt=1), run("pending", attempt=2, status="queued", conclusion=None)],
+            "empty": [],
+            "partial": [run("partial")],
+            "stale": [{**run("stale"), "head_sha": old_head}],
+            "moving": [run("moving")],
+            "pr_only": [{**run("pr_only"), "event": "pull_request"}],
+            "not_success": [run("not_success", conclusion="cancelled")],
+            "mixed": [run("mixed", workflow=10, number=19), run("mixed", workflow=10, number=20, conclusion="success"),
+                      run("mixed", workflow=11, number=21, conclusion="timed_out"),
+                      run("mixed", workflow=12, number=22, status="in_progress", conclusion=None)],
+        }
+        calls = []
+        refs = {}
+        def runner(cmd, **kwargs):
+            calls.append(cmd)
+            assert cmd[:2] == ["gh", "api"]
+            path = cmd[2]
+            repo = path.split("/")[2]
+            if path.endswith("/git/ref/heads/main"):
+                refs[repo] = refs.get(repo, 0) + 1
+                sha = old_head if repo == "moving" and refs[repo] == 2 else head
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"object": {"sha": sha}}), "")
+            self.assertEqual(path, f"repos/jleechanorg/{repo}/actions/runs?branch=main&head_sha={head}&per_page=100")
+            if repo == "auth":
+                return subprocess.CompletedProcess(cmd, 1, "", "fake credential error")
+            if repo == "timeout":
+                raise subprocess.TimeoutExpired(cmd, 20)
+            payload = {"total_count": len(rows[repo]) + (repo == "partial"), "workflow_runs": rows[repo]}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        result = mf.fetch_current_main_ci(repos, runner=runner)
+        self.assertEqual(result["failing_repos"], ["red", "mixed"])
+        by_repo = result["repos"]
+        self.assertEqual([x["workflow_id"] for x in by_repo["red"]["failures"]], [10])
+        self.assertEqual([x["workflow_id"] for x in by_repo["mixed"]["failures"]], [11])
+        self.assertEqual(by_repo["rerun"]["status"], "observed_success")
+        self.assertEqual(by_repo["pending"]["status"], "pending")
+        self.assertEqual(by_repo["not_success"]["status"], "completed_non_success")
+        self.assertEqual(by_repo["empty"]["status"], "no_runs")
+        self.assertEqual(by_repo["pr_only"]["status"], "no_runs")
+        for repo in ("empty", "partial", "auth", "timeout", "stale", "moving", "pr_only"):
+            self.assertTrue(by_repo[repo]["unverified"], repo)
+            self.assertEqual(by_repo[repo]["failures"], [], repo)
+        self.assertTrue(result["unverified"])
+        self.assertTrue(all(not any("fake credential" in str(v) for v in data.values()) for data in by_repo.values()))
+        self.assertEqual(sum("/actions/runs?" in cmd[2] for cmd in calls), len(repos))
+
+    def test_cycle_extras_include_current_main_ci_for_default_repos(self):
+        head = "a" * 40
+        df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 1000 290 710 29% /\n"
+        def runner(cmd, **kwargs):
+            if cmd[0] == "df":
+                return subprocess.CompletedProcess(cmd, 0, df, "")
+            path = cmd[2]
+            if path.endswith("/git/ref/heads/main"):
+                payload = {"object": {"sha": head}}
+            elif "/actions/runs?" in path:
+                repo = path.split("/")[2]
+                payload = {"total_count": 1, "workflow_runs": [{
+                    "id": 1, "workflow_id": 1, "run_number": 1, "run_attempt": 1, "name": "Main CI",
+                    "head_sha": head, "head_branch": "main", "head_repository": {"full_name": f"jleechanorg/{repo}"},
+                    "event": "push", "status": "completed", "conclusion": "failure" if repo == "worldai_2d" else "success"}]}
+            else:
+                payload = {"total_count": 0, "incomplete_results": False}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        with mock.patch.object(sys, "platform", "linux"):
+            result = mf.collect_cycle_extras(runner=runner)
+        self.assertEqual(result["main_ci"]["failing_repos"], ["worldai_2d"])
+        self.assertEqual(list(result["main_ci"]["repos"]), list(mf.DEFAULT_REPOS))
+        self.assertFalse(result["main_ci"]["unverified"])
+        self.assertEqual(result["disk"]["used_pct"], 29)
+
     def test_replay_four_overlapping_forecast_windows_without_summing(self):
         windows = [
             {"id": "4h-1410", "start": "2026-12-25T22:30:00Z", "end": "2026-12-26T02:30:00Z", "predicted_merges": 10, "lo": 5, "hi": 20, "actual_merges": 24, "named": [{"p": 0.9, "actual": True}, {"p": 0.1, "actual": False}]},

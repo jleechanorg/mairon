@@ -43,36 +43,33 @@ class ForecastInputsTests(unittest.TestCase):
 
     def test_collect_disk_headroom_uses_data_on_darwin_and_root_on_linux(self):
         data_mount = "/System/Volumes/Data"
-        for platform, outcome, target, expected_pct in (
-            ("darwin", "ok", data_mount, 95),
-            ("darwin", "missing", data_mount, None),
-            ("darwin", "wrong_mount", data_mount, None),
-            ("linux", "ok", "/", 29),
-        ):
-            with self.subTest(platform=platform, outcome=outcome):
-                disk_calls = []
+        for platform, target, pct in (("darwin", data_mount, 95), ("linux", "/", 29)):
+            for outcome in ("ok", "missing", "wrong_mount", "missing_mount_field"):
+                with self.subTest(platform=platform, outcome=outcome):
+                    disk_calls = []
 
-                def runner(cmd, **kwargs):
-                    if cmd[0] == "gh":
-                        return subprocess.CompletedProcess(cmd, 0, '{"total_count":0,"incomplete_results":false}', "")
-                    disk_calls.append(cmd)
-                    mount = cmd[-1]
-                    if mount == data_mount and outcome == "missing":
-                        return subprocess.CompletedProcess(cmd, 1, "", "volume unavailable")
-                    if mount == data_mount and outcome != "wrong_mount":
-                        used, avail, pct, mounted = 950, 50, 95, data_mount
-                    else:
-                        used, avail, pct, mounted = 290, 710, 29, "/"
-                    df = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
-                          f"/dev/test 1000 {used} {avail} {pct}% {mounted}\n")
-                    return subprocess.CompletedProcess(cmd, 0, df, "")
+                    def runner(cmd, **kwargs):
+                        if cmd[0] == "gh":
+                            return subprocess.CompletedProcess(cmd, 0, '{"total_count":0,"incomplete_results":false}', "")
+                        disk_calls.append(cmd)
+                        mount = cmd[-1]
+                        if outcome == "missing":
+                            return subprocess.CompletedProcess(cmd, 1, "", "volume unavailable")
+                        if outcome == "wrong_mount":
+                            mount = "/" if mount == data_mount else data_mount
+                        elif outcome == "missing_mount_field":
+                            mount = ""
+                        used = 950 if mount == data_mount else 290
+                        df = ("Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+                              f"/dev/test 1000 {used} {1000-used} {used//10}% {mount}\n")
+                        return subprocess.CompletedProcess(cmd, 0, df, "")
 
-                with mock.patch.object(sys, "platform", platform):
-                    disk = mf.collect_cycle_extras(runner=runner)["disk"]
-                self.assertEqual(disk_calls, [["df", "-Pk", target]])
-                self.assertEqual(disk["mount"], target)
-                self.assertEqual(disk["unverified"], expected_pct is None)
-                self.assertEqual(disk.get("used_pct"), expected_pct)
+                    with mock.patch.object(sys, "platform", platform):
+                        disk = mf.collect_cycle_extras(runner=runner)["disk"]
+                    self.assertEqual(disk_calls, [["df", "-Pk", target]])
+                    self.assertEqual(disk["mount"], target)
+                    self.assertEqual(disk["unverified"], outcome != "ok")
+                    self.assertEqual(disk.get("used_pct"), pct if outcome == "ok" else None)
 
     def test_replay_four_overlapping_forecast_windows_without_summing(self):
         windows = [

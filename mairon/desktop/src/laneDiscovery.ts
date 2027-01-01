@@ -45,7 +45,7 @@ function validLane(lane: unknown): lane is Lane {
   if (scope !== undefined && (!object(scope) || lane.id !== "instinct" || scope.lane !== "instinct" ||
         scope.revision !== revision || typeof revision !== "string" ||
         ["contract", "account", "conversation", "epoch", "pairingGeneration", "provenanceBinding"].some(key =>
-          typeof scope[key] !== "string" || !scope[key]))) return false;
+          typeof scope[key] !== "string" || !scope[key].trim()))) return false;
   return true;
 }
 

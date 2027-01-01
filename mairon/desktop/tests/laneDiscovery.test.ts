@@ -61,3 +61,44 @@ test("discovery rejects duplicate identities and malformed decision-driving fiel
     assert.throws(() => decodeLanes({lanes: [malformed]}), /Invalid destinations/);
   }
 });
+
+test("discovery rejects whitespace-only transcript_scope bindings, mismatched revisions, and boundary violations", () => {
+  const validScope = {
+    lane: "instinct", contract: "v1", account: "a", conversation: "c",
+    epoch: "e", pairingGeneration: "p", provenanceBinding: "b", revision: instinct.revision,
+  };
+  assert.deepEqual(decodeLanes({ lanes: [{ ...instinct, transcript_scope: validScope }] }),
+    [{ ...instinct, transcript_scope: validScope }]);
+
+  for (const field of ["contract", "account", "conversation", "epoch", "pairingGeneration", "provenanceBinding"]) {
+    assert.throws(() => decodeLanes({ lanes: [{ ...instinct, transcript_scope: { ...validScope, [field]: "   " } }] }),
+      /Invalid destinations/, `expected whitespace ${field} to be rejected`);
+  }
+
+  for (const malformed of [
+    { ...instinct, name: "   " },
+    { ...instinct, kind: "https" },
+    { ...instinct, id: "ext-1", kind: "imessage" },
+    { ...instinct, revision: "A".repeat(64) },
+    { ...instinct, revision: "a".repeat(63) },
+    { ...instinct, max_attachments: -1 },
+    { ...instinct, max_attachments: 1.5 },
+    { ...instinct, max_attachments: Number.NaN },
+    { ...instinct, attachment_kinds: "image" },
+    { ...instinct, external_history_verification: "archive-aware-v1" },
+    { id: "ext-1", name: "Ext", kind: "dot", online: true, external_history_verification: "unknown-v2" },
+    { id: "ext-1", name: "Ext", kind: "dot", online: true, revision: instinct.revision,
+      transcript_scope: { ...validScope, lane: "instinct" } },
+    { ...instinct, revision: undefined, transcript_scope: validScope },
+    { ...instinct, transcript_scope: { ...validScope, revision: "b".repeat(64) } },
+  ]) {
+    assert.throws(() => decodeLanes({ lanes: [malformed] }), /Invalid destinations/);
+  }
+
+  const extOk = { id: "ext-1", name: "Ext", kind: "dot", online: true,
+    max_attachments: 0, attachment_kinds: [], external_history_verification: "archive-aware-v1" };
+  assert.deepEqual(decodeLanes({ lanes: [extOk] }), [extOk]);
+  assert.deepEqual(decodeLanes({ lanes: [{ ...extOk, max_attachments: 20 }] }), [{ ...extOk, max_attachments: 20 }]);
+  assert.throws(() => decodeLanes(null), /Invalid destinations/);
+  assert.throws(() => decodeCompleteLanes({ scope: undefined, lanes: [instinct] }), /Invalid complete destinations/);
+});

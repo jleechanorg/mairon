@@ -170,7 +170,13 @@ if [ -f "$script_dir/mairon_forecast.py" ]; then
 elif [ -f "$repo/scripts/mairon_forecast.py" ]; then
   python3 "$repo/scripts/mairon_forecast.py" collect --p0 p0.snapshot.json --out inputs-extra.json 2>>inputs-extra.err || col_status="partial"
 else
-  df -k / > disk.txt 2>/dev/null || col_status="partial"
+  disk_path=/
+  if [ "$(uname -s)" = Darwin ]; then disk_path=/System/Volumes/Data; fi
+  if ! df -Pk "$disk_path" > disk.txt 2>/dev/null ||
+     ! awk -v mount="$disk_path" 'END { exit !(NR >= 2 && $NF == mount) }' disk.txt; then
+    printf 'disk UNVERIFIED (%s)\n' "$disk_path" > disk.txt
+    col_status="partial"
+  fi
 fi
 update_stages collection "$col_status"
 
@@ -179,7 +185,7 @@ if [ "$N" = "4" ] && [ "$mode" != "backfill" ]; then
   steer="4. POLL AND STEER local cmux agent surfaces now using the cmux-bulk-steer skill: two samples 20-30s apart, reconcile ownership with $repo/mairon/surface-owners.json (python3 $repo/scripts/mairon_owner.py), steer only the authorized owner of UNFINISHED work, ask idle surfaces \"DONE-NO-WORK or exact next action\". Apply $repo/mairon/SURFACE-DECISIONS.md: answer reversible/low-risk questions yourself with the recommended default and tell the surface; escalate to Jeffrey ONLY literal-approval items. Report per surface (workspace | surface | cli | model | state | reasoning-needed vs mechanical | action). Use sonnet for mechanical lanes; flag opus surfaces doing mechanical work (use $repo/scripts/cmux_set_model.py)."
 fi
 
-prompt="You are the Mairon ${N}-hour cycle analyst (coordinator tooling). Today is $(date '+%Y-%m-%d %H:%M %Z'). Mode: ${mode}. Inputs are in $run: audit.md (last ${N}h non-doc GitHub activity), surfaces (full cmux snapshot), p0.snapshot.json, inputs-extra.json (disk headroom, uncapped ready/draft PR backlog, renewal assumptions). Previous cycle report: ${prev:-none}.
+prompt="You are the Mairon ${N}-hour cycle analyst (coordinator tooling). Today is $(date '+%Y-%m-%d %H:%M %Z'). Mode: ${mode}. Inputs are in $run: audit.md (last ${N}h non-doc GitHub activity), surfaces (full cmux snapshot), p0.snapshot.json, inputs-extra.json (disk headroom, uncapped ready/draft PR backlog, renewal assumptions; if absent, disk.txt is a disk-only fallback and the other extras are unverified). Previous cycle report: ${prev:-none}.
 Do, in order:
 1. AUDIT the last ${N}h from audit.md and live gh readback (opened/merged PRs, main commits, CI, stuck gates). Re-pin live state before citing; never copy stale counts.
 2. SCORE the previous cycle's FORECAST_JSON (if any) against actuals: per prediction hit/miss/delta and root cause of each miss. Compare named decisions and aggregate predictions separately against the prior-window baseline; never sum overlapping windows.

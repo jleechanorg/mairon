@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import subprocess
+import sys
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -264,9 +265,14 @@ def collect_cycle_extras(p0_path: Path | None = None, *, now: datetime | None = 
             p0 = None
     merge_rates = fetch_recent_merge_rates(now=ts, runner=runner)
     r12 = (merge_rates["windows"].get("12h") or {}).get("rate_per_hour")
+    # macOS's sealed system root is not the writable Data volume.
+    disk_path = "/System/Volumes/Data" if sys.platform == "darwin" else "/"
+    disk = capture_disk_headroom(disk_path, runner=runner)
+    if sys.platform == "darwin" and not disk["unverified"] and disk["mount"] != disk_path:
+        disk = {"unverified": True, "error": "Data volume not mounted", "mount": disk_path}
     return {
         "collected_at": ts.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "disk": capture_disk_headroom("/", runner=runner),
+        "disk": disk,
         "pr_backlog": fetch_pr_backlog_counts(runner=runner),
         "recent_merge_rates": merge_rates,
         "prior_window_baseline": {"basis": "recent_12h_rate", "rate_per_hour": r12, "projected_4h": round(r12 * 4, 1) if r12 is not None else None, "projected_12h": round(r12 * 12, 1) if r12 is not None else None},

@@ -112,3 +112,22 @@ test("upgrade keeps a bounded cohort and never trusts external targets from stor
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+test("loadComposer ignores array storage values for root, drafts, and quotes", async () => {
+  const { loadComposer } = await import("../src/chatState.ts");
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const run = (raw: string) => {
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+      getItem: (key: string) => (key === "mairon.desktop.composer.v1" ? raw : null),
+      setItem: () => {},
+    } });
+    return loadComposer({});
+  };
+  try {
+    assert.deepEqual(run(JSON.stringify([{ text: "bad" }])), { drafts: {}, quotes: {} });
+    assert.deepEqual(run(JSON.stringify({ drafts: [{ text: "bad" }], quotes: [{ text: "bad" }] })), { drafts: {}, quotes: {} });
+  } finally {
+    if (saved) Object.defineProperty(globalThis, "localStorage", saved);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});

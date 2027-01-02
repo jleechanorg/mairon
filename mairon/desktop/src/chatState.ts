@@ -82,11 +82,11 @@ export function loadComposer(turns: Record<string, ChatTurn[]>): ComposerState {
     const value: unknown = JSON.parse(
       localStorage.getItem(COMPOSER_KEY) ?? "{}",
     );
-    if (!value || typeof value !== "object") return { drafts: {}, quotes: {} };
+    if (!value || typeof value !== "object" || Array.isArray(value)) return { drafts: {}, quotes: {} };
     const candidate = value as Partial<ComposerState>;
-    const drafts = candidate.drafts && typeof candidate.drafts === "object"
+    const drafts = candidate.drafts && typeof candidate.drafts === "object" && !Array.isArray(candidate.drafts)
       ? { ...candidate.drafts } : {};
-    const quotes = candidate.quotes && typeof candidate.quotes === "object"
+    const quotes = candidate.quotes && typeof candidate.quotes === "object" && !Array.isArray(candidate.quotes)
       ? { ...candidate.quotes } : {};
     for (const [lane, draft] of Object.entries(drafts)) {
       if (!draft?.sendingTurnId) continue;

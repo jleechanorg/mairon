@@ -112,8 +112,7 @@ def invoke(account, message, limit, attachment_path=None):
             require(False, result["error"])
         if message is not None:
             require(result.get("sent") is True, "SEND_UNVERIFIED")
-            if result.get("attachmentMode") == "upload":
-                # No sent-attachment markup has been verified yet, so delivery is never claimed.
+            if result.get("attachmentMode") == "upload" and result.get("attachmentReceipt") is not True:
                 with intent.open("a") as file:
                     file.write("text_sent_attachment_unverified\n")
                 require(False, "ATTACHMENT_UNVERIFIED")

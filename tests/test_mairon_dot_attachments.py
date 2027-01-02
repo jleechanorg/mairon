@@ -89,7 +89,7 @@ const fileInputs = Array.from({length: test.fileInputCount ?? 1}, () => ({
 const render=nodes=>nodes.filter(n=>!n.hidden&&n.style?.visibility!=="hidden")
   .map(n=>n.text).filter(Boolean).join("\\n");
 const document={
-  execCommand:c=>{if(c==="delete") editor.innerText="";},
+  execCommand:c=>{if(c==="delete" && !test.stuckText) editor.innerText="";},
   body:{get innerText(){return render([
     {text:body},
     {text:editor.innerText,style:editor.style},
@@ -298,6 +298,19 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_SIGNED_URL_EXPIRED$"):
             self.run_invoke(signed_url=make_v4_url(), expireAfterTyping=True)
         self.assertEqual((self.effects[0], self.effects[5]), (0, ""))
+
+    def test_failed_clear_of_typed_text_is_reported(self):
+        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_DRAFT_CLEAR_FAILED$"):
+            self.run_invoke(signed_url=make_v4_url(), expireAfterTyping=True, stuckText=True)
+        self.assertEqual(self.effects[0], 0)
+
+    def test_older_link_draft_is_never_auto_sent(self):
+        for draft in ("old\n\nAttachment (private signed GCS link):\nx", "see " + make_v4_url()):
+            for kwargs in (dict(), dict(signed_url=make_v4_url(path="/b/new.png"))):
+                with self.subTest(draft=draft[:12], link=bool(kwargs)):
+                    with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_STALE_LINK_DRAFT$"):
+                        self.run_invoke(draft=draft, **kwargs)
+                    self.assertEqual((self.effects[0], self.effects[5]), (0, draft))
 
     def test_chip_not_proven_ours_is_left_alone_and_blocks_fallback(self):
         with TemporaryDirectory() as tmp:

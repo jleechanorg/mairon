@@ -41,7 +41,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       stage = action.toUpperCase();
       if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted && action !== "receipt"};
       if (onSubmit) onSubmit();
-      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners, deadline, typed}) => {
+      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners, deadline}) => {
         const here = location.href;
         if (pinned && here !== pinned) return {error:"DESTINATION"};
         if (here !== url && !/^https:\/\/chatgpt\.com\/dots\/[a-f0-9-]{36}~[a-f0-9]{32}$/.test(here))
@@ -87,6 +87,11 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
           own.forEach(b => b.click());
           return {left:chips.length, mine:own.length};
         }
+        if (action === "clear_typed") {
+          if (draft === target) { editor.focus({preventScroll:true}); document.execCommand("selectAll"); document.execCommand("delete"); }
+          return {ok:true};
+        }
+        if (action === "clear_check") return {empty:!draft};
         const editorRich = !!editor.querySelector("img,video,[contenteditable=false]");
         const rich = editorRich || chips.join("\n") !== attached.join("\n");
         if (action === "read") return {text:history.slice(-limit), destination:here};
@@ -107,15 +112,12 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
           if (rich || draft !== target || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
           const late = deadline && Date.now() > deadline ? "SIGNED_URL_EXPIRED"
             : attached.length && (own.length !== 1 || document.querySelector(busySelector)) ? "ATTACH_NOT_READY" : null;
-          if (late) {
-            if (typed) { editor.focus({preventScroll:true}); document.execCommand("selectAll"); document.execCommand("delete"); }
-            return {error:late};
-          }
+          if (late) return {error:late};
           buttons[0].click();
           return {preCount:nonEd(target)};
         }
         return {sent:!draft && !editorRich && !chips.length && nonEd(target) > preCount};
-      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : null, banners: attachment?.banners ?? 0, typed, deadline: attachmentMode?.startsWith("signed") ? started + attachment.fallbackMs : 0});
+      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : null, banners: attachment?.banners ?? 0, deadline: attachmentMode?.startsWith("signed") ? started + attachment.fallbackMs : 0});
       await unchanged();
       return state;
     };
@@ -132,6 +134,8 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
     const plan = await inspect("classify", effectiveMessage);
     if (plan.error) return result({...plan,unsent:true,...(attachmentMode ? {attachmentMode} : {})});
     let msgPreCount = plan.preMsgCount;
+    if (plan.mode === "different" && /private signed GCS link|[?&](X-Goog-)?Signature=/i.test(plan.draft))
+      return result({error:"STALE_LINK_DRAFT",unsent:true,...(attachmentMode ? {attachmentMode} : {})});
     if (plan.mode === "different") {
       const sentDraft = await inspect("submit", plan.draft, 0, () => { draftSubmitted = true; });
       if (sentDraft.error) {
@@ -194,6 +198,11 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
     }
     const submitted = await inspect("submit", effectiveMessage);
     if (submitted.error) {
+      if (typed && attachmentMode) {
+        await inspect("clear_typed");
+        await sleep(500);
+        if ((await inspect("clear_check")).empty !== true) submitted.error = "DRAFT_CLEAR_FAILED";
+      }
       await clearAttached();
       return result({...submitted,unsent:!draftSubmitted,draftSubmitted,...(attachmentMode ? {attachmentMode} : {})});
     }

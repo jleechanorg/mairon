@@ -378,3 +378,18 @@ test("saved app follows one accepted reply with at most two long status reads", 
   assert.equal(await waitForAppReply(id, revision, async () => ({id, revision:"wrong", state:"replied"}), () => true), false);
   assert.equal(await waitForAppReply(id, revision, async () => { throw Error("inactive called status") }, () => false), false);
 });
+
+test("parseThreadPage drops negative attachment sizes", () => {
+  const row = (guid: string, size: number) => ({
+    ...golden.items[0],
+    guid,
+    attachments: [{ id: "att-1", kind: "file", size }],
+  });
+  const parsed = parseThreadPage({
+    ...golden,
+    items: [row("g-neg", -1), row("g-zero", 0), row("g-pos", 42)],
+  });
+  assert.equal(parsed.items[0].attachments[0].size, undefined);
+  assert.equal(parsed.items[1].attachments[0].size, 0);
+  assert.equal(parsed.items[2].attachments[0].size, 42);
+});

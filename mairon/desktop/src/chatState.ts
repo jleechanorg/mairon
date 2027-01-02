@@ -421,7 +421,7 @@ function parseItem(raw: unknown): ThreadItem {
         name: typeof attachment.name === "string" ? attachment.name : undefined,
         mime: typeof attachment.mime === "string" ? attachment.mime : undefined,
         size:
-          typeof attachment.size === "number" && Number.isSafeInteger(attachment.size)
+          typeof attachment.size === "number" && Number.isSafeInteger(attachment.size) && attachment.size >= 0
             ? attachment.size
             : undefined,
       };

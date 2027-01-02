@@ -72,7 +72,7 @@ const integer = (value: unknown): value is number =>
 export function decodeCard(value: unknown): Card {
   if (!object(value) || typeof value.repository !== "string" ||
       typeof value.title !== "string" || typeof value.head !== "string" ||
-      typeof value.url !== "string" || !integer(value.number) ||
+      typeof value.url !== "string" || !integer(value.number) || value.number <= 0 ||
       typeof value.decisions !== "boolean" || typeof value.workflow !== "string" ||
       !strings(value.evidence) ||
       (value.needsDecision != null && typeof value.needsDecision !== "boolean") ||
@@ -114,7 +114,7 @@ export function decodeCard(value: unknown): Card {
 export function decodeSnapshot(value: unknown): Snapshot {
   if (!object(value) || !Array.isArray(value.cards) ||
       !Array.isArray(value.history) || !value.history.every((item) =>
-        object(item) && typeof item.repository === "string" && integer(item.number) &&
+        object(item) && typeof item.repository === "string" && integer(item.number) && item.number > 0 &&
         typeof item.head === "string" && typeof item.action === "string" && integer(item.at)) || !strings(value.errors))
     throw new Error("Invalid review snapshot");
   return { cards: value.cards.map(decodeCard), history: value.history as Decision[], errors: value.errors };

@@ -180,3 +180,13 @@ test("historic drawer fallback cannot expose stale proof or decision authority",
   assert.equal(reviewFacts(fresh.card, fresh.current).proof, "Evidence supplied · see review details");
   assert.equal(reviewFacts(fresh.card, fresh.current).decision, "Decision requested");
 });
+
+test("decodeCard and decodeSnapshot reject non-positive card and history numbers", () => {
+  for (const badNum of [0, -1, -42, 1.5]) {
+    assert.throws(() => decodeCard({ ...legacy, number: badNum }), /Invalid review card/);
+    assert.throws(
+      () => decodeSnapshot({ cards: [], history: [{ repository: "example/project", number: badNum, head: "a".repeat(40), action: "approve", at: 1 }], errors: [] }),
+      /Invalid review snapshot/,
+    );
+  }
+});

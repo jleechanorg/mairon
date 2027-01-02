@@ -1105,7 +1105,12 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
   assert.equal(receipt.approvalReason, "button_not_cleared");
 });
 
-for (const [failure, reason] of [["no_aside", "no_aside"], ["skeleton", "activity_loading"], ["busy", "activity_loading"], ["stop", "no_earlier_hdr"], ["pill", "no_earlier_hdr"]]) {
+const scanFailures = [
+  ["no_aside", "no_aside"], ["blank", "no_gemini_text"], ["replaced", "no_gemini_text"],
+  ["skeleton", "activity_loading"], ["busy", "activity_loading"], ["root_skeleton", "activity_loading"], ["root_busy", "activity_loading"],
+  ["stop", "no_earlier_hdr"], ["pill", "no_earlier_hdr"], ["no_standing_by", "no_earlier_hdr"],
+];
+for (const [failure, reason] of scanFailures) {
 for (const phase of ["initial", "before click", "after confirmation"]) {
   test(`approval scan failure ${failure} ${phase} reports unknown progress`, async () => {
     const afterConfirm = phase === "after confirmation";
@@ -1121,13 +1126,17 @@ for (const phase of ["initial", "before click", "after confirmation"]) {
         asideReads += 1;
         if (afterConfirm ? allowBtn.clicked : asideReads === (phase === "initial" ? 3 : 4)) {
           if (failure === "no_aside") return null;
-          const panel = new FakeElement("aside", { text: "Gemini Standing by" });
+          const text = failure === "blank" ? "" : failure === "replaced" ? "Unrelated activity" : failure === "no_standing_by" ? "Gemini" : "Gemini Standing by";
+          const attrs = failure === "root_skeleton" ? { "data-testid": "vega-activity-panel-skeleton" } : failure === "root_busy" ? { "aria-busy": "true" } : {};
+          const panel = new FakeElement("aside", { text, attrs });
           if (failure === "skeleton" || failure === "busy") {
             const attrs = failure === "skeleton" ? { "data-testid": "vega-activity-panel-skeleton" } : { "aria-busy": "true" };
             panel.appendChild(new FakeElement("div", { attrs }));
             panel.appendChild(new FakeElement("h3", { text: "Earlier" }));
-          } else {
+          } else if (failure === "stop" || failure === "pill") {
             panel.appendChild(new FakeElement("button", failure === "stop" ? { attrs: { "aria-label": "Stop Card A" } } : { text: "Needs approval" }));
+          } else if (["replaced", "root_skeleton", "root_busy"].includes(failure)) {
+            panel.appendChild(new FakeElement("h3", { text: "Earlier" }));
           }
           return panel;
         }

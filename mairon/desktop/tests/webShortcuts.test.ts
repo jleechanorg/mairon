@@ -49,3 +49,12 @@ test("loading saved shortcuts does not drop entries beyond the first twenty", ()
   saveWebShortcuts(storage, saved);
   assert.deepEqual(loadWebShortcuts(storage), saved);
 });
+
+test("browser shortcuts reject dot-only hostnames and control/oversized labels", () => {
+  for (const href of ["https://./", "https://../", "https://.../path"]) {
+    assert.equal(webShortcut("Fixture", href), null, href);
+  }
+  assert.equal(webShortcut("bad\nname", "https://example.invalid/"), null);
+  assert.equal(webShortcut("x".repeat(61), "https://example.invalid/"), null);
+  assert.equal(webShortcut("x".repeat(60), "https://example.invalid/")?.name.length, 60);
+});

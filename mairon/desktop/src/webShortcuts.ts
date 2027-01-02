@@ -12,7 +12,7 @@ export function webShortcut(name: string, address: string): WebShortcut | null {
       /[\s\x00-\x1f\x7f\\?#]/u.test(value)) return null;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || !url.hostname || url.username || url.password) return null;
+    if (url.protocol !== "https:" || !url.hostname || /^\.+$/.test(url.hostname) || url.username || url.password) return null;
     return { name: label, href: url.href };
   } catch {
     return null;

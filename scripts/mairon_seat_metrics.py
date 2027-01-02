@@ -6,7 +6,7 @@ Gemini and cloud agent seats using receipt JSONL logs.
 
 Seat Classification (`classify_seat(last_receipt, now)`):
     Returns one of:
-      - ``UNVERIFIED``: missing receipt, ``action == "unverified"``, ``active is None``,
+      - ``UNVERIFIED``: missing receipt, unverified action or approval scan, ``active is None``,
         or invalid/missing ``time``.
       - ``DEGRADED``: latest verified read is stale (``now - time > 90 min``) or
         carries an ``err`` field.
@@ -131,6 +131,10 @@ def _extract_valid_artifacts(receipt: dict[str, Any]) -> list[tuple[str, str]]:
     return found
 
 
+def _has_unverified_action(receipt: dict[str, Any]) -> bool:
+    return "unverified" in (receipt.get("action"), receipt.get("approvalAction"))
+
+
 def classify_seat(
     last_receipt: dict[str, Any] | None,
     now: datetime | str | None = None,
@@ -138,7 +142,7 @@ def classify_seat(
     """Classify a single seat from its latest receipt into one of 5 states."""
     if not isinstance(last_receipt, dict) or not last_receipt:
         return "UNVERIFIED"
-    if last_receipt.get("action") == "unverified":
+    if _has_unverified_action(last_receipt):
         return "UNVERIFIED"
 
     active_val = _as_non_bool_int(last_receipt.get("active"))
@@ -208,7 +212,7 @@ def output_per_slot_hour(
         active_val = _as_non_bool_int(entry.get("active"))
         err = entry.get("err")
         has_err = bool(err.strip()) if isinstance(err, str) else bool(err)
-        if entry.get("action") == "unverified" or active_val is None or active_val < 0 or has_err:
+        if _has_unverified_action(entry) or active_val is None or active_val < 0 or has_err:
             unverified_count += 1
             continue
 

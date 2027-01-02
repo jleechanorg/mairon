@@ -54,7 +54,7 @@ TAB_ATTACH = """
 const test = JSON.parse(process.env.CASE);
 const url = "https://chatgpt.com/dots/home";
 let body = test.body ?? "history", clicks=0, injects=0, reads=0;
-const sentTexts = [], sentChips = [], receipts = [];
+const sentTexts = [], sentChips = [];
 const node=name=>{const attrs={"aria-label":"Remove "+name};return {name,
   getAttribute:k=>attrs[k]??null, setAttribute:(k,v)=>{attrs[k]=v},
   click(){if(!test.stuckChips) chips=chips.filter(c=>c!==this)}}};
@@ -66,7 +66,6 @@ const button={getClientRects:()=>[1],click(){
   clicks++;
   sentTexts.push(editor.innerText);
   sentChips.push(chips.map(c=>c.name));
-  if(!test.dropAttachment) receipts.push(...chips.map(c=>({children:[],textContent:c.name,getAttribute:()=>null,closest:()=>null})));
   body+="\\n"+editor.innerText;
   editor.innerText="";
   chips=[];
@@ -90,6 +89,7 @@ const fileInputs = Array.from({length: test.fileInputCount ?? 1}, () => ({
 const render=nodes=>nodes.filter(n=>!n.hidden&&n.style?.visibility!=="hidden")
   .map(n=>n.text).filter(Boolean).join("\\n");
 const document={
+  execCommand:c=>{if(c==="delete") editor.innerText="";},
   body:{get innerText(){return render([
     {text:body},
     {text:editor.innerText,style:editor.style},
@@ -104,7 +104,6 @@ const document={
   querySelectorAll:s=>{
     if(s.startsWith("button")) return [button];
     if(s.startsWith("[data-composer-attachments]")) return [...chips];
-    if(s==="body *") return receipts;
     if(s.includes('data-role="file-input"')) return fileInputs;
     return [editor];
   }};
@@ -113,7 +112,8 @@ const listBrowserTabs=async()=>[{url,active:false,focusedWindow:false,targetId:"
 const sleep=async()=>{};
 const attachBrowserTab=async()=>({
   evaluate:(fn,args)=>fn(args),
-  keyboard:{insertText:async text=>{editor.innerText=text;}}});
+  keyboard:{insertText:async text=>{editor.innerText=text;
+    if(test.expireAfterTyping){const now=Date.now; Date.now=()=>now()+1e10;}}}});
 const openTab=async()=>({evaluate:(fn,args)=>fn(args)});
 """
 
@@ -239,7 +239,7 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 ["node", "--input-type=module", "-"],
                 input=TAB_ATTACH
                 + script
-                + "console.log(JSON.stringify([clicks,injects,sentTexts,sentChips,chips.map(c=>c.name)]))",
+                + "console.log(JSON.stringify([clicks,injects,sentTexts,sentChips,chips.map(c=>c.name),editor.innerText]))",
                 capture_output=True,
                 text=True,
                 check=True,
@@ -274,41 +274,41 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 now=NOW,
             )
 
-    def test_upload_confirmed_by_chip_even_though_input_is_cleared(self):
+    def assert_unverified_upload(self, **kwargs):
+        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACHMENT_UNVERIFIED$"):
+            self.run_invoke(**kwargs)
+        self.assertEqual(self.captured_result["attachmentMode"], "upload")
+
+    def test_upload_is_sent_but_delivery_is_never_claimed(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            out = self.run_invoke(attach_file=f, signed_url=make_v4_url())
-            self.assertEqual(out, "DOT_SENT_VERIFIED")
-            self.assertEqual(self.captured_result["attachmentMode"], "upload")
+            self.assert_unverified_upload(attach_file=f, signed_url=make_v4_url())
             self.assertEqual(self.effects[:4], [1, 1, ["check artifact"], [["ok.png"]]])
 
-    def test_dropped_attachment_is_not_reported_as_delivered(self):
-        with TemporaryDirectory() as tmp:
-            f = Path(tmp) / "ok.png"
-            f.write_bytes(b"img")
-            with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACHMENT_UNVERIFIED$"):
-                self.run_invoke(attach_file=f, dropAttachment=True)
-            self.assertEqual(self.effects[0], 1)
-
-    def test_upload_that_turns_busy_before_the_click_is_not_sent(self):
+    def test_upload_that_turns_busy_before_the_click_is_not_sent_or_left_typed(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
             with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACH_NOT_READY$"):
                 self.run_invoke(attach_file=f, busyAtClick=True)
-            self.assertEqual(self.effects[0], 0)
+            self.assertEqual((self.effects[0], self.effects[5]), (0, ""))
+
+    def test_link_that_expires_before_the_click_is_not_sent_or_left_typed(self):
+        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_SIGNED_URL_EXPIRED$"):
+            self.run_invoke(signed_url=make_v4_url(), expireAfterTyping=True)
+        self.assertEqual((self.effects[0], self.effects[5]), (0, ""))
 
     def test_chip_not_proven_ours_is_left_alone_and_blocks_fallback(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            for case, left in [
-                (dict(foreignChip="theirs.pdf"), ["theirs.pdf"]),
-                (dict(lateChip=True), ["ok.png"]),
+            for code, case, left in [
+                ("ATTACH_CLEANUP", dict(foreignChip="theirs.pdf"), ["theirs.pdf"]),
+                ("ATTACH_OWNERSHIP_UNPROVEN", dict(lateChip=True), ["ok.png"]),
             ]:
                 with self.subTest(case=case):
-                    with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACH_CLEANUP$"):
+                    with self.assertRaisesRegex(SystemExit, f"^DOT_ASIDE_{code}$"):
                         self.run_invoke(attach_file=f, signed_url=make_v4_url(), **case)
                     self.assertEqual(self.effects[0], 0)
                     self.assertEqual(self.effects[4], left)
@@ -321,15 +321,13 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            out = self.run_invoke(attach_file=f, body=att.ATTACHMENT_SIZE_ERROR_TEXT + "\nhistory")
-            self.assertEqual(out, "DOT_SENT_VERIFIED")
-            self.assertEqual(self.captured_result["attachmentMode"], "upload")
+            self.assert_unverified_upload(attach_file=f, body=att.ATTACHMENT_SIZE_ERROR_TEXT + "\nhistory")
 
     def test_existing_text_draft_is_sent_without_the_attachment(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            self.run_invoke(attach_file=f, draft="older draft")
+            self.assert_unverified_upload(attach_file=f, draft="older draft")
             self.assertEqual(self.effects[2], ["older draft", "check artifact"])
             self.assertEqual(self.effects[3], [[], ["ok.png"]])
 

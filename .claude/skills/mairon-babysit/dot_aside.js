@@ -10,6 +10,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
   let attachmentMode = null;
   let effectiveMessage = message;
   let attached = [];
+  let typed = false;
   let clearAttached = async () => {};
   const started = Date.now();
   const token = String(started) + "-" + String(Math.random()).slice(2);
@@ -40,7 +41,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       stage = action.toUpperCase();
       if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted && action !== "receipt"};
       if (onSubmit) onSubmit();
-      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners}) => {
+      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners, deadline, typed}) => {
         const here = location.href;
         if (pinned && here !== pinned) return {error:"DESTINATION"};
         if (here !== url && !/^https:\/\/chatgpt\.com\/dots\/[a-f0-9-]{36}~[a-f0-9]{32}$/.test(here))
@@ -61,11 +62,6 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
         const chipButtons = [...document.querySelectorAll(chipSelector)];
         const chips = chipButtons.map(b => b.getAttribute("aria-label").slice(7));
         const own = chipButtons.filter(b => b.getAttribute("data-mairon-attempt") === token);
-        const rendered = name => [...document.querySelectorAll("body *")].filter(e =>
-          !e.closest("[contenteditable],[data-composer-surface-variant],[data-fitted-message-text],[data-markdown-copy]") &&
-          (["alt","aria-label","title"].some(a => e.getAttribute(a) === name) ||
-            (!e.children.length && e.textContent.trim() === name))).length;
-        if (action === "attach_receipt") return {count:rendered(file)};
         if (action === "attach_inject") {
           const inputs = [...document.querySelectorAll(fileInput)];
           if (inputs.length === 0) return {error:"ATTACH_INPUT_MISSING"};
@@ -84,7 +80,8 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
         }
         if (action === "attach_verify") {
           if (occ(full, sizeBanner) > banners) return {error:"ATTACH_SIZE_ERROR"};
-          return {ready:!document.querySelector(busySelector) && chips.length === 1 && own.length === 1 && chips[0] === attached[0]};
+          const named = chips.length === 1 && chips[0] === attached[0];
+          return {ready:named && own.length === 1 && !document.querySelector(busySelector), unproven:named && own.length === 0};
         }
         if (action === "attach_clear") {
           own.forEach(b => b.click());
@@ -108,13 +105,17 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
           const buttons = [...document.querySelectorAll('button[aria-label="Send"]')]
             .filter(b => b.getClientRects().length && !b.disabled);
           if (rich || draft !== target || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
-          if (attached.length && (own.length !== 1 || document.querySelector(busySelector))) return {error:"ATTACH_NOT_READY"};
-          const attachmentsBefore = attached.length ? rendered(attached[0]) : 0;
+          const late = deadline && Date.now() > deadline ? "SIGNED_URL_EXPIRED"
+            : attached.length && (own.length !== 1 || document.querySelector(busySelector)) ? "ATTACH_NOT_READY" : null;
+          if (late) {
+            if (typed) { editor.focus({preventScroll:true}); document.execCommand("selectAll"); document.execCommand("delete"); }
+            return {error:late};
+          }
           buttons[0].click();
-          return {preCount:nonEd(target), attachmentsBefore};
+          return {preCount:nonEd(target)};
         }
         return {sent:!draft && !editorRich && !chips.length && nonEd(target) > preCount};
-      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : action === "attach_receipt" ? attachment.name : null, banners: attachment?.banners ?? 0});
+      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : null, banners: attachment?.banners ?? 0, typed, deadline: attachmentMode?.startsWith("signed") ? started + attachment.fallbackMs : 0});
       await unchanged();
       return state;
     };
@@ -157,18 +158,19 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       if (!attachErr) {
         attachment.banners = injected.banners;
         attached = [attachment.name];
-        for (let i=0, ready=0; ready < 2 && !attachErr; i++) {
-          if (i === 80) { attachErr = "ATTACH_UNCONFIRMED"; break; }
+        for (let i=0, ready=0, unproven=false; ready < 2 && !attachErr; i++) {
+          if (i === 80) { attachErr = unproven ? "ATTACH_OWNERSHIP_UNPROVEN" : "ATTACH_UNCONFIRMED"; break; }
           await sleep(500);
           const state = await inspect("attach_verify");
           attachErr = state.error || null;
           ready = state.ready ? ready + 1 : 0;
+          unproven = !!state.unproven;
         }
       }
       if (attachErr === "FOCUS_CHANGED") fail("FOCUS_CHANGED");
       if (attachErr) {
         if (!injected.error && !(await clearAttached()))
-          return result({error:"ATTACH_CLEANUP",unsent:!draftSubmitted,draftSubmitted});
+          return result({error:attachErr === "ATTACH_OWNERSHIP_UNPROVEN" ? attachErr : "ATTACH_CLEANUP",unsent:!draftSubmitted,draftSubmitted});
         attached = [];
         if (!attachment.fallbackText || injected.error === "ATTACH_STALE" || plan.mode === "same")
           return result({error:attachErr,unsent:!draftSubmitted,draftSubmitted});
@@ -188,6 +190,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       }
       stage = "INSERT";
       await tab.keyboard.insertText(effectiveMessage);
+      typed = true;
     }
     const submitted = await inspect("submit", effectiveMessage);
     if (submitted.error) {
@@ -196,14 +199,6 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
     }
     await sleep(2500);
     const receipt = await inspect("receipt", effectiveMessage, submitted.preCount);
-    if (attachmentMode === "upload" && receipt.sent === true) {
-      receipt.attachmentReceipt = false;
-      for (let i=0; i < 10 && !receipt.attachmentReceipt; i++) {
-        if (i) await sleep(1000);
-        const seen = await inspect("attach_receipt");
-        receipt.attachmentReceipt = !seen.error && seen.count > submitted.attachmentsBefore;
-      }
-    }
     result({...receipt,draftMode:plan.mode,draftSubmitted,...(attachmentMode ? {attachmentMode} : {})});
   } catch (e) {
     const code = ["AMBIGUOUS_TAB","FOREGROUND","FOCUS_CHANGED"].includes(e.message) ? e.message : stage + "_FAILED";

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Account-bound Dot CLI for Mairon heartbeats and one-shot worker dispatch."""
 import argparse
+import base64
 import fcntl
 import hashlib
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -85,7 +87,13 @@ def invoke(account, message, limit, attachment_path=None, signed_url_file=None, 
         js_attachment = None
         intent_suffix = ""
         if plan is not None:
-            js_attachment = {"path": plan["path"], "fallbackText": plan["fallbackText"]}
+            js_attachment = {"fallbackText": plan["fallbackText"]}
+            if plan["path"]:
+                # Bytes are injected in the page: Aside setInputFiles rejects outside paths (orch-ff24).
+                js_attachment.update(
+                    name=plan["name"],
+                    type=mimetypes.guess_type(plan["name"])[0] or "application/octet-stream",
+                    base64=base64.b64encode(Path(plan["path"]).read_bytes()).decode("ascii"))
             intent_suffix = json.dumps([plan["mode"], plan.get("sha256"), plan.get("signedMeta", {}).get("path") if plan.get("signedMeta") else None])
         params_dict = dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit)
         if js_attachment is not None:

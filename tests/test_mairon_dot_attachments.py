@@ -53,50 +53,59 @@ def make_v2_url(*, expires=int(NOW + 900), host="storage.googleapis.com"):
 TAB_ATTACH = """
 const test = JSON.parse(process.env.CASE);
 const url = "https://chatgpt.com/dots/home";
-let body = test.body ?? "history", clicks=0, inserts=0, focus=false, setFileCalls=0, plusClicks=0;
-const sentTexts = [];
+let body = test.body ?? "history", clicks=0, injects=0, reads=0;
+const sentTexts = [], sentChips = [];
+let chips = [...(test.staleChips ?? [])], uploading = false;
 const editor={innerText:test.draft||"",style:{visibility:""},getClientRects:()=>[1],
   querySelector:()=>test.rich?{}:null,
   focus(){document.activeElement=editor}};
+const chip=name=>({getAttribute:()=>"Remove "+name,
+  click(){if(!test.stuckChips) chips=chips.filter(c=>c!==name)}});
 const button={getClientRects:()=>[1],click(){
   clicks++;
-  const txt=editor.innerText;
-  sentTexts.push(txt);
-  body+="\\n"+txt;
+  sentTexts.push(editor.innerText);
+  sentChips.push([...chips]);
+  body+="\\n"+editor.innerText;
   editor.innerText="";
+  chips=[];
 }};
+globalThis.DataTransfer=class{constructor(){this.files=[];this.items={add:f=>this.files.push(f)}}};
+globalThis.Event=class{constructor(type){this.type=type}};
 const fileInputs = Array.from({length: test.fileInputCount ?? 1}, () => ({
   files: [],
-  setAttribute(){},
+  dispatchEvent(){
+    injects++;
+    if(test.attachThrow) throw new Error("page rejected file");
+    if(test.attachBanner) body+="\\n"+test.attachBanner;
+    else if(!test.ignoreFile) { chips.push(this.files[0].name); uploading=true; }
+    this.files=[];
+  },
 }));
 const render=nodes=>nodes.filter(n=>!n.hidden&&n.style?.visibility!=="hidden")
   .map(n=>n.text).filter(Boolean).join("\\n");
 const document={
   body:{get innerText(){return render([
     {text:body},
-    {text:test.banner||""},
     {text:editor.innerText,style:editor.style},
     {text:"worker"},
   ])}},
+  querySelector:s=>{
+    if(!uploading || !s.includes("[data-loading-indicator]")) return null;
+    if(!test.neverFinishes && ++reads > 1) uploading=false;
+    return uploading ? {} : null;
+  },
   querySelectorAll:s=>{
     if(s.startsWith("button")) return [button];
+    if(s.startsWith("[data-composer-attachments]")) return chips.map(chip);
     if(s.includes('data-role="file-input"')) return fileInputs;
     return [editor];
   }};
 const location={href:url};
-const listBrowserTabs=async()=>[{url,active:focus,focusedWindow:focus,targetId:"test"}];
+const listBrowserTabs=async()=>[{url,active:false,focusedWindow:false,targetId:"test"}];
 const sleep=async()=>{};
 const attachBrowserTab=async()=>({
   evaluate:(fn,args)=>fn(args),
-  ...(test.noSetInputFiles ? {} : {
-    setInputFiles: async (selector, filePath) => {
-      setFileCalls++;
-      if(test.attachThrow) throw new Error("native chooser blocked");
-      if(test.attachBanner) test.banner = test.attachBanner;
-      if(!test.leaveEmptyFiles) fileInputs[0].files = [{name: filePath}];
-    }
-  }),
-  keyboard:{insertText:async text=>{inserts++;editor.innerText=text;}}});
+  keyboard:{insertText:async text=>{editor.innerText=text;}}});
 const openTab=async()=>({evaluate:(fn,args)=>fn(args)});
 """
 
@@ -221,7 +230,7 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 ["node", "--input-type=module", "-"],
                 input=TAB_ATTACH
                 + script
-                + "console.log(JSON.stringify([clicks,setFileCalls,sentTexts,plusClicks]))",
+                + "console.log(JSON.stringify([clicks,injects,sentTexts,sentChips,chips]))",
                 capture_output=True,
                 text=True,
                 check=True,
@@ -256,50 +265,79 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 now=NOW,
             )
 
-    def test_direct_upload_succeeds_without_fallback(self):
+    def test_upload_confirmed_by_chip_even_though_input_is_cleared(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
             out = self.run_invoke(attach_file=f, signed_url=make_v4_url())
             self.assertEqual(out, "DOT_SENT_VERIFIED")
             self.assertEqual(self.captured_result["attachmentMode"], "upload")
-            self.assertEqual(self.effects[:2], [1, 1])
-            self.assertEqual(self.effects[2], ["check artifact"])
+            self.assertEqual(self.effects[:4], [1, 1, ["check artifact"], [["ok.png"]]])
 
-    def test_empty_files_and_size_banner_fail_closed_without_fallback(self):
+    def test_old_banner_text_in_history_is_not_a_failure(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            out = self.run_invoke(attach_file=f, body=att.ATTACHMENT_SIZE_ERROR_TEXT + "\nhistory")
+            self.assertEqual(out, "DOT_SENT_VERIFIED")
+            self.assertEqual(self.captured_result["attachmentMode"], "upload")
+
+    def test_existing_text_draft_is_sent_without_the_attachment(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            self.run_invoke(attach_file=f, draft="older draft")
+            self.assertEqual(self.effects[2], ["older draft", "check artifact"])
+            self.assertEqual(self.effects[3], [[], ["ok.png"]])
+
+    def test_stale_attachment_chip_blocks_every_send(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            for kwargs in (dict(), dict(attach_file=f, signed_url=make_v4_url())):
+                with self.subTest(upload=bool(kwargs)):
+                    with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_DRAFT$"):
+                        self.run_invoke(staleChips=["theirs.pdf"], **kwargs)
+                    self.assertEqual(self.effects[:2], [0, 0])
+                    self.assertEqual(self.effects[4], ["theirs.pdf"])
+
+    def test_failed_upload_sends_nothing_without_fallback(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
             for code, case in [
-                ("ATTACH_EMPTY_FILES", dict(leaveEmptyFiles=True)),
+                ("ATTACH_UNCONFIRMED", dict(ignoreFile=True)),
+                ("ATTACH_UNCONFIRMED", dict(neverFinishes=True)),
                 ("ATTACH_SIZE_ERROR", dict(attachBanner=att.ATTACHMENT_SIZE_ERROR_TEXT)),
                 ("ATTACH_INPUT_MISSING", dict(fileInputCount=0)),
                 ("ATTACH_INPUT_AMBIGUOUS", dict(fileInputCount=2)),
-                ("ATTACH_UNAVAILABLE", dict(noSetInputFiles=True)),
-                ("ATTACH_FAILED", dict(attachThrow=True)),
+                ("ATTACH_INJECT_FAILED", dict(attachThrow=True)),
+                ("ATTACH_CLEANUP", dict(neverFinishes=True, stuckChips=True)),
             ]:
-                with self.subTest(code=code):
+                with self.subTest(code=code, case=case):
                     with self.assertRaisesRegex(SystemExit, f"^DOT_ASIDE_{code}$"):
                         self.run_invoke(attach_file=f, **case)
                     self.assertEqual(self.effects[0], 0)
-                    self.assertEqual(self.effects[3], 0)
+                    if not case.get("stuckChips"):
+                        self.assertEqual(self.effects[4], [])
 
-    def test_repro_cases_fall_back_to_signed_gcs_link(self):
+    def test_failed_upload_falls_back_to_signed_link_without_a_chip(self):
         signed = make_v4_url()
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            for label, case in [
-                ("empty_files", dict(leaveEmptyFiles=True)),
-                ("size_banner", dict(attachBanner=att.ATTACHMENT_SIZE_ERROR_TEXT)),
-                ("input_missing", dict(fileInputCount=0)),
+            for case in [
+                dict(ignoreFile=True),
+                dict(neverFinishes=True),
+                dict(attachBanner=att.ATTACHMENT_SIZE_ERROR_TEXT),
+                dict(fileInputCount=0),
             ]:
-                with self.subTest(label=label):
+                with self.subTest(case=case):
                     out = self.run_invoke(attach_file=f, signed_url=signed, **case)
                     self.assertEqual(out, "DOT_SENT_VERIFIED")
                     self.assertEqual(self.captured_result["attachmentMode"], "signed_gcs_fallback")
                     self.assertEqual(self.effects[0], 1)
-                    self.assertEqual(self.effects[3], 0)
+                    self.assertEqual(self.effects[3], [[]])
                     self.assertIn(signed, self.effects[2][0])
 
     def test_signed_url_only_skips_file_input(self):

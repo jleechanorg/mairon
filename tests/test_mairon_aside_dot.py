@@ -34,7 +34,7 @@ const document={
     {text:test.seat||"worker"},
     {text:'{"props":{"script":true}}',hidden:true},
   ])}},
-  querySelectorAll:s=>s.startsWith("button")?[button]:[editor]};
+  querySelectorAll:s=>s.startsWith("button")?[button]:s.startsWith("[data-composer")?[]:[editor]};
 const location={href:test.redirect||url};
 const listBrowserTabs=async()=>[{url,active:focus,focusedWindow:focus,targetId:"test"}];
 const sleep=async()=>{};

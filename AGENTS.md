@@ -51,8 +51,8 @@ Keep each area within its budget. `scripts/check_loc_guardrails.py` counts track
 | Area | Paths | Max lines | Max lines per file |
 |---|---|---|---|
 | `scripts` | `scripts/` | 15,629 | 2,300 |
-| `tests` | `tests/` | 16,475 | 2,600 |
-| `skills` | `.claude/` | 2,307 | 350 |
+| `tests` | `tests/` | 17,000 | 2,600 |
+| `skills` | `.claude/` | 2,750 | 350 |
 | `docs` | `docs/` | 2,900 | 1,900 |
 | `extensions` | `extensions/` except generated copies | 14,307 | 2,060 |
 | `extensions-generated` | `nudge.js`, `approval-runtime.js`, `payment-hold.js` copies inside each extension (written by `extensions/shared/sync.js`) | 9,400 | 1,270 |

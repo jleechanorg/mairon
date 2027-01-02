@@ -30,5 +30,11 @@ class SetModelTests(unittest.TestCase):
                 m.main(["x", "surface:1", "sonnet"])
 
 
+    def test_since_command_requires_model_token_boundary(self):
+        screen = "> /model opus-4\n Set model to Opus 4\n"
+        self.assertEqual(m.since_command(screen, "opus"), "")
+        self.assertIsNone(m.done_model(m.since_command(screen, "opus")))
+
+
 if __name__ == "__main__":
     unittest.main()

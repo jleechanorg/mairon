@@ -16,7 +16,8 @@ DONE_RE = re.compile(r"Set model to ([^\n]+?)(?: and saved| \(|$)", re.M)
 
 def since_command(screen, model):
     """Text after the last echo of our command, so an earlier switch never counts as this one."""
-    return screen.rpartition(f"/model {model}")[2] if f"/model {model}" in screen else ""
+    matches = list(re.finditer(rf"/model {re.escape(model)}(?=\s|$)", screen))
+    return screen[matches[-1].end():] if matches else ""
 
 
 def needs_confirm(screen):

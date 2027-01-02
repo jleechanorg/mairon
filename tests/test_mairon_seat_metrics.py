@@ -124,6 +124,15 @@ class MaironSeatMetricsTests(unittest.TestCase):
                 self.assertTrue(record["progressing"])  # Independent artifact, not probe progress
                 self.assertEqual(record["needs_approval"], 0)  # Legacy integer; unreadable is unknown
 
+        prior = {**valid, "time": self._ts(10), "artifacts": [{"kind": "pr", "ref": "verified-prior"}]}
+        metric = sm.output_per_slot_hour([prior, unknown], 1, now=self.now)
+        self.assertEqual((metric["status"], metric["verified_receipts"]), ("UNVERIFIED", 1))
+        self.assertEqual(metric["artifacts"], [{"kind": "pr", "ref": "verified-prior"}])
+        entries = [(sm.parse_iso_utc(r["time"]), i, r) for i, r in enumerate((prior, unknown))]
+        record = _collect_seat_record("G2", entries, [], [], None, {}, self.now)
+        self.assertEqual((record["state"], record["readable"]), ("UNVERIFIED", False))
+        self.assertEqual(record["last_artifact"]["ref"], "verified-prior")
+
     def test_output_per_slot_hour_artifacts_and_dedup(self) -> None:
         receipts = [
             {

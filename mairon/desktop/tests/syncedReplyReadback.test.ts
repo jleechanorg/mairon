@@ -117,3 +117,41 @@ test("a malformed revision is rejected before a transport fetch", async () => {
   assert.equal(await readVerifiedReplyPage(malformed, async () => { calls++; return null; }), null);
   assert.equal(calls, 0);
 });
+
+test("readVerifiedReplyPage rejects whitespace-only scope bindings and request IDs", async () => {
+  const baseScope = {
+    lane: "instinct" as const,
+    account: "acct-1",
+    conversation: "conv-1",
+    epoch: "ep-1",
+    revision: "a".repeat(64),
+    pairingGeneration: "pair-1",
+    provenanceBinding: "b".repeat(64),
+  };
+  const baseReceipt = {
+    scope: baseScope,
+    request: "req-1",
+    mode: "newest" as const,
+    transcriptContract: "scope-receipts-v1",
+  };
+  let called = false;
+  const responder = async () => {
+    called = true;
+    return { body: "{}", receipt: baseReceipt };
+  };
+
+  for (const field of ["account", "conversation", "epoch", "pairingGeneration"] as const) {
+    called = false;
+    const token = await readVerifiedReplyPage(
+      { ...baseReceipt, scope: { ...baseScope, [field]: "   " } },
+      responder,
+    );
+    assert.equal(token, null, `expected whitespace ${field} to be rejected`);
+    assert.equal(called, false, `responder should not be called for whitespace ${field}`);
+  }
+
+  called = false;
+  const badReq = await readVerifiedReplyPage({ ...baseReceipt, request: "   " }, responder);
+  assert.equal(badReq, null);
+  assert.equal(called, false);
+});

@@ -44,11 +44,11 @@ const placeholder = (value: string) => value.startsWith("turn:") || value.starts
 const targetId = (turnId: string, k: ReplyKind) => k === "reply_id" ? `${turnId}:reply` : turnId;
 function sameScope(a: Scope, b: Scope): boolean {
   return !!a && !!b && a.lane === LANE && seal(a.revision) && seal(a.provenanceBinding) &&
-    scopeKeys.every(k => typeof a[k] === "string" && a[k] !== "" && a[k] === b[k]);
+    scopeKeys.every(k => typeof a[k] === "string" && a[k].trim() !== "" && a[k] === b[k]);
 }
 function sameReceipt(a: NegotiatedReadback, b: NegotiatedReadback): boolean {
   return !!a && !!b && a.mode === "newest" && b.mode === a.mode && typeof a.request === "string" &&
-    a.request !== "" && b.request === a.request && a.transcriptContract === CONTRACT &&
+    a.request.trim() !== "" && b.request === a.request && a.transcriptContract === CONTRACT &&
     b.transcriptContract === CONTRACT && sameScope(a.scope, b.scope);
 }
 function add(counts: Map<string, number>, value: string): void {

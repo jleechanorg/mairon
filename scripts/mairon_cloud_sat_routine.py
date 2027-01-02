@@ -240,7 +240,7 @@ def _idle_handoff(cloud, now, root: Path | None = None, *, journal_locked: bool 
         feed = live.load((root / "refill-idle.json").read_text())
         start = dispatch.parse_iso_utc(feed["generated_at"])
         until = dispatch.parse_iso_utc(feed["until"])
-        if (type(feed["version"]) is not int or feed["version"] != 1 or feed["scope"] != "P0"
+        if (feed.get("producer") == "automatic" or type(feed["version"]) is not int or feed["version"] != 1 or feed["scope"] != "P0"
                 or not isinstance(feed["jobs"], list) or feed["complete"] is not True or not start <= now < until <= end):
             raise ValueError("refresh owner snapshot")
         revision = live.text(feed["revision"])
@@ -344,7 +344,21 @@ def main() -> int:
         results = _review_results(tick, assignments)
     except (OSError, ValueError, TypeError, RecursionError):
         results = {"journal": {"error": "unverified journal"}}
-    if not (ORCH / "cloud-sat-anchor.json").exists():
+    if os.path.lexists(ORCH / "idle-settings.last-good.json"):
+        import mairon_idle_work as producer
+        try:
+            automatic = producer.settings(ORCH)["producer"] != "manual"
+        except (OSError, ValueError, TypeError, KeyError):
+            automatic = True
+    else:
+        automatic = False
+    if automatic:
+        try:
+            idle, handoff = producer.tick(ORCH, int(tick.timestamp()), prev, alerts)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            idle, handoff = {}, {"idle_status":"refresh","idle_work":{}, "discovery_error":str(error)}
+            alerts["handoff"] = "check_automatic_handoff"
+    elif not (ORCH / "cloud-sat-anchor.json").exists():
         idle, handoff = _idle_handoff(cloud, tick)
     else:
         try:
@@ -402,6 +416,12 @@ def main() -> int:
         if pending:
             counts = dict(Counter(alerts[key] for key in sorted(pending)))
             msg += f" Advisory compare-work changes: {counts}. See cloud-sat-routine.json comparisons."
+            if "discover" in counts:
+                msg += (" Coord: read idle-request.json and docs/operations/idle-refill.md, refresh authorized "
+                        "sources, publish the packet with mairon_idle_work.py publish, notify the sole Cloud Sat "
+                        "sender immediately. Cloud Sat: refresh provider observations and reconcile open attempts.")
+            if "check_automatic_handoff" in counts:
+                msg += " Check discovery_error, verify the existing window and roster, and complete the fleet handoff."
             if "refresh_sender_lease" in counts:
                 msg += " Renew the sole sender lease and ranked feed. Independent cloud work continues."
             if "refresh_owner_feed" in counts:
@@ -414,7 +434,7 @@ def main() -> int:
             if reconcile:
                 msg += f" Verify results before refilling reserved seats {reconcile}."
             msg += (f" Cloud Sat idle_work in cloud-sat-routine.json: {offers}. "
-                    "Check rewrite, bugs, alert fixes and post-merge audits. "
+                    "Root-cause Gmail/Slack alerts, then audit PRs and main against human intent (48h then 7d each), then WorldAI rewrite. "
                     f"Newly observed idle cloud seats {idle_pending} require a fresh ranked backlog, immutable targets, "
                     "hold and sender checks, then a serialized live claim before any send. "
                     "Refresh ranked targets and have the sole Cloud Sat operator run the live claim after source verification.")

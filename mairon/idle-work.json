@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "hours": [48, 168],
+  "order": [
+    "incident.recent",
+    "incident.older",
+    "audit.recent",
+    "audit.older",
+    "rewrite"
+  ],
+  "sources": {
+    "incident": ["gmail", "slack"],
+    "audit": ["pr", "main"],
+    "rewrite": ["worldai"]
+  }
+}

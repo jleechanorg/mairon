@@ -251,8 +251,8 @@ def cli(root, args, assess):
         source = Path(name)
         from contextlib import nullcontext
 
-        guard = nullcontext() if op in ("--assess", "--record-pass") else sender_lock(root)
-        with guard, live.locked_journal(root / "refill-live.jsonl"):
+        guard = nullcontext if op in ("--assess", "--record-pass") else lambda: sender_lock(root)
+        with live.locked_journal(root / "refill-live.jsonl"), guard():
             now = int(time.time())
             if op == "--assess":
                 result = assess(root, source, now)

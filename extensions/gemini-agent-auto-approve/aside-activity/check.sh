@@ -6,8 +6,37 @@ cd "$HOME/.local/state/gemini-agent"
 # The marker requests pause. The CLI can acknowledge it only after the last
 # admitted click drains, including hourly probes that run without --fill.
 python3 -c '
-import fcntl, os, sys
-if "--observe-only" not in sys.argv and "--print-cli-probe" not in sys.argv:
+import fcntl, os, pathlib, re, stat, sys, urllib.parse
+idle="--idle-claim" in sys.argv
+if idle:
+    if len(sys.argv)!=4 or sys.argv[1]!="--idle-claim" or sys.argv[2] not in ("--only=G1","--only=G2","--only=G3") or sys.argv[3]!="--fill":
+        raise SystemExit("invalid one-shot idle claim arguments")
+    gate=os.environ.get("MAIRON_IDLE_GATE", "")
+    instructions=os.environ.get("MAIRON_IDLE_INSTRUCTIONS", "")
+    try:
+        fd=int(os.environ.get("MAIRON_SENDER_FD", ""))
+        parsed=urllib.parse.urlsplit(gate)
+        st=os.fstat(fd)
+        lock=pathlib.Path.home()/".local/state/mairon-orch/sender.lock"
+        dst=lock.stat()
+        settings=pathlib.Path.home()/".local/state/mairon-orch/idle-settings.last-good.json"
+        import json
+        if lock.is_symlink() or settings.is_symlink() or not settings.is_file():
+            raise ValueError("idle state path is unsafe")
+        mode=json.loads(settings.read_text())
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev,st.st_ino)!=(dst.st_dev,dst.st_ino) or fcntl.fcntl(fd,fcntl.F_GETFD)&1:
+            raise ValueError("sender lock descriptor is not inherited")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if parsed.scheme!="http" or parsed.hostname!="127.0.0.1" or not parsed.port or not re.fullmatch(r"/[A-Za-z0-9_-]{16,}",parsed.path) or parsed.query or parsed.fragment:
+            raise ValueError("invalid local admission gate")
+        if mode.get("producer")!="automatic" or type(mode.get("generation")) is not int or not instructions.strip():
+            raise ValueError("idle producer is not admitted")
+        if not instructions.startswith("[REFILL-LIVE ") or instructions.count("[REFILL-LIVE ")!=1:
+            raise ValueError("missing one live claim marker")
+    except Exception as e:
+        raise SystemExit("idle claim preflight failed: "+str(e))
+    os.set_inheritable(fd, True)
+elif "--observe-only" not in sys.argv and "--print-cli-probe" not in sys.argv:
     os.makedirs("../mairon-orch", mode=0o700, exist_ok=True)
     fd=os.open("../mairon-orch/sender.lock",os.O_RDWR|os.O_CREAT,0o600)
     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -20,7 +49,15 @@ import http from 'node:http';
 import {promisify} from 'node:util';
 import {execFile,execFileSync as run} from 'node:child_process';
 const base=JSON.parse(fs.readFileSync('config.json','utf8'));
-const code=fs.readFileSync(process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
+const idleClaim=process.argv.includes('--idle-claim');
+const idleOnly=(process.argv.find(a=>a.startsWith('--only='))||'').slice(7);
+const idleInstructions=process.env.MAIRON_IDLE_INSTRUCTIONS;
+const idleGate=process.env.MAIRON_IDLE_GATE;
+let idleMode=null;
+try{idleMode=JSON.parse(fs.readFileSync('../mairon-orch/idle-settings.last-good.json','utf8'));}catch{}
+const automaticIdleManaged=idleMode?.producer==='automatic';
+if(idleClaim&&(idleMode?.producer!=='automatic'||!Number.isSafeInteger(idleMode?.generation)||!idleInstructions||!idleGate))throw Error('idle claim admission changed');
+const code=fs.readFileSync(idleClaim?process.env.MAIRON_ACTIVITY_SCRIPT:process.env.HOME+'/.claude/skills/gemini-agent/scripts/activity.js','utf8');
 const execute=promisify(execFile);
 // Aside runs outside this filesystem. Retire the read-only check before retry.
 const withPauseCheck=async(settings,invoke)=>{
@@ -88,18 +125,21 @@ for(const agent of base.agents){
  if(process.argv.includes('--g1-only')&&agent.alias!=='G1')continue;
  const only=(process.argv.find(a=>a.startsWith('--only='))||'').slice(7);
  if(only&&agent.alias!==only)continue;
+ const selectedIdle=idleClaim&&agent.alias===idleOnly;
+ let cfg={};
  let r={agent:agent.alias,active:null,action:'unverified'};
  try{
   const before=focus();
   const marker=agent.alias+'-REFILL-'+slot;
   const last=fs.existsSync(agent.alias+'.sent')?Number(fs.readFileSync(agent.alias+'.sent','utf8')):0;
-  const fill=!process.argv.includes('--observe-only')&&process.argv.includes('--fill')&&!agent.observe_only&&now-last>=600000;
+  const fill=selectedIdle?!agent.observe_only:!idleClaim&&!automaticIdleManaged&&!process.argv.includes('--observe-only')&&process.argv.includes('--fill')&&!agent.observe_only&&now-last>=600000;
   const lastCliHour=fs.existsSync(agent.alias+'.cli-hb')?Number(fs.readFileSync(agent.alias+'.cli-hb','utf8')):0;
-  const wantCli=!process.argv.includes('--observe-only')&&!agent.observe_only&&hourSlot>lastCliHour;
+  const wantCli=!idleClaim&&!process.argv.includes('--observe-only')&&!agent.observe_only&&hourSlot>lastCliHour;
   const tag=cliTag(agent.alias,now);
   const cliProbe=wantCli?{tag,prompt:cliPrompt(tag)}:null;
-  const cfg={...agent,marker,fill,cliProbe,approve:!process.argv.includes('--no-approve'),approveDryRun:process.argv.includes('--observe-only')||!process.argv.includes('--approve-click'),until:agent.until||base.until,instructions:agent.instructions+' '+base.scope};
-  const staged=agent.instructions.includes('[REFILL-LIVE ');
+  cfg={...agent,marker,fill,cliProbe,approve:idleClaim?false:!process.argv.includes('--no-approve'),approveDryRun:idleClaim||process.argv.includes('--observe-only')||!process.argv.includes('--approve-click'),idleClaim:!!selectedIdle,idleGeneration:idleMode?.generation,idleGate,instructions:idleClaim?idleInstructions:agent.instructions+' '+base.scope,until:agent.until||base.until};
+  const routedAgent=idleClaim?{...agent,instructions:idleInstructions}:agent;
+  const staged=idleClaim||agent.instructions.includes('[REFILL-LIVE ');
   const windowFile='../mairon-orch/refill-live-window.json';
   const ownerWindow=fs.existsSync(windowFile)?JSON.parse(fs.readFileSync(windowFile,"utf8")):null;
   const deadline=ownerWindow?(Number.isSafeInteger(ownerWindow.until)?ownerWindow.until:Date.parse(ownerWindow.until)/1000):0;
@@ -112,9 +152,9 @@ for(const agent of base.agents){
    const rows=journal?journal.trim().split("\n").map(line=>JSON.parse(line)):[];
    cfg.cliProbe=null; // A seat can become reserved while Aside waits for Activity.
    if(staged&&fill){
-    const route=liveRoute(agent,rows,
+    const route=liveRoute(routedAgent,rows,
       Date.now()/1000,Math.min(base.until,cfg.until,deadline||Infinity));
-    if(route){
+    if(route&&(!idleClaim||route.claim.seat===idleOnly)){
      const window=ownerWindow;
      const anchorPath="../mairon-orch/cloud-sat-anchor.json";
      if(!window||!Number.isSafeInteger(deadline)||deadline<=Date.now()/1000)throw Error("expired fleet window");
@@ -141,6 +181,7 @@ for(const agent of base.agents){
      try{
       fs.writeFileSync(route.marker+'.intent',String(now),{flag:'wx'});
       Object.assign(cfg,route,{fill:true,live:true,cliProbe:null});
+      if(idleClaim){cfg.idleClaim=true;cfg.idleGate=idleGate;cfg.idleGeneration=idleMode.generation;}
      }catch(err){if(err.code!=='EEXIST')throw err;}
     }
    }
@@ -156,6 +197,7 @@ for(const agent of base.agents){
  }catch(e){r.action='unverified';r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':'aside_probe_failed';}
  const line=JSON.stringify({time:new Date().toISOString(),...r});
  console.log(line);fs.appendFileSync('receipts.jsonl',line+'\n');
+ if(selectedIdle)console.log('IDLE_CLAIM_RESULT '+JSON.stringify({agent:agent.alias,attempt:cfg.live?cfg.claim.attempt:null,job:cfg.live?cfg.claim.job:null,target:cfg.live?cfg.claim.target:null,windowRevision:cfg.liveRevision||null,generation:idleMode.generation,action:r.action,marker:r.marker||cfg.marker,markerVerified:r.markerVerified===true}));
  if(r.focusPreserved===false)break;
 }
 NODE

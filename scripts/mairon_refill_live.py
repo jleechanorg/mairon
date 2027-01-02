@@ -182,6 +182,30 @@ def locked_journal(path):
         yield
 
 
+def _append(path, row):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
+        stream.flush()
+        os.fsync(fd)
+
+
+def append_claim(path, row, state, now):
+    """Called under journal then sender exclusion, for both manual and idle work."""
+    import mairon_fleet as fleet
+    root = path.parent
+    index = root / "idle-job-keys.json"
+    keys = fleet.read(index) if index.exists() else {}
+    key = keys.get(row["job"], row["target"])
+    for claim_row in state[0].values():
+        if (claim_row["target"] == row["target"] or
+                keys.get(claim_row["job"], claim_row["target"]) == key):
+            raise ValueError("target already reserved")
+    if (root / "cloud-sat-anchor.json").exists():
+        fleet.admit(root, row, now, journal_count=state[4])
+    _append(path, row)
+
+
 def execute(args):
     # Jeffrey, Dec 29 live refill request. Serialize before the sole sender acts (P0 brief).
     data = projection(sys.stdin.buffer.read()) if args.command == "claim" else None
@@ -190,14 +214,11 @@ def execute(args):
     with locked_journal(path), mairon_fleet.sender_lock(path.parent):
         state = replay(path)
         row = claim(*data, state) if data else finish(args, state[0])
-        if row and data and (path.parent / "cloud-sat-anchor.json").exists():
-            mairon_fleet.admit(path.parent, row, int(time.time()), journal_count=state[4])
         if row:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-            with os.fdopen(fd, "a", encoding="utf-8") as stream:
-                stream.write(json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n")
-                stream.flush()
-                os.fsync(fd)
+            if data:
+                append_claim(path, row, state, int(time.time()))
+            else:
+                _append(path, row)
         return row
 
 

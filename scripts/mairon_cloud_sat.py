@@ -509,6 +509,75 @@ def build_snapshot(
     }
 
 
+def overlay_observations(root: Path, cloud: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Overlay only fresh, private operator attestations for configured provider seats.
+
+    The file is an operator-maintained attestation, not a heartbeat. Invalid rows
+    leave the corresponding configured seat unchanged; one bad seat never erases
+    another valid observation. Provider evidence references stay local to the file.
+    """
+    path = root / "cloud-seat-observations.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return cloud
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return cloud
+    if not isinstance(data, dict) or set(data) != {"version", "observations"} or data.get("version") != 1:
+        return cloud
+    rows = data.get("observations")
+    seats = cloud.get("seats") if isinstance(cloud, dict) else None
+    if not isinstance(rows, list) or not isinstance(seats, dict):
+        return cloud
+    now_epoch = int(now.timestamp())
+    allowed_states = {"IDLE", "HEALTHY", "BUSY", "BUSY_BLOCKED", "PENDING", "HELD",
+                      "QUOTA_EXHAUSTED", "UNVERIFIED", "DEGRADED"}
+    protected = {"BUSY_BLOCKED", "HELD", "QUOTA_EXHAUSTED", "PENDING"}
+    counts: dict[str, int] = {}
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("seat"), str):
+            counts[row["seat"]] = counts.get(row["seat"], 0) + 1
+    out = dict(cloud)
+    out_seats = dict(seats)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        seat = row.get("seat")
+        if not isinstance(seat, str) or seat not in seats or counts.get(seat) != 1:
+            continue
+        if set(row) - {"seat", "provider", "verified_at", "state", "source", "evidence", "active", "pending"}:
+            continue
+        provider, source, evidence, state = (row.get(k) for k in ("provider", "source", "evidence", "state"))
+        verified = row.get("verified_at")
+        if (not all(isinstance(v, str) and v.strip() for v in (provider, source, evidence))
+                or state not in allowed_states or isinstance(verified, bool) or not isinstance(verified, int)
+                or verified > now_epoch or now_epoch - verified > 600):
+            continue
+        if state == "IDLE":
+            active, pending = row.get("active"), row.get("pending")
+            if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in (active, pending)):
+                continue
+            if active or pending:
+                state = "BUSY_BLOCKED" if pending else "BUSY"
+        prior = seats.get(seat)
+        prior_state = prior.get("s") if isinstance(prior, dict) else prior
+        if prior_state in protected:
+            continue
+        prior_observed = prior.get("observed") if isinstance(prior, dict) else None
+        if isinstance(prior_observed, int) and prior_observed > verified:
+            continue
+        if (prior_state == "BUSY" and isinstance(prior_observed, int)
+                and prior_observed >= verified and state == "IDLE"):
+            continue
+        updated = dict(prior) if isinstance(prior, dict) else {"s": prior_state or "UNVERIFIED"}
+        updated["s"] = state
+        updated["observed"] = verified
+        updated["provider"] = provider
+        out_seats[seat] = updated
+    out["seats"] = out_seats
+    return out
+
+
 def sync_orch_telemetry(
     orch_dir: Path,
     snapshot: dict[str, Any],
@@ -801,6 +870,7 @@ def run_once(
         alerts=alerts,
         dot_hbs=dot_hbs,
     )
+    snapshot = overlay_observations(orch_dir, snapshot, ts)
     payload = encode_snapshot(snapshot)
     request_results = handle_requests(orch_dir, now=ts, receipts=receipts, runner=runner) if not dry_run else []
 

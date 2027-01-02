@@ -155,6 +155,71 @@ def _state_dirs(root):
     return orch, gem
 
 
+class OperatorObservationTests(unittest.TestCase):
+    def test_private_observation_overlays_configured_seats_and_preserves_protected_states(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "cloud-seat-observations.json"
+            now = datetime(2026, 12, 30, 20, 0, tzinfo=timezone.utc)
+            timestamp = int(now.timestamp()) - 30
+            def row(seat, state, **extra):
+                return {"seat": seat, "provider": "provider", "verified_at": timestamp,
+                        "state": state, "source": "provider-activity", "evidence": "opaque-ref-1", **extra}
+            path.write_text(json.dumps({"version": 1, "observations": [
+                row("G1", "IDLE", active=0, pending=0), row("G2", "IDLE", active=1, pending=0),
+                row("G3", "BUSY"), row("jlc-wa", "HEALTHY"), row("GrokMain", "IDLE"),
+                row("Duet", "IDLE", active=0, pending=0),
+                row("G4", "IDLE", active=0, pending=0),
+            ]}))
+            cloud = {"seats": {"G1": {"s": "UNVERIFIED"}, "G2": {"s": "UNVERIFIED"},
+                               "G3": {"s": "UNVERIFIED"}, "jlc-wa": {"s": "UNVERIFIED"},
+                               "GrokMain": {"s": "BUSY_BLOCKED"}, "G3-held": {"s": "HELD"},
+                               "G1-quota": {"s": "QUOTA_EXHAUSTED"},
+                               "G4": {"s": "BUSY", "observed": timestamp + 1}}}
+            out = cs.overlay_observations(root, cloud, now)
+            self.assertIsNot(out, cloud)
+            self.assertEqual(out["seats"]["G1"]["s"], "IDLE")
+            self.assertEqual(out["seats"]["G1"]["observed"], timestamp)
+            self.assertEqual(out["seats"]["G2"]["s"], "BUSY")
+            self.assertEqual(out["seats"]["G3"]["s"], "BUSY")
+            self.assertEqual(out["seats"]["jlc-wa"]["s"], "HEALTHY")
+            self.assertEqual(out["seats"]["GrokMain"]["s"], "BUSY_BLOCKED")
+            self.assertEqual(out["seats"]["G3-held"]["s"], "HELD")
+            self.assertEqual(out["seats"]["G1-quota"]["s"], "QUOTA_EXHAUSTED")
+            self.assertEqual(out["seats"]["G4"]["s"], "BUSY")
+            self.assertEqual(out["seats"]["G4"]["observed"], timestamp + 1)
+            self.assertNotIn("Duet", out["seats"])
+            self.assertNotIn("opaque-ref-1", json.dumps(out))
+
+    def test_private_observation_ignores_stale_future_malformed_and_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "cloud-seat-observations.json"
+            now = datetime(2026, 12, 30, 20, 0, tzinfo=timezone.utc)
+            def row(seat, when, evidence="ref"):
+                return {"seat": seat, "provider": "provider", "verified_at": when, "state": "IDLE",
+                        "source": "provider-activity", "evidence": evidence, "active": 0, "pending": 0}
+            path.write_text(json.dumps({"version": 1, "observations": [
+                row("G1", int(now.timestamp()) - 601), row("G2", int(now.timestamp()) + 1),
+                row("G3", int(now.timestamp()) - 2, ""), row("jlc-wa", "bad"),
+                row("jlc-mini", int(now.timestamp()) - 1), row("jlc-mini", int(now.timestamp()) - 1, "other"),
+            ]}))
+            cloud = {"seats": {name: {"s": "UNVERIFIED"}
+                               for name in ("G1", "G2", "G3", "jlc-wa", "jlc-mini")}}
+            out = cs.overlay_observations(root, cloud, now)
+            self.assertTrue(all(out["seats"][name]["s"] == "UNVERIFIED" for name in cloud["seats"]))
+            self.assertEqual(cloud["seats"]["jlc-mini"]["s"], "UNVERIFIED")
+
+    def test_missing_or_malformed_private_observation_does_not_mutate_cloud(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            now = datetime(2026, 12, 30, 20, 0, tzinfo=timezone.utc)
+            cloud = {"seats": {"G1": {"s": "UNVERIFIED"}}}
+            self.assertEqual(cs.overlay_observations(root, cloud, now), cloud)
+            (root / "cloud-seat-observations.json").write_text("not-json")
+            self.assertEqual(cs.overlay_observations(root, cloud, now), cloud)
+
+
 class RunOnceTests(unittest.TestCase):
     def test_dot_replies_survive_refresh_and_expire_independently(self):
         with tempfile.TemporaryDirectory() as d, patch.object(Path, "home", return_value=Path(d)):
@@ -201,6 +266,23 @@ class RunOnceTests(unittest.TestCase):
             (slot / "receipts").write_text("MB-20261227T20-test | Seat TestDot\n")
             now = datetime(2026, 12, 27, 21, 0, tzinfo=timezone.utc)
             self.assertEqual(cs.dot_heartbeats(Path(d), now), {})
+
+    def test_run_once_merges_private_observation_into_primary_cloud_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            orch, gem = _state_dirs(Path(tmp))
+            attestation = orch / "cloud-seat-observations.json"
+            attestation.write_text(json.dumps({"version": 1, "observations": [{
+                "seat": "jlc-wa", "provider": "Dot", "verified_at": int(datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc).timestamp()),
+                "state": "HEALTHY", "source": "provider-activity", "evidence": "opaque-ref",
+            }]}))
+            attestation.chmod(0o600)
+            now = datetime(2026, 12, 25, 2, 0, tzinfo=timezone.utc)
+            _, payload, _ = cs.run_once(orch_dir=orch, gemini_dir=gem, now=now,
+                                         run_helpers=False, runner=FakeRunner())
+            saved = json.loads(payload)
+            self.assertEqual(saved["seats"]["jlc-wa"]["s"], "HEALTHY")
+            self.assertEqual(saved["seats"]["jlc-wa"]["provider"], "Dot")
+            self.assertNotIn("opaque-ref", payload.decode())
 
     def test_run_once_writes_cloud_and_status(self):
         with tempfile.TemporaryDirectory() as d:

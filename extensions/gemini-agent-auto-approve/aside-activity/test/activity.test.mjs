@@ -1196,6 +1196,19 @@ test("live refill requires an open matching claim and clips the delivery deadlin
   assert.equal(route({...agent,instructions:agent.instructions.repeat(2)},[claim],100,250),null);
 });
 
+test("one-shot idle claim requires an inherited sender lock and one-use admission gate", () => {
+  const shell = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
+  assert.match(shell, /--idle-claim/);
+  assert.match(shell, /MAIRON_SENDER_FD/);
+  assert.match(shell, /os\.fstat\(fd\)/);
+  assert.match(shell, /fcntl\.F_GETFD/);
+  assert.match(shell, /MAIRON_IDLE_GATE/);
+  assert.match(shell, /MAIRON_IDLE_INSTRUCTIONS/);
+  assert.match(shell, /idle-settings\.last-good\.json/);
+  assert.match(shell, /selectedIdle\?!agent\.observe_only/);
+  assert.match(shell, /!automaticIdleManaged/);
+});
+
 test("check.sh admits only a matching isolated window claim", () => {
   const outputRoot = process.env.OUTPUT_ROOT || os.tmpdir();
   const home = fs.mkdtempSync(path.join(outputRoot, "shell-home-"));

@@ -139,8 +139,17 @@ var submit=async(box,msg)=>{
  for(let i=0;i<15&&await button.count()===0;i++)await sleep(300);
  if(await button.count()!==1)return 'unsent';
  if(!await same()||(await box.innerText()).trim().replace(/\s+/g,' ')!==msg.replace(/\s+/g,' '))return 'unsent';
- if(!cfg.pauseCheck)return 'unverified';
- try{
+ if(cfg.idleClaim){
+  let gate;
+  try{gate=new URL(cfg.idleGate)}catch{return 'unverified';}
+  if(gate.protocol!=='http:'||gate.hostname!=='127.0.0.1'||!/^\/[A-Za-z0-9_-]{16,}$/.test(gate.pathname)||gate.search||gate.hash)return 'unverified';
+  try{
+   const admitted=await fetch(cfg.idleGate,{cache:'no-store',credentials:'omit',redirect:'error'});
+   if(admitted.status!==204)return admitted.status===409?'paused':'unverified';
+  }catch{return 'unverified';}
+ }
+ if(!cfg.pauseCheck&&!cfg.idleClaim)return 'unverified';
+ if(!cfg.idleClaim)try{
   const response=await fetch(cfg.pauseCheck,{cache:'no-store',credentials:'omit',redirect:'error'});
   if(response.status!==204)return response.status===409?'paused':'unverified';
  }catch{return 'unverified';}

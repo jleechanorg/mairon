@@ -11,9 +11,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 from cloud import frontmost_app
-from dot_aside_attachments import AttachmentError, resolve_attachment_plan
+from dot_aside_attachments import (MIN_SIGNED_URL_REMAINING_SECONDS, AttachmentError,
+                                   resolve_attachment_plan)
 
 STATE = Path.home() / ".local/state/mairon-babysit"
 
@@ -88,12 +90,17 @@ def invoke(account, message, limit, attachment_path=None, signed_url_file=None, 
         intent_suffix = ""
         if plan is not None:
             js_attachment = {"fallbackText": plan["fallbackText"]}
+            if plan.get("signedMeta"):
+                # Recheck after waiting for the lock; leave the reader time to open the link.
+                left = plan["signedMeta"]["expires_at"] - (time.time() if now is None else now)
+                require(left >= MIN_SIGNED_URL_REMAINING_SECONDS, "SIGNED_URL_EXPIRED")
+                js_attachment["fallbackMs"] = int((left - MIN_SIGNED_URL_REMAINING_SECONDS) * 1000)
             if plan["path"]:
                 # Bytes are injected in the page: Aside setInputFiles rejects outside paths (orch-ff24).
                 js_attachment.update(
                     name=plan["name"],
                     type=mimetypes.guess_type(plan["name"])[0] or "application/octet-stream",
-                    base64=base64.b64encode(Path(plan["path"]).read_bytes()).decode("ascii"))
+                    base64=base64.b64encode(plan["data"]).decode("ascii"))
             intent_suffix = json.dumps([plan["mode"], plan.get("sha256"), plan.get("signedMeta", {}).get("path") if plan.get("signedMeta") else None])
         params_dict = dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit)
         if js_attachment is not None:
@@ -127,6 +134,10 @@ def invoke(account, message, limit, attachment_path=None, signed_url_file=None, 
             require(False, result["error"])
         if message is not None:
             require(result.get("sent") is True, "SEND_UNVERIFIED")
+            if result.get("attachmentMode") == "upload" and result.get("attachmentReceipt") is not True:
+                with intent.open("a") as file:
+                    file.write("text_sent_attachment_unverified\n")
+                require(False, "ATTACHMENT_UNVERIFIED")
             with intent.open("a") as file:
                 file.write("verified\n")
             return "DOT_SENT_VERIFIED"

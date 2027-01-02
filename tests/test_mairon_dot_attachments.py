@@ -54,17 +54,19 @@ TAB_ATTACH = """
 const test = JSON.parse(process.env.CASE);
 const url = "https://chatgpt.com/dots/home";
 let body = test.body ?? "history", clicks=0, injects=0, reads=0;
-const sentTexts = [], sentChips = [];
-let chips = [...(test.staleChips ?? [])], uploading = false;
+const sentTexts = [], sentChips = [], receipts = [];
+const node=name=>{const attrs={"aria-label":"Remove "+name};return {name,
+  getAttribute:k=>attrs[k]??null, setAttribute:(k,v)=>{attrs[k]=v},
+  click(){if(!test.stuckChips) chips=chips.filter(c=>c!==this)}}};
+let chips = (test.staleChips ?? []).map(node), uploading = false;
 const editor={innerText:test.draft||"",style:{visibility:""},getClientRects:()=>[1],
   querySelector:()=>test.rich?{}:null,
   focus(){document.activeElement=editor}};
-const chip=name=>({getAttribute:()=>"Remove "+name,
-  click(){if(!test.stuckChips) chips=chips.filter(c=>c!==name)}});
 const button={getClientRects:()=>[1],click(){
   clicks++;
   sentTexts.push(editor.innerText);
-  sentChips.push([...chips]);
+  sentChips.push(chips.map(c=>c.name));
+  if(!test.dropAttachment) receipts.push(...chips.map(c=>({children:[],textContent:c.name,getAttribute:()=>null,closest:()=>null})));
   body+="\\n"+editor.innerText;
   editor.innerText="";
   chips=[];
@@ -77,7 +79,11 @@ const fileInputs = Array.from({length: test.fileInputCount ?? 1}, () => ({
     injects++;
     if(test.attachThrow) throw new Error("page rejected file");
     if(test.attachBanner) body+="\\n"+test.attachBanner;
-    else if(!test.ignoreFile) { chips.push(this.files[0].name); uploading=true; }
+    else if(!test.ignoreFile) {
+      const name=this.files[0].name, add=()=>{chips.push(node(name)); uploading=true;};
+      if(test.foreignChip) { chips.push(node(test.foreignChip)); uploading=true; }
+      else if(test.lateChip) queueMicrotask(add); else add();
+    }
     this.files=[];
   },
 }));
@@ -91,12 +97,14 @@ const document={
   ])}},
   querySelector:s=>{
     if(!uploading || !s.includes("[data-loading-indicator]")) return null;
+    if(test.busyAtClick) return ++reads > 2 ? {} : null;
     if(!test.neverFinishes && ++reads > 1) uploading=false;
     return uploading ? {} : null;
   },
   querySelectorAll:s=>{
     if(s.startsWith("button")) return [button];
-    if(s.startsWith("[data-composer-attachments]")) return chips.map(chip);
+    if(s.startsWith("[data-composer-attachments]")) return [...chips];
+    if(s==="body *") return receipts;
     if(s.includes('data-role="file-input"')) return fileInputs;
     return [editor];
   }};
@@ -215,7 +223,8 @@ class AttachmentValidationTests(unittest.TestCase):
             both = att.resolve_attachment_plan(file_path, signed, now=NOW)
             self.assertEqual(both["mode"], "upload_with_signed_fallback")
             self.assertEqual(both["path"], str(file_path.resolve()))
-            self.assertIn("shot.png", both["fallbackText"])
+            self.assertNotIn(both["sha256"], both["fallbackText"])
+            self.assertEqual(both["data"], b"pngbytes")
             self.assertIn(signed, both["fallbackText"])
 
 
@@ -230,7 +239,7 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 ["node", "--input-type=module", "-"],
                 input=TAB_ATTACH
                 + script
-                + "console.log(JSON.stringify([clicks,injects,sentTexts,sentChips,chips]))",
+                + "console.log(JSON.stringify([clicks,injects,sentTexts,sentChips,chips.map(c=>c.name)]))",
                 capture_output=True,
                 text=True,
                 check=True,
@@ -273,6 +282,40 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
             self.assertEqual(out, "DOT_SENT_VERIFIED")
             self.assertEqual(self.captured_result["attachmentMode"], "upload")
             self.assertEqual(self.effects[:4], [1, 1, ["check artifact"], [["ok.png"]]])
+
+    def test_dropped_attachment_is_not_reported_as_delivered(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACHMENT_UNVERIFIED$"):
+                self.run_invoke(attach_file=f, dropAttachment=True)
+            self.assertEqual(self.effects[0], 1)
+
+    def test_upload_that_turns_busy_before_the_click_is_not_sent(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACH_NOT_READY$"):
+                self.run_invoke(attach_file=f, busyAtClick=True)
+            self.assertEqual(self.effects[0], 0)
+
+    def test_chip_not_proven_ours_is_left_alone_and_blocks_fallback(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            for case, left in [
+                (dict(foreignChip="theirs.pdf"), ["theirs.pdf"]),
+                (dict(lateChip=True), ["ok.png"]),
+            ]:
+                with self.subTest(case=case):
+                    with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACH_CLEANUP$"):
+                        self.run_invoke(attach_file=f, signed_url=make_v4_url(), **case)
+                    self.assertEqual(self.effects[0], 0)
+                    self.assertEqual(self.effects[4], left)
+
+    def test_nearly_expired_link_is_rejected(self):
+        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_SIGNED_URL_EXPIRED$"):
+            self.run_invoke(signed_url=make_v2_url(expires=int(NOW + 200)))
 
     def test_old_banner_text_in_history_is_not_a_failure(self):
         with TemporaryDirectory() as tmp:

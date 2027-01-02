@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import os
 from pathlib import Path
 import re
 import stat
@@ -12,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 MAX_ATTACHMENT_BYTES = 20_000_000
 MAX_SIGNED_URL_TTL_SECONDS = 3600
-MIN_SIGNED_URL_REMAINING_SECONDS = 1
+MIN_SIGNED_URL_REMAINING_SECONDS = 300
 CLOCK_SKEW_SECONDS = 60
 ATTACHMENT_SIZE_ERROR_TEXT = "Attachments must be 20 MB or smaller"
 
@@ -41,14 +40,6 @@ class AttachmentError(ValueError):
         super().__init__(detail or code)
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def validate_local_attachment(path: str | Path) -> dict:
     """Validate a local attachment file for existence, type, readability, and 20 MB limit."""
     target = Path(path).expanduser()
@@ -58,21 +49,25 @@ def validate_local_attachment(path: str | Path) -> dict:
         raise AttachmentError("ATTACH_MISSING", "attachment file does not exist") from exc
     if not stat.S_ISREG(info.st_mode):
         raise AttachmentError("ATTACH_NOT_FILE", "attachment path is not a regular file")
-    if info.st_size <= 0:
+    resolved = target.resolve()
+    try:
+        with resolved.open("rb") as handle:
+            data = handle.read(MAX_ATTACHMENT_BYTES + 1)
+    except OSError as exc:
+        raise AttachmentError("ATTACH_UNREADABLE", "attachment file is not readable") from exc
+    if not data:
         raise AttachmentError("ATTACH_EMPTY", "attachment file is empty")
-    if info.st_size > MAX_ATTACHMENT_BYTES:
+    if len(data) > MAX_ATTACHMENT_BYTES:
         raise AttachmentError(
             "ATTACH_TOO_LARGE",
             f"attachment exceeds {MAX_ATTACHMENT_BYTES} bytes",
         )
-    if not os.access(target, os.R_OK):
-        raise AttachmentError("ATTACH_UNREADABLE", "attachment file is not readable")
-    resolved = target.resolve()
     return {
         "path": str(resolved),
         "name": resolved.name,
-        "size": info.st_size,
-        "sha256": _sha256_file(resolved),
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "data": data,
     }
 
 
@@ -194,7 +189,6 @@ def validate_signed_gcs_url(
 
 
 def format_signed_link_appendix(
-    attachment: dict | None,
     signed_url: str,
     metadata: dict,
 ) -> str:
@@ -203,12 +197,7 @@ def format_signed_link_appendix(
     if metadata.get("expires_iso"):
         header += f", expires {metadata['expires_iso']}"
     header += "):"
-    lines = [header]
-    if attachment is not None:
-        lines.append(
-            f"- {attachment['name']} ({attachment['size']} bytes, sha256={attachment['sha256']})"
-        )
-    lines.append(signed_url)
+    lines = [header, "(supplied by the sender; contents not checked against any local file)", signed_url]
     return "\n".join(lines)
 
 
@@ -231,15 +220,16 @@ def resolve_attachment_plan(
             "name": local["name"],
             "size": local["size"],
             "sha256": local["sha256"],
+            "data": local["data"],
             "signedMeta": meta,
-            "fallbackText": format_signed_link_appendix(local, signed_url, meta),
+            "fallbackText": format_signed_link_appendix(signed_url, meta),
         }
     if meta and signed_url:
         return {
             "mode": "signed_gcs_link",
             "path": None,
             "signedMeta": meta,
-            "fallbackText": format_signed_link_appendix(None, signed_url, meta),
+            "fallbackText": format_signed_link_appendix(signed_url, meta),
         }
     assert local is not None
     return {
@@ -248,6 +238,7 @@ def resolve_attachment_plan(
         "name": local["name"],
         "size": local["size"],
         "sha256": local["sha256"],
+        "data": local["data"],
         "signedMeta": None,
         "fallbackText": None,
     }

@@ -851,16 +851,7 @@ test("inline <section> consent card holds on payment_hold when keyword is in sec
   });
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G1",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/1/agent",
-      marker: "G1-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G1", "two"),
     dom,
   });
 
@@ -877,16 +868,7 @@ test("inline <section> consent card approves routine command after scrolling All
   });
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G1",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/1/agent",
-      marker: "G1-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G1", "two"),
     dom,
   });
 
@@ -915,16 +897,7 @@ test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)
     origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G1",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/1/agent",
-      marker: "G1-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G1", "two"),
     dom,
     onSleep(ms) {
       if (confirmed) {
@@ -1109,6 +1082,7 @@ const scanFailures = [
   ["no_aside", "no_aside"], ["blank", "no_gemini_text"], ["replaced", "no_gemini_text"],
   ["skeleton", "activity_loading"], ["busy", "activity_loading"], ["root_skeleton", "activity_loading"], ["root_busy", "activity_loading"],
   ["stop", "no_earlier_hdr"], ["pill", "no_earlier_hdr"], ["no_standing_by", "no_earlier_hdr"],
+  ["not_standing_by", "no_earlier_hdr"], ["reply_no_history", "reply_without_action"], ["reply_live_with_history", "reply_without_action"],
 ];
 for (const [failure, reason] of scanFailures) {
 for (const phase of ["initial", "before click", "after confirmation"]) {
@@ -1126,7 +1100,9 @@ for (const phase of ["initial", "before click", "after confirmation"]) {
         asideReads += 1;
         if (afterConfirm ? allowBtn.clicked : asideReads === (phase === "initial" ? 3 : 4)) {
           if (failure === "no_aside") return null;
-          const text = failure === "blank" ? "" : failure === "replaced" ? "Unrelated activity" : failure === "no_standing_by" ? "Gemini" : "Gemini Standing by";
+          const text = failure === "blank" ? "" : failure === "replaced" ? "Unrelated activity" : failure === "no_standing_by" ? "Gemini" :
+            failure === "not_standing_by" ? "Gemini\nNot Standing by" : failure === "reply_no_history" ? "Gemini\nStanding by\nreply" :
+            failure === "reply_live_with_history" ? "Gemini\nreply" : "Gemini\nStanding by";
           const attrs = failure === "root_skeleton" ? { "data-testid": "vega-activity-panel-skeleton" } : failure === "root_busy" ? { "aria-busy": "true" } : {};
           const panel = new FakeElement("aside", { text, attrs });
           if (failure === "skeleton" || failure === "busy") {
@@ -1135,8 +1111,9 @@ for (const phase of ["initial", "before click", "after confirmation"]) {
             panel.appendChild(new FakeElement("h3", { text: "Earlier" }));
           } else if (failure === "stop" || failure === "pill") {
             panel.appendChild(new FakeElement("button", failure === "stop" ? { attrs: { "aria-label": "Stop Card A" } } : { text: "Needs approval" }));
-          } else if (["replaced", "root_skeleton", "root_busy"].includes(failure)) {
+          } else if (["replaced", "root_skeleton", "root_busy", "reply_live_with_history"].includes(failure)) {
             panel.appendChild(new FakeElement("h3", { text: "Earlier" }));
+            if (failure === "reply_live_with_history") panel.appendChild(new FakeElement("button", { attrs: { "aria-label": "Stop Historical Card" } }));
           }
           return panel;
         }
@@ -1158,14 +1135,15 @@ for (const phase of ["initial", "before click", "after confirmation"]) {
 }
 }
 
-test("loaded standing-by panel with no Earlier history has a verified zero", async () => {
+for (const history of [false, true]) test(history ? "loaded Earlier with historical reply has a verified zero" : "loaded standing-by panel with no Earlier history has a verified zero", async () => {
   const dom = buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] });
   const open = dom.openPanel.bind(dom);
   dom.openPanel = () => {
     open();
     const panel = dom.document.querySelector('aside[aria-label="Activity"]');
-    panel.children = panel.children.filter(el => el.tagName !== "H3");
-    panel._ownText = "Gemini Standing by";
+    if (history) panel.appendChild(new FakeElement("span", { text: "reply" }));
+    else panel.children = panel.children.filter(el => el.tagName !== "H3");
+    panel._ownText = "Gemini\n  Standing by  ";
   };
   const receipt = await runG2ApprovalFixture(dom);
   assert.equal(receipt.approvalAction, "none");

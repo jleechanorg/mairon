@@ -60,6 +60,8 @@ class FakeElement {
     if (selector === "button") return this.tagName === "BUTTON";
     if (selector === "h3") return this.tagName === "H3";
     if (selector === "section") return this.tagName === "SECTION";
+    if (selector === '[data-testid="vega-activity-panel-skeleton"]') return this.attrs["data-testid"] === "vega-activity-panel-skeleton";
+    if (selector === '[aria-busy="true"]') return this.attrs["aria-busy"] === "true";
     if (selector === 'aside[aria-label="Activity"]') {
       return this.tagName === "ASIDE" && this.ariaLabel === "Activity";
     }
@@ -331,6 +333,15 @@ async function runActivityScript({ cfg, dom, onSleep, onFill, check = async () =
   return JSON.parse(line.slice("ACTIVITY_RECEIPT ".length));
 }
 
+function approvalFixtureCfg(alias = "G2", account = "two") {
+  return { alias, email: `agent-${account}@example.com`, url: `https://gemini.google.com/u/${alias.slice(1)}/agent`,
+    marker: `${alias}-REFILL-1`, fill: false, approve: true, approveDryRun: false,
+    until: Math.floor(Date.now() / 1000) + 3600 };
+}
+function runG2ApprovalFixture(dom) {
+  return runActivityScript({ dom, cfg: approvalFixtureCfg() });
+}
+
 test("11 Stop buttons + 4 Needs approval pills before Earlier => active=11, needsApproval=4, activeProgressing=7", async () => {
   const liveCards = Array.from({ length: 11 }, (_, i) => ({
     title: `Task ${i + 1}`,
@@ -589,19 +600,7 @@ test("inline Allow clicks when payment keywords appear only in distant ancestor 
     ancestorText: "Payments lane prod deploy stripe billing context from earlier task",
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked, 1);
   assert.equal(receipt.approvedCount, 1);
@@ -615,19 +614,7 @@ test("inline Allow still holds on payment_hold when keyword is inside the consen
     ancestorText: "Normal task wrapper",
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked || 0, 0);
   assert.equal(receipt.approvedCount, 0);
@@ -680,16 +667,7 @@ test("approveCards polls for delayed inline consent button render (>1.5s)", asyn
   };
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G3",
-      email: "agent-three@example.com",
-      url: "https://gemini.google.com/u/3/agent",
-      marker: "G3-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G3", "three"),
     dom,
     onSleep(ms) {
       if (pillClicked && !cardRendered) {
@@ -727,16 +705,7 @@ test("approveCards polls approveScan for delayed pill clear (>3.5s) and stops ea
     origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G2", "two"),
     dom,
     onSleep(ms) {
       if (confirmed) {
@@ -778,16 +747,7 @@ test("genuine stuck button after confirm reports button_not_cleared with approve
     origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G2", "two"),
     dom,
     onSleep(ms) {
       if (confirmed) {
@@ -828,16 +788,7 @@ test("genuine stuck button without confirm card reports button_not_cleared with 
   };
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G3",
-      email: "agent-three@example.com",
-      url: "https://gemini.google.com/u/3/agent",
-      marker: "G3-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G3", "three"),
     dom,
     onSleep(ms) {
       if (pillClicked) {
@@ -900,16 +851,7 @@ test("inline <section> consent card holds on payment_hold when keyword is in sec
   });
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G1",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/1/agent",
-      marker: "G1-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G1", "two"),
     dom,
   });
 
@@ -926,16 +868,7 @@ test("inline <section> consent card approves routine command after scrolling All
   });
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G1",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/1/agent",
-      marker: "G1-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G1", "two"),
     dom,
   });
 
@@ -964,16 +897,7 @@ test("approveCards recovers from delayed badge clear at 10.5s (7 x 1500ms polls)
     origQueryAll(sel).filter((el) => !confirmed || el !== allowBtn);
 
   const receipt = await runActivityScript({
-    cfg: {
-      alias: "G1",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/1/agent",
-      marker: "G1-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
+    cfg: approvalFixtureCfg("G1", "two"),
     dom,
     onSleep(ms) {
       if (confirmed) {
@@ -1117,19 +1041,7 @@ test("replenished queue with identical count=5 counts confirmed click and title-
     },
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked, 2);
   assert.equal(receipt.needsApprovalFound, 5);
@@ -1152,19 +1064,7 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
     },
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked, 1);
   assert.equal(receipt.needsApprovalFound, 5);
@@ -1176,6 +1076,80 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
   assert.equal(receipt.needsApprovalRemaining, 5);
   assert.equal(receipt.approvalAction, "partial");
   assert.equal(receipt.approvalReason, "button_not_cleared");
+});
+
+const scanFailures = [
+  ["no_aside", "no_aside"], ["blank", "no_gemini_text"], ["replaced", "no_gemini_text"],
+  ["skeleton", "activity_loading"], ["busy", "activity_loading"], ["root_skeleton", "activity_loading"], ["root_busy", "activity_loading"],
+  ["stop", "no_earlier_hdr"], ["pill", "no_earlier_hdr"], ["no_standing_by", "no_earlier_hdr"],
+  ["not_standing_by", "no_earlier_hdr"], ["reply_no_history", "reply_without_action"], ["reply_live_with_history", "reply_without_action"],
+];
+for (const [failure, reason] of scanFailures) {
+for (const phase of ["initial", "before click", "after confirmation"]) {
+  test(`approval scan failure ${failure} ${phase} reports unknown progress`, async () => {
+    const afterConfirm = phase === "after confirmation";
+    const { dom, allowBtn } = buildMultiCardConsentDom({
+      initialTitles: ["Card A", "Card B"],
+      onConfirm(_n, titles) { return titles; },
+    });
+    const original = dom.document.querySelector.bind(dom.document);
+    let asideReads = 0;
+    dom.document.querySelector = (selector) => {
+      if (selector === 'aside[aria-label="Activity"]') {
+        // The fixture rebuilds once, then reads activity, initial approval, and pre-click.
+        asideReads += 1;
+        if (afterConfirm ? allowBtn.clicked : asideReads === (phase === "initial" ? 3 : 4)) {
+          if (failure === "no_aside") return null;
+          const text = failure === "blank" ? "" : failure === "replaced" ? "Unrelated activity" : failure === "no_standing_by" ? "Gemini" :
+            failure === "not_standing_by" ? "Gemini\nNot Standing by" : failure === "reply_no_history" ? "Gemini\nStanding by\nreply" :
+            failure === "reply_live_with_history" ? "Gemini\nreply" : "Gemini\nStanding by";
+          const attrs = failure === "root_skeleton" ? { "data-testid": "vega-activity-panel-skeleton" } : failure === "root_busy" ? { "aria-busy": "true" } : {};
+          const panel = new FakeElement("aside", { text, attrs });
+          if (failure === "skeleton" || failure === "busy") {
+            const attrs = failure === "skeleton" ? { "data-testid": "vega-activity-panel-skeleton" } : { "aria-busy": "true" };
+            panel.appendChild(new FakeElement("div", { attrs }));
+            panel.appendChild(new FakeElement("h3", { text: "Earlier" }));
+          } else if (failure === "stop" || failure === "pill") {
+            panel.appendChild(new FakeElement("button", failure === "stop" ? { attrs: { "aria-label": "Stop Card A" } } : { text: "Needs approval" }));
+          } else if (["replaced", "root_skeleton", "root_busy", "reply_live_with_history"].includes(failure)) {
+            panel.appendChild(new FakeElement("h3", { text: "Earlier" }));
+            if (failure === "reply_live_with_history") panel.appendChild(new FakeElement("button", { attrs: { "aria-label": "Stop Historical Card" } }));
+          }
+          return panel;
+        }
+      }
+      return original(selector);
+    };
+    const receipt = await runG2ApprovalFixture(dom);
+    assert.equal(allowBtn.clicked || 0, afterConfirm ? 1 : 0);
+    assert.equal(receipt.needsApprovalFound, phase === "initial" ? 0 : 2);
+    assert.equal(receipt.confirmedClicks, afterConfirm ? 1 : 0);
+    assert.equal(receipt.clearedCount, 0);
+    assert.equal(receipt.approvedCount, 0);
+    assert.equal(receipt.approvalReason, reason);
+    assert.equal(receipt.approvalAction, "unverified");
+    assert.equal(receipt.needsApprovalRemaining, null);
+    assert.equal(receipt.needsApproval, null);
+    assert.equal(receipt.activeProgressing, null);
+  });
+}
+}
+
+for (const history of [false, true]) test(history ? "loaded Earlier with historical reply has a verified zero" : "loaded standing-by panel with no Earlier history has a verified zero", async () => {
+  const dom = buildSyntheticDom({ email: "agent-two@example.com", liveCards: [] });
+  const open = dom.openPanel.bind(dom);
+  dom.openPanel = () => {
+    open();
+    const panel = dom.document.querySelector('aside[aria-label="Activity"]');
+    if (history) panel.appendChild(new FakeElement("span", { text: "reply" }));
+    else panel.children = panel.children.filter(el => el.tagName !== "H3");
+    panel._ownText = "Gemini\n  Standing by  ";
+  };
+  const receipt = await runG2ApprovalFixture(dom);
+  assert.equal(receipt.approvalAction, "none");
+  assert.equal(receipt.active, 0);
+  assert.equal(receipt.needsApprovalRemaining, 0);
+  assert.equal(receipt.activeProgressing, 0);
 });
 
 test("live refill requires an open matching claim and clips the delivery deadline", () => {

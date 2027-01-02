@@ -60,9 +60,16 @@ var activity=async()=>{
 var approveScan=()=>tab.evaluate(()=>{
  const d=document.querySelector('aside[aria-label="Activity"]');
  if(!d)return {err:'no_aside'};
+ if(!d.innerText.includes('Gemini'))return {err:'no_gemini_text'};
+ if(d.getAttribute('data-testid')==='vega-activity-panel-skeleton'||d.getAttribute('aria-busy')==='true'||d.querySelector('[data-testid="vega-activity-panel-skeleton"]')||d.querySelector('[aria-busy="true"]'))return {err:'activity_loading'};
  const h=[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
- if(!h)return {n:0,titles:[]};
- const bs=[...d.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Needs approval'&&(b.compareDocumentPosition(h)&4));
+ const approvalButtons=[...d.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Needs approval');
+ const lines=d.innerText.split('\n').map(x=>x.trim()), historyIndex=h?lines.indexOf('Earlier'):-1;
+ const liveLines=historyIndex>=0?lines.slice(0,historyIndex):lines;
+ const liveStops=[...d.querySelectorAll('button[aria-label^="Stop "]')].filter(b=>!h||(b.compareDocumentPosition(h)&4));
+ if(!liveStops.length&&liveLines.includes('reply'))return {err:'reply_without_action'};
+ if(!h)return (!liveLines.includes('Standing by')||liveStops.length||approvalButtons.length)?{err:'no_earlier_hdr'}:{n:0,titles:[]};
+ const bs=approvalButtons.filter(b=>b.compareDocumentPosition(h)&4);
  const titles=bs.map(b=>{let n=b.parentElement,t='';for(let i=0;i<8&&n&&n!==d;i++,n=n.parentElement){const s=n.querySelector('button[aria-label^="Stop "]');if(s){t=s.getAttribute('aria-label').slice(5);break;}}return t.replace(/[^A-Za-z0-9 ._#:\/()-]/g,'').trim().slice(0,48);});
  return {n:bs.length,titles};
 });
@@ -91,7 +98,7 @@ var approveConfirm=()=>tab.evaluate((payRe)=>{
 },cfg.payRe);
 var approveCards=async(r)=>{
  if(cfg.approve===false)return r;
- const out=(o)=>{const na=o.needsApprovalRemaining!==undefined?o.needsApprovalRemaining:(o.needsApprovalFound||0);const res={...r,needsApprovalFound:0,approvedCount:0,confirmedClicks:0,clearedCount:0,replenishedCount:0,approvedTitles:[],needsApprovalRemaining:0,...o};res.needsApproval=(o.approvalAction==='unverified')?null:na;res.activeProgressing=(res.needsApproval===null||typeof r.active!=='number')?null:Math.max(0,r.active-res.needsApproval);return res;};
+ const out=(o)=>{const na=o.approvalAction==='unverified'?null:o.needsApprovalRemaining!==undefined?o.needsApprovalRemaining:(o.needsApprovalFound||0);const res={...r,needsApprovalFound:0,approvedCount:0,confirmedClicks:0,clearedCount:0,replenishedCount:0,approvedTitles:[],...o,needsApprovalRemaining:na};res.needsApproval=na;res.activeProgressing=(res.needsApproval===null||typeof r.active!=='number')?null:Math.max(0,r.active-res.needsApproval);return res;};
  const titleDropped=(preTitles,postTitles)=>{const t=preTitles&&preTitles[0];if(!t)return false;const cnt=(a)=>a.filter(x=>x===t).length;return cnt(postTitles||[])<cnt(preTitles);};
  let s=await approveScan();
  if(s.err)return out({approvalAction:'unverified',approvalReason:s.err});
@@ -103,7 +110,8 @@ var approveCards=async(r)=>{
   if(Date.now()>=cfg.until*1000){why='expired';break;}
   if(!await same()){why='same_check_failed';break;}
   const pre=await approveScan();
-  if(pre.err||!pre.n){remaining=pre.n||0;break;}
+  if(pre.err){why=pre.err;remaining=null;break;}
+  if(!pre.n){remaining=0;break;}
   const c=await approveClick();
   if(!c.clicked)break;
   let cf={confirmed:null};
@@ -125,13 +133,13 @@ var approveCards=async(r)=>{
   }else{
    post=await approveScan();
   }
-  if(post.err){why=post.err;break;}
+  if(post.err){why=post.err;remaining=null;break;}
   remaining=post.n;
   const dropped=titleDropped(pre.titles,post.titles);
   if(post.n<pre.n||dropped){approved++;cleared++;if(post.n>=pre.n)replenished++;titles.push(pre.titles[0]||'');}
   else{why='button_not_cleared';break;}
  }
- const action=why==='expired'?'expired':why==='same_check_failed'?'unverified':remaining===0?'approved':'partial';
+ const action=why==='expired'?'expired':(why==='same_check_failed'||remaining===null)?'unverified':remaining===0?'approved':'partial';
  return out({needsApprovalFound:found,approvedCount:approved,confirmedClicks:confirmed,clearedCount:cleared,replenishedCount:replenished,approvedTitles:titles.slice(0,8),needsApprovalRemaining:remaining,approvalAction:action,...(why?{approvalReason:why}:{}),...(confirmLabel?{approvalConfirm:confirmLabel}:{}),...(dialogHead?{approvalDialog:dialogHead}:{})});
 };
 var submit=async(box,msg)=>{

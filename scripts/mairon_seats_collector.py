@@ -43,6 +43,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from mairon_seat_metrics import (  # noqa: E402
     VALID_ARTIFACT_KINDS,
     _as_non_bool_int,
+    _has_unverified_action,
     classify_seat,
     parse_iso_utc,
 )
@@ -168,7 +169,7 @@ def _extract_held_payment(entry: dict[str, Any]) -> int:
 
 
 def _is_readable_entry(entry: dict[str, Any]) -> bool:
-    if entry.get("action") == "unverified":
+    if _has_unverified_action(entry):
         return False
     if _as_non_bool_int(entry.get("active")) is None:
         return False
@@ -423,6 +424,7 @@ def _collect_seat_record(
     )
 
     held_payment = _extract_held_payment(latest_entry) if latest_entry else 0
+    # Keep the legacy integer schema; readable=False means this count is unknown.
     raw_remaining = (
         _as_non_bool_int(latest_entry.get("needsApprovalRemaining")) or 0
         if latest_entry

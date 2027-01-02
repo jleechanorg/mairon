@@ -94,6 +94,36 @@ class MaironSeatMetricsTests(unittest.TestCase):
         stale = {"time": self._ts(91), "agent": "G1", "active": 2, "action": "observe"}
         self.assertEqual(sm.classify_seat(stale, self.now), "DEGRADED")
 
+    def test_approval_scan_unknown_never_healthy_in_metrics_or_collector(self) -> None:
+        from mairon_seats_collector import _collect_seat_record
+
+        valid = {"time": self._ts(5), "agent": "G2", "active": 2, "action": "observe",
+                 "approvalAction": "none", "needsApprovalRemaining": 0,
+                 "needsApproval": 0, "activeProgressing": 2,
+                 "artifacts": [{"kind": "pr", "ref": "receipt-only"}]}
+        unknown = {**valid, "approvalAction": "unverified", "approvalReason": "no_aside",
+                   "needsApprovalRemaining": None, "needsApproval": None, "activeProgressing": None}
+        for receipt, state, verified in ((unknown, "UNVERIFIED", False), (valid, "HEALTHY", True)):
+            with self.subTest(state=state):
+                self.assertEqual(sm.classify_seat(receipt, self.now), state)
+                metric = sm.output_per_slot_hour([receipt], 1, now=self.now)
+                self.assertEqual(metric["status"], state)
+                self.assertEqual(metric["verified_receipts"], int(verified))
+                self.assertEqual(metric["unverified_receipts"], int(not verified))
+                self.assertEqual(metric["artifacts_count"], int(verified))
+                entries = [(sm.parse_iso_utc(receipt["time"]), 0, receipt)]
+                record = _collect_seat_record("G2", entries, [], [], None, {}, self.now)
+                self.assertEqual(record["state"], state)
+                self.assertEqual(record["readable"], verified)
+                self.assertEqual(record["last_artifact"] is not None, verified)
+                actual = [(self.now, "pr", "independent")]
+                record = _collect_seat_record("G2", entries, [], actual, None, {}, self.now)
+                self.assertEqual(record["state"], state)
+                self.assertEqual(record["readable"], verified)
+                self.assertEqual(record["last_artifact"]["ref"], "independent")
+                self.assertTrue(record["progressing"])  # Independent artifact, not probe progress
+                self.assertEqual(record["needs_approval"], 0)  # Legacy integer; unreadable is unknown
+
     def test_output_per_slot_hour_artifacts_and_dedup(self) -> None:
         receipts = [
             {

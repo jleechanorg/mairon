@@ -187,7 +187,7 @@ def action_ledger_counts(rows):
         attempt = row.get("attempt_id")
         if not isinstance(attempt, str) or not attempt.strip():
             continue
-        evidence = merged.setdefault(attempt, {"receipt": False, "start": False})
+        evidence = merged.setdefault(attempt.strip(), {"receipt": False, "start": False})
         if proven(row.get("transport_receipt")):
             evidence["receipt"] = True
         if proven(row.get("verified_start")):

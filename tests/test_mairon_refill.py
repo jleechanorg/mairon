@@ -413,6 +413,17 @@ class Handoff(unittest.TestCase):
             self.assertIn(needle, story)
         self.assertIn("MAI-007", (ROOT / "mairon/stories/README.md").read_text())
 
+    def test_trimmed_attempt_id_merges_evidence_into_single_attempt(self):
+        import mairon_refill as refill
+        rows = [
+            {"attempt_id": "a1", "transport_receipt": "rcpt-1"},
+            {"attempt_id": " a1 ", "verified_start": "start-1"},
+        ]
+        self.assertEqual(
+            refill.action_ledger_counts(rows),
+            {"sent": 1, "starts": 1, "unresolved_intents": 0},
+        )
+
     def test_missing_r1_coverage_is_incomplete(self):
         manifest_ok = {"complete": True, "jobs": ["F", "R", "W"]}
         rows = {"F1": {"job": "F"}, "R1": {"job": "R"}, "W1": {"job": "W"}}

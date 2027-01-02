@@ -467,7 +467,7 @@ def handle(
         os.close(lock_fd)
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", required=True, help="Configured Dot account alias")
     parser.add_argument(
@@ -477,7 +477,7 @@ def main() -> int:
         "--state", type=Path, required=True, help="Private durable state directory"
     )
     parser.add_argument("--lane", required=True, help="Stable lane identifier")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         args.account, args.expected_digest = _load_dot_identity(args.account)
         raw = sys.stdin.read(1_000_001)

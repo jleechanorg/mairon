@@ -597,7 +597,7 @@ def collect_seats(
     seat_map = _load_json_dict(seat_map_path)
     live_artifacts: dict[str, list[tuple[datetime, str, str]]] = {}
     if live:
-        target_repos = list(repos) or ["jleechanorg/worldai", "jleechanorg/worldai_fe"]
+        target_repos = list(repos) or ["jleechanorg/worldarchitect.ai", "jleechanorg/worldai_frontend"]
         fetched, rate_limited = fetch_live_seat_artifacts(
             target_repos, seat_map, runner=runner
         )

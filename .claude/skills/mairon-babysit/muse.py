@@ -11,7 +11,7 @@ def probe(binding, tag, message=None):
     return "const b=" + json.dumps(binding) + ",tag=" + json.dumps(tag) + ",msg=" + json.dumps(message) + r""";
 const matches = (await listBrowserTabs()).filter(t => t.url === b.url);
 if (matches.length !== 1) throw Error("ambiguous tab");
-await attachBrowserTab(matches[0].id);
+await attachBrowserTab(matches[0].targetId || matches[0].id);
 const result = await page.evaluate(({b, tag, msg}) => {
   const one = selector => {
     const els = document.querySelectorAll(selector);

@@ -7,7 +7,7 @@ cd "$HOME/.local/state/gemini-agent"
 # admitted click drains, including hourly probes that run without --fill.
 python3 -c '
 import fcntl, os, sys
-if "--observe-only" not in sys.argv and "--print-cli-probe" not in sys.argv:
+if "--print-cli-probe" not in sys.argv:
     os.makedirs("../mairon-orch", mode=0o700, exist_ok=True)
     fd=os.open("../mairon-orch/sender.lock",os.O_RDWR|os.O_CREAT,0o600)
     fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -155,9 +155,9 @@ for(const agent of base.agents){
   if(['sent','already sent','uncertain'].includes(r.cliProbeAction)){fs.writeFileSync(agent.alias+'.cli-hb',String(hourSlot));r.cliProbeVerified=false;}
   const after=before?focus():null;
   if(before&&after){if(before!==after||!r.focusPreserved)r.focusPreserved=false;}else{r.osFocus='unavailable';}
- }catch(e){r.action='unverified';r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':'aside_probe_failed';}
+ }catch(e){r.action='unverified';const detail=String(e?.stderr||e?.message||'').replace(/\s+/g,' ').trim().slice(0,160);r.err=e?.code==='ETIMEDOUT'?'ETIMEDOUT':(detail||'aside_probe_failed');}
  const line=JSON.stringify({time:new Date().toISOString(),...r});
- console.log(line);fs.appendFileSync('receipts.jsonl',line+'\n');
- if(r.focusPreserved===false)break;
+ console.log(line);if(!process.argv.includes('--observe-only'))fs.appendFileSync('receipts.jsonl',line+'\n');
+ if(r.focusPreserved===false)continue;
 }
 NODE

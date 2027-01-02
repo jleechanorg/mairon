@@ -161,7 +161,7 @@ var inspect=async()=>{
  if(count===null||!await same())return {...r,action:'unverified',reason:res.reason||'same_check_after'};
  r=await approveCards(r);
  if(!await same())return {...r,action:'unverified',reason:'same_check_after_approve'};
- if(!cfg.fill||count>=5)return r;
+ if(!cfg.fill||count>=6)return r;
  if(cfg.live&&count!==0)return {...r,action:"busy"};
  const admission=()=>Date.now()>=cfg.until*1000?'expired':cfg.live&&(!cfg.window||cfg.window.owner!==cfg.liveOwner||cfg.window.revision!==cfg.liveRevision||cfg.window.until!==cfg.liveUntil||cfg.window.paused===true||cfg.window.claim!==cfg.marker)?'unverified':null;
  if(admission())return {...r,action:admission()};
@@ -169,7 +169,7 @@ var inspect=async()=>{
  await tab.locator('aside[aria-label="Activity"] button[aria-label="Close panel"]').click({timeout:3200});
  let box=tab.locator('[contenteditable=true][aria-label="Ask Gemini"]');
  if(!await same()||await box.count()!==1||(await box.innerText()).trim())return {...r,action:'draft or unverified'};
- let msg=cfg.live?cfg.marker+" "+cfg.instructions:cfg.marker+' '+(5-count)+' additional parallel activities needed. '+cfg.instructions;
+ let msg=cfg.live?cfg.marker+" "+cfg.instructions:cfg.marker+' '+(6-count)+' additional parallel activities needed. '+cfg.instructions;
  if(admission())return {...r,action:admission()};
  await box.fill(msg);
  const stopped=await submit(box,msg);

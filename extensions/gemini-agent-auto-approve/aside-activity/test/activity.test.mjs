@@ -1178,6 +1178,43 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
   assert.equal(receipt.approvalReason, "button_not_cleared");
 });
 
+for (const afterConfirm of [false, true]) {
+  test(`approval scan failure ${afterConfirm ? "after confirmation" : "before click"} reports unknown progress`, async () => {
+    const { dom, allowBtn } = buildMultiCardConsentDom({
+      initialTitles: ["Card A", "Card B"],
+      onConfirm(_n, titles) { return titles; },
+    });
+    const original = dom.document.querySelector.bind(dom.document);
+    let asideReads = 0;
+    dom.document.querySelector = (selector) => {
+      if (selector === 'aside[aria-label="Activity"]') {
+        // The fixture rebuilds once, then reads activity, initial approval, and pre-click.
+        asideReads += 1;
+        if (afterConfirm ? allowBtn.clicked : asideReads === 4) return null;
+      }
+      return original(selector);
+    };
+    const receipt = await runActivityScript({
+      cfg: {
+        alias: "G2", email: "agent-two@example.com", url: "https://gemini.google.com/u/2/agent",
+        marker: "G2-REFILL-1", fill: false, approve: true, approveDryRun: false,
+        until: Math.floor(Date.now() / 1000) + 3600,
+      },
+      dom,
+    });
+    assert.equal(allowBtn.clicked || 0, afterConfirm ? 1 : 0);
+    assert.equal(receipt.needsApprovalFound, 2);
+    assert.equal(receipt.confirmedClicks, afterConfirm ? 1 : 0);
+    assert.equal(receipt.clearedCount, 0);
+    assert.equal(receipt.approvedCount, 0);
+    assert.equal(receipt.approvalReason, "no_aside");
+    assert.equal(receipt.approvalAction, "unverified");
+    assert.equal(receipt.needsApprovalRemaining, null);
+    assert.equal(receipt.needsApproval, null);
+    assert.equal(receipt.activeProgressing, null);
+  });
+}
+
 test("live refill requires an open matching claim and clips the delivery deadline", () => {
   const shell = fs.readFileSync(path.join(PKG_DIR, "check.sh"), "utf8");
   const source = shell.match(/const openClaims=[\s\S]*?const liveRoute=[\s\S]*?\n};/);

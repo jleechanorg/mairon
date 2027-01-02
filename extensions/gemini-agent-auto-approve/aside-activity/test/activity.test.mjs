@@ -331,6 +331,14 @@ async function runActivityScript({ cfg, dom, onSleep, onFill, check = async () =
   return JSON.parse(line.slice("ACTIVITY_RECEIPT ".length));
 }
 
+function runG2ApprovalFixture(dom) {
+  return runActivityScript({ dom, cfg: {
+    alias: "G2", email: "agent-two@example.com", url: "https://gemini.google.com/u/2/agent",
+    marker: "G2-REFILL-1", fill: false, approve: true, approveDryRun: false,
+    until: Math.floor(Date.now() / 1000) + 3600,
+  }});
+}
+
 test("11 Stop buttons + 4 Needs approval pills before Earlier => active=11, needsApproval=4, activeProgressing=7", async () => {
   const liveCards = Array.from({ length: 11 }, (_, i) => ({
     title: `Task ${i + 1}`,
@@ -589,19 +597,7 @@ test("inline Allow clicks when payment keywords appear only in distant ancestor 
     ancestorText: "Payments lane prod deploy stripe billing context from earlier task",
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked, 1);
   assert.equal(receipt.approvedCount, 1);
@@ -615,19 +611,7 @@ test("inline Allow still holds on payment_hold when keyword is inside the consen
     ancestorText: "Normal task wrapper",
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked || 0, 0);
   assert.equal(receipt.approvedCount, 0);
@@ -1117,19 +1101,7 @@ test("replenished queue with identical count=5 counts confirmed click and title-
     },
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked, 2);
   assert.equal(receipt.needsApprovalFound, 5);
@@ -1152,19 +1124,7 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
     },
   });
 
-  const receipt = await runActivityScript({
-    cfg: {
-      alias: "G2",
-      email: "agent-two@example.com",
-      url: "https://gemini.google.com/u/2/agent",
-      marker: "G2-REFILL-1",
-      fill: false,
-      approve: true,
-      approveDryRun: false,
-      until: Math.floor(Date.now() / 1000) + 3600,
-    },
-    dom,
-  });
+  const receipt = await runG2ApprovalFixture(dom);
 
   assert.equal(allowBtn.clicked, 1);
   assert.equal(receipt.needsApprovalFound, 5);
@@ -1178,8 +1138,9 @@ test("unchanged card with identical count=5 records confirmedClick=1 but approve
   assert.equal(receipt.approvalReason, "button_not_cleared");
 });
 
-for (const afterConfirm of [false, true]) {
-  test(`approval scan failure ${afterConfirm ? "after confirmation" : "before click"} reports unknown progress`, async () => {
+for (const phase of ["initial", "before click", "after confirmation"]) {
+  test(`approval scan failure ${phase} reports unknown progress`, async () => {
+    const afterConfirm = phase === "after confirmation";
     const { dom, allowBtn } = buildMultiCardConsentDom({
       initialTitles: ["Card A", "Card B"],
       onConfirm(_n, titles) { return titles; },
@@ -1190,20 +1151,13 @@ for (const afterConfirm of [false, true]) {
       if (selector === 'aside[aria-label="Activity"]') {
         // The fixture rebuilds once, then reads activity, initial approval, and pre-click.
         asideReads += 1;
-        if (afterConfirm ? allowBtn.clicked : asideReads === 4) return null;
+        if (afterConfirm ? allowBtn.clicked : asideReads === (phase === "initial" ? 3 : 4)) return null;
       }
       return original(selector);
     };
-    const receipt = await runActivityScript({
-      cfg: {
-        alias: "G2", email: "agent-two@example.com", url: "https://gemini.google.com/u/2/agent",
-        marker: "G2-REFILL-1", fill: false, approve: true, approveDryRun: false,
-        until: Math.floor(Date.now() / 1000) + 3600,
-      },
-      dom,
-    });
+    const receipt = await runG2ApprovalFixture(dom);
     assert.equal(allowBtn.clicked || 0, afterConfirm ? 1 : 0);
-    assert.equal(receipt.needsApprovalFound, 2);
+    assert.equal(receipt.needsApprovalFound, phase === "initial" ? 0 : 2);
     assert.equal(receipt.confirmedClicks, afterConfirm ? 1 : 0);
     assert.equal(receipt.clearedCount, 0);
     assert.equal(receipt.approvedCount, 0);

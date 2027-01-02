@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Account-bound Dot CLI for Mairon heartbeats and one-shot worker dispatch."""
 import argparse
+import base64
 import fcntl
 import hashlib
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -11,6 +13,7 @@ import subprocess
 import sys
 
 from cloud import frontmost_app
+from dot_aside_attachments import AttachmentError, validate_local_attachment
 
 STATE = Path.home() / ".local/state/mairon-babysit"
 
@@ -48,7 +51,14 @@ def binding(account):
     return accounts[0], live[0], expected, url
 
 
-def invoke(account, message, limit):
+def invoke(account, message, limit, attachment_path=None):
+    attachment = None
+    if attachment_path is not None:
+        require(message is not None, "ATTACHMENT_REQUIRES_SEND")
+        try:
+            attachment = validate_local_attachment(attachment_path)
+        except AttachmentError as exc:
+            raise SystemExit("DOT_ASIDE_" + exc.code) from None
     user, profile, expected, url = binding(account)
     require(re.fullmatch(r"[a-zA-Z0-9_-]+", profile), "PROFILE_INVALID")
     # One writer per profile across scheduled and manual dispatch (mairon-steer step 3).
@@ -64,13 +74,22 @@ def invoke(account, message, limit):
         if pinned is not None:
             require(pinned == url or re.fullmatch(r"https://chatgpt\.com/dots/[a-f0-9-]{36}~[a-f0-9]{32}", pinned),
                     "DESTINATION")
-        params = json.dumps(dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit))
+        params_dict = dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit)
+        intent_suffix = ""
+        if attachment is not None:
+            # Bytes are injected in the page: Aside setInputFiles rejects outside paths (orch-ff24).
+            params_dict["attachment"] = dict(
+                name=attachment["name"],
+                type=mimetypes.guess_type(attachment["name"])[0] or "application/octet-stream",
+                base64=base64.b64encode(attachment["data"]).decode("ascii"))
+            intent_suffix = attachment["sha256"]
+        params = json.dumps(params_dict)
         # The CLI accepts one REPL statement per line. Keep message contents off argv.
         script = "await (" + " ".join(code.splitlines()) + ")(" + params + ")\n"
         if message is not None:
             # A lost response after submission is ambiguous. Reconcile instead of replaying.
             require(pinned, "READ_FIRST")
-            intent = STATE / ("dot-request-" + hashlib.sha256((key+message).encode()).hexdigest())
+            intent = STATE / ("dot-request-" + hashlib.sha256((key + message + intent_suffix).encode()).hexdigest())
             with intent.open("a+") as file:
                 file.seek(0)
                 prior = file.read()
@@ -93,6 +112,10 @@ def invoke(account, message, limit):
             require(False, result["error"])
         if message is not None:
             require(result.get("sent") is True, "SEND_UNVERIFIED")
+            if result.get("attachmentMode") == "upload" and result.get("attachmentReceipt") is not True:
+                with intent.open("a") as file:
+                    file.write("text_sent_attachment_unverified\n")
+                require(False, "ATTACHMENT_UNVERIFIED")
             with intent.open("a") as file:
                 file.write("verified\n")
             return "DOT_SENT_VERIFIED"
@@ -106,18 +129,20 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", required=True)
+    parser.add_argument("--attachment", default=None, help="Optional local file to attach (<= 20 MB)")
     parser.add_argument("operation", choices=("read", "send-once"))
     parser.add_argument("value")
     args = parser.parse_args()
     try:
         if args.operation == "read":
+            require(args.attachment is None, "ATTACHMENT_REQUIRES_SEND")
             n = int(args.value)
             require(n > 0, "INVALID_LIMIT")
             print(invoke(args.account, None, n))
         else:
             text = Path(args.value).read_text().strip()
             require(text, "EMPTY_MESSAGE")
-            print(invoke(args.account, text, 0))
+            print(invoke(args.account, text, 0, args.attachment))
     except (KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         sys.exit("DOT_ASIDE_CONFIG_OR_RESULT_INVALID")
 

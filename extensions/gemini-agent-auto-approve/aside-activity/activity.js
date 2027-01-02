@@ -60,10 +60,11 @@ var activity=async()=>{
 var approveScan=()=>tab.evaluate(()=>{
  const d=document.querySelector('aside[aria-label="Activity"]');
  if(!d)return {err:'no_aside'};
- if(d.querySelector('[data-testid="vega-activity-panel-skeleton"]')||d.querySelector('[aria-busy="true"]'))return {err:'activity_loading'};
+ if(!d.innerText.includes('Gemini'))return {err:'no_gemini_text'};
+ if(d.getAttribute('data-testid')==='vega-activity-panel-skeleton'||d.getAttribute('aria-busy')==='true'||d.querySelector('[data-testid="vega-activity-panel-skeleton"]')||d.querySelector('[aria-busy="true"]'))return {err:'activity_loading'};
  const h=[...d.querySelectorAll('h3')].find(e=>e.innerText.trim()==='Earlier');
  const approvalButtons=[...d.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Needs approval');
- if(!h)return (d.querySelector('button[aria-label^="Stop "]')||approvalButtons.length)?{err:'no_earlier_hdr'}:{n:0,titles:[]};
+ if(!h)return (!d.innerText.includes('Standing by')||d.querySelector('button[aria-label^="Stop "]')||approvalButtons.length)?{err:'no_earlier_hdr'}:{n:0,titles:[]};
  const bs=approvalButtons.filter(b=>b.compareDocumentPosition(h)&4);
  const titles=bs.map(b=>{let n=b.parentElement,t='';for(let i=0;i<8&&n&&n!==d;i++,n=n.parentElement){const s=n.querySelector('button[aria-label^="Stop "]');if(s){t=s.getAttribute('aria-label').slice(5);break;}}return t.replace(/[^A-Za-z0-9 ._#:\/()-]/g,'').trim().slice(0,48);});
  return {n:bs.length,titles};

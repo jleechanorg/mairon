@@ -43,8 +43,9 @@ export class Attention {
     let newDecisions = 0;
     if (!input.stale) {
       for (const reply of input.replies ?? []) {
-        const turn = reply.turn ? key(reply.route, 'turn', reply.turn) : undefined;
-        const guid = reply.guid ? key(reply.route, 'guid', reply.guid) : undefined;
+        if (typeof reply.route !== 'string' || !reply.route.trim()) continue;
+        const turn = typeof reply.turn === 'string' && reply.turn.trim() ? key(reply.route, 'turn', reply.turn) : undefined;
+        const guid = typeof reply.guid === 'string' && reply.guid.trim() ? key(reply.route, 'guid', reply.guid) : undefined;
         const id = guid ?? (turn && (state.aliases[turn] ?? turn));
         if (!id) continue;
         let row = state.replies[id];

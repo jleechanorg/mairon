@@ -11,3 +11,19 @@ test('shared attention scenarios remain scoped and silent on replay', () => {
     assert.deepEqual(model.apply(step), { unread: step.unread, decisions: step.decisions, alerts: step.alerts });
   }
 });
+
+test('whitespace-only route, guid, and turn identifiers are ignored without phantom alerts', () => {
+  const model = new Attention();
+  assert.deepEqual(model.apply({ scope: 'pair-a', replies: [] }), { unread: 0, decisions: 0, alerts: 0 });
+  const result = model.apply({
+    scope: 'pair-a',
+    replies: [
+      { route: '', guid: 'g1' },
+      { route: '   ', guid: 'g2' },
+      { route: 'chat-a', guid: '   ' },
+      { route: 'chat-a', turn: '   ' },
+      { route: 'chat-a', guid: '   ', turn: '   ' },
+    ],
+  });
+  assert.deepEqual(result, { unread: 0, decisions: 0, alerts: 0 });
+});

@@ -16,3 +16,8 @@ test("non-HTTPS, malformed, credentialed and nested destinations stay plain", ()
   const text = "http://example.invalid file:///tmp/x javascript:https://example.invalid https://@example.invalid https:///bad https://bad\\path https://user:pass@example.invalid";
   assert.deepEqual(chatLinkParts(text), [{ text }]);
 });
+
+test("dot-only hostnames stay plain text instead of becoming clickable links", () => {
+  const text = "https://./ https://../ https://.../path";
+  assert.deepEqual(chatLinkParts(text), [{ text }]);
+});

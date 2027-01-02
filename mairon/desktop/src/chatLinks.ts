@@ -19,7 +19,7 @@ export function chatLinkParts(text: string): ChatLinkPart[] {
     if (!authority || label.includes("\\") || authority.includes("@")) continue;
     try {
       const url = new URL(label);
-      if (url.protocol !== "https:" || !url.hostname || url.username || url.password) continue;
+      if (url.protocol !== "https:" || !url.hostname || /^\.+$/.test(url.hostname) || url.username || url.password) continue;
       if (end < match.index) parts.push({ text: text.slice(end, match.index) });
       parts.push({ text: label, href: url.href });
       end = match.index + label.length;

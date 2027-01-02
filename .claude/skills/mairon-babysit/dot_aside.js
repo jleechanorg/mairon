@@ -8,12 +8,10 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
   let stage = "OPEN";
   let draftSubmitted = false;
   let attachmentMode = null;
-  let effectiveMessage = message;
   let attached = [];
   let typed = false;
   let clearAttached = async () => {};
-  const started = Date.now();
-  const token = String(started) + "-" + String(Math.random()).slice(2);
+  const token = String(Date.now()) + "-" + String(Math.random()).slice(2);
   const unchanged = async () => {
     if (before !== await selection()) fail("FOCUS_CHANGED");
   };
@@ -37,11 +35,11 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
     }
     if (!tab) tab = await openTab(pinned || url);
     await unchanged();
-    const inspect = async (action, target = effectiveMessage, preCount = 0, onSubmit = null) => {
+    const inspect = async (action, target = message, preCount = 0, onSubmit = null) => {
       stage = action.toUpperCase();
       if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted && action !== "receipt"};
       if (onSubmit) onSubmit();
-      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners, deadline}) => {
+      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners}) => {
         const here = location.href;
         if (pinned && here !== pinned) return {error:"DESTINATION"};
         if (here !== url && !/^https:\/\/chatgpt\.com\/dots\/[a-f0-9-]{36}~[a-f0-9]{32}$/.test(here))
@@ -87,12 +85,16 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
           own.forEach(b => b.click());
           return {left:chips.length, mine:own.length};
         }
+        const editorRich = !!editor.querySelector("img,video,[contenteditable=false]");
         if (action === "clear_typed") {
-          if (draft === target) { editor.focus({preventScroll:true}); document.execCommand("selectAll"); document.execCommand("delete"); }
+          if (draft !== target || editorRich || editor.querySelector(":not(p):not(br)")) return {ok:false};
+          editor.focus({preventScroll:true});
+          if (document.activeElement !== editor) return {ok:false};
+          document.execCommand("selectAll");
+          document.execCommand("delete");
           return {ok:true};
         }
         if (action === "clear_check") return {empty:!draft};
-        const editorRich = !!editor.querySelector("img,video,[contenteditable=false]");
         const rich = editorRich || chips.join("\n") !== attached.join("\n");
         if (action === "read") return {text:history.slice(-limit), destination:here};
         if (action === "classify") {
@@ -110,14 +112,12 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
           const buttons = [...document.querySelectorAll('button[aria-label="Send"]')]
             .filter(b => b.getClientRects().length && !b.disabled);
           if (rich || draft !== target || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
-          const late = deadline && Date.now() > deadline ? "SIGNED_URL_EXPIRED"
-            : attached.length && (own.length !== 1 || document.querySelector(busySelector)) ? "ATTACH_NOT_READY" : null;
-          if (late) return {error:late};
+          if (attached.length && (own.length !== 1 || document.querySelector(busySelector))) return {error:"ATTACH_NOT_READY"};
           buttons[0].click();
           return {preCount:nonEd(target)};
         }
         return {sent:!draft && !editorRich && !chips.length && nonEd(target) > preCount};
-      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : null, banners: attachment?.banners ?? 0, deadline: attachmentMode?.startsWith("signed") ? started + attachment.fallbackMs : 0});
+      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : null, banners: attachment?.banners ?? 0});
       await unchanged();
       return state;
     };
@@ -127,15 +127,9 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       ready = await inspect("read");
     }
     if (ready.error || message === null) return result({...ready,unsent:true});
-    if (attachment && attachment.fallbackText && !attachment.base64) {
-      effectiveMessage = message + "\n\n" + attachment.fallbackText;
-      attachmentMode = "signed_gcs_link";
-    }
-    const plan = await inspect("classify", effectiveMessage);
+    const plan = await inspect("classify", message);
     if (plan.error) return result({...plan,unsent:true,...(attachmentMode ? {attachmentMode} : {})});
     let msgPreCount = plan.preMsgCount;
-    if (plan.mode === "different" && /private signed GCS link|[?&](X-Goog-)?Signature=/i.test(plan.draft))
-      return result({error:"STALE_LINK_DRAFT",unsent:true,...(attachmentMode ? {attachmentMode} : {})});
     if (plan.mode === "different") {
       const sentDraft = await inspect("submit", plan.draft, 0, () => { draftSubmitted = true; });
       if (sentDraft.error) {
@@ -146,9 +140,9 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       const draftReceipt = await inspect("receipt", plan.draft, sentDraft.preCount);
       if (draftReceipt.error || draftReceipt.sent !== true)
         return result({error:draftReceipt.error || "DRAFT_SEND_UNVERIFIED",draftSubmitted,...(attachmentMode ? {attachmentMode} : {})});
-      msgPreCount += count(plan.draft, effectiveMessage);
+      msgPreCount += count(plan.draft, message);
     }
-    if (attachment && attachment.base64) {
+    if (attachment) {
       clearAttached = async () => {
         const first = await inspect("attach_clear");
         if (first.error) return false;
@@ -175,28 +169,22 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       if (attachErr) {
         if (!injected.error && !(await clearAttached()))
           return result({error:attachErr === "ATTACH_OWNERSHIP_UNPROVEN" ? attachErr : "ATTACH_CLEANUP",unsent:!draftSubmitted,draftSubmitted});
-        attached = [];
-        if (!attachment.fallbackText || injected.error === "ATTACH_STALE" || plan.mode === "same")
-          return result({error:attachErr,unsent:!draftSubmitted,draftSubmitted});
-        if (Date.now() - started > attachment.fallbackMs)
-          return result({error:"SIGNED_URL_EXPIRED",unsent:!draftSubmitted,draftSubmitted});
-        effectiveMessage = message + "\n\n" + attachment.fallbackText;
-        attachmentMode = "signed_gcs_fallback";
+        return result({error:attachErr,unsent:!draftSubmitted,draftSubmitted});
       } else {
         attachmentMode = "upload";
       }
     }
     if (plan.mode !== "same") {
-      const prepared = await inspect("prepare", effectiveMessage, msgPreCount);
+      const prepared = await inspect("prepare", message, msgPreCount);
       if (prepared.error) {
         await clearAttached();
         return result({...prepared,unsent:!draftSubmitted,draftSubmitted,...(attachmentMode ? {attachmentMode} : {})});
       }
       stage = "INSERT";
-      await tab.keyboard.insertText(effectiveMessage);
+      await tab.keyboard.insertText(message);
       typed = true;
     }
-    const submitted = await inspect("submit", effectiveMessage);
+    const submitted = await inspect("submit", message);
     if (submitted.error) {
       if (typed && attachmentMode) {
         await inspect("clear_typed");
@@ -207,7 +195,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       return result({...submitted,unsent:!draftSubmitted,draftSubmitted,...(attachmentMode ? {attachmentMode} : {})});
     }
     await sleep(2500);
-    const receipt = await inspect("receipt", effectiveMessage, submitted.preCount);
+    const receipt = await inspect("receipt", message, submitted.preCount);
     result({...receipt,draftMode:plan.mode,draftSubmitted,...(attachmentMode ? {attachmentMode} : {})});
   } catch (e) {
     const code = ["AMBIGUOUS_TAB","FOREGROUND","FOCUS_CHANGED"].includes(e.message) ? e.message : stage + "_FAILED";

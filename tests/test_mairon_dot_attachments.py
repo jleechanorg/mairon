@@ -1,5 +1,4 @@
-"""Deterministic offline tests for Dot Aside attachments and signed GCS fallback."""
-from datetime import datetime, timezone
+"""Deterministic offline tests for Dot Aside attachments."""
 import hashlib
 import json
 import os
@@ -14,41 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / ".claude/skills/mai
 import dot_aside as dot
 import dot_aside_attachments as att
 sys.path.pop(0)
-
-NOW = datetime(2027, 1, 1, 12, 0, 0, tzinfo=timezone.utc).timestamp()
-
-
-def make_v4_url(
-    *,
-    scheme="https",
-    host="storage.googleapis.com",
-    path="/mairon-private-handoff/report.png",
-    date="20270101T115500Z",
-    expires="1800",
-    algo="GOOG4-RSA-SHA256",
-    extra="",
-):
-    qs = (
-        f"X-Goog-Algorithm={algo}"
-        "&X-Goog-Credential=svc%40proj.iam.gserviceaccount.com%2F20270101%2Fauto%2Fstorage%2Fgoog4_request"
-        f"&X-Goog-Date={date}"
-        f"&X-Goog-Expires={expires}"
-        "&X-Goog-SignedHeaders=host"
-        "&X-Goog-Signature=deadbeef0123456789"
-    )
-    if extra:
-        qs += "&" + extra
-    return f"{scheme}://{host}{path}?{qs}"
-
-
-def make_v2_url(*, expires=int(NOW + 900), host="storage.googleapis.com"):
-    return (
-        f"https://{host}/mairon-private/handoff.pdf"
-        "?GoogleAccessId=svc%40proj.iam.gserviceaccount.com"
-        f"&Expires={expires}"
-        "&Signature=abcdef123456"
-    )
-
 
 TAB_ATTACH = """
 const test = JSON.parse(process.env.CASE);
@@ -113,7 +77,8 @@ const sleep=async()=>{};
 const attachBrowserTab=async()=>({
   evaluate:(fn,args)=>fn(args),
   keyboard:{insertText:async text=>{editor.innerText=text;
-    if(test.expireAfterTyping){const now=Date.now; Date.now=()=>now()+1e10;}}}});
+    if(test.richAfterTyping) test.rich=true;
+    if(test.focusLostAfterTyping) editor.focus=()=>{document.activeElement=null};}}});
 const openTab=async()=>({evaluate:(fn,args)=>fn(args)});
 """
 
@@ -157,79 +122,8 @@ class AttachmentValidationTests(unittest.TestCase):
                 att.validate_local_attachment(big)
             self.assertEqual(ctx.exception.code, "ATTACH_TOO_LARGE")
 
-    def test_validate_signed_gcs_url_accepts_v4_v2_and_subdomain(self):
-        meta_v4 = att.validate_signed_gcs_url(make_v4_url(), now=NOW)
-        self.assertEqual(meta_v4["version"], "v4")
-        self.assertEqual(meta_v4["ttl_seconds"], 1800)
-        self.assertEqual(meta_v4["remaining_seconds"], 1500)
-        self.assertNotIn("deadbeef", json.dumps(meta_v4))
-
-        meta_sub = att.validate_signed_gcs_url(
-            make_v4_url(host="my-bucket.storage.googleapis.com", path="/a/b.png"),
-            now=NOW,
-        )
-        self.assertEqual(meta_sub["host"], "my-bucket.storage.googleapis.com")
-
-        meta_v2 = att.validate_signed_gcs_url(make_v2_url(), now=NOW)
-        self.assertEqual(meta_v2["version"], "v2")
-        self.assertEqual(meta_v2["remaining_seconds"], 900)
-
-    def test_validate_signed_gcs_url_fails_closed(self):
-        cases = [
-            ("SIGNED_URL_INVALID", ""),
-            ("SIGNED_URL_INVALID", make_v4_url() + "\n"),
-            ("SIGNED_URL_SCHEME", make_v4_url(scheme="http")),
-            ("SIGNED_URL_SCHEME", "file:///tmp/secret.png"),
-            ("SIGNED_URL_SCHEME", "gs://bucket/file.png"),
-            ("SIGNED_URL_HOST", make_v4_url(host="evil.example.com")),
-            ("SIGNED_URL_HOST", make_v4_url(host="storage.googleapis.com:8443")),
-            ("SIGNED_URL_INVALID", "https://user:pass@storage.googleapis.com/b/f.png?a=1"),
-            ("SIGNED_URL_INVALID", make_v4_url() + "#frag"),
-            ("SIGNED_URL_PATH", make_v4_url(path="/")),
-            ("SIGNED_URL_PATH", make_v4_url(path="/folder/")),
-            ("SIGNED_URL_UNSIGNED", "https://storage.googleapis.com/b/f.png"),
-            ("SIGNED_URL_NOT_PRIVATE", make_v4_url(extra="acl=public-read")),
-            ("SIGNED_URL_NOT_PRIVATE", make_v4_url(extra="public=true")),
-            ("SIGNED_URL_AMBIGUOUS", make_v4_url(extra="X-Goog-Expires=10")),
-            ("SIGNED_URL_INVALID", make_v4_url(algo="AWS4-HMAC-SHA256")),
-            ("SIGNED_URL_FUTURE", make_v4_url(date="20270101T130000Z")),
-            ("SIGNED_URL_TTL_INVALID", make_v4_url(expires="7200")),
-            ("SIGNED_URL_EXPIRED", make_v4_url(date="20270101T100000Z", expires="1800")),
-            ("SIGNED_URL_EXPIRED", make_v2_url(expires=int(NOW - 1))),
-            ("SIGNED_URL_TTL_INVALID", make_v2_url(expires=int(NOW + 7200))),
-        ]
-        for expected_code, bad_url in cases:
-            with self.subTest(expected_code=expected_code, bad_url=bad_url[:60]):
-                with self.assertRaises(att.AttachmentError) as ctx:
-                    att.validate_signed_gcs_url(bad_url, now=NOW)
-                self.assertEqual(ctx.exception.code, expected_code)
-
-    def test_resolve_attachment_plan_modes(self):
-        self.assertIsNone(att.resolve_attachment_plan())
-        with TemporaryDirectory() as tmp:
-            file_path = Path(tmp) / "shot.png"
-            file_path.write_bytes(b"pngbytes")
-            signed = make_v4_url()
-
-            upload_only = att.resolve_attachment_plan(file_path, None, now=NOW)
-            self.assertEqual(upload_only["mode"], "upload_only")
-            self.assertIsNone(upload_only["fallbackText"])
-
-            signed_only = att.resolve_attachment_plan(None, signed, now=NOW)
-            self.assertEqual(signed_only["mode"], "signed_gcs_link")
-            self.assertIsNone(signed_only["path"])
-            self.assertIn(signed, signed_only["fallbackText"])
-
-            both = att.resolve_attachment_plan(file_path, signed, now=NOW)
-            self.assertEqual(both["mode"], "upload_with_signed_fallback")
-            self.assertEqual(both["path"], str(file_path.resolve()))
-            self.assertNotIn(both["sha256"], both["fallbackText"])
-            self.assertEqual(both["data"], b"pngbytes")
-            self.assertIn(signed, both["fallbackText"])
-
-
 class AsideDotAttachmentFlowTests(unittest.TestCase):
-    def run_invoke(self, *, msg="check artifact", attach_file=None, signed_url=None, **case):
+    def run_invoke(self, *, msg="check artifact", attach_file=None, **case):
         self.captured_result = None
 
         def fake_aside(*args, script):
@@ -261,18 +155,7 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 patch.object(dot, "frontmost_app", return_value="cmux"), \
                 patch.object(dot, "aside", fake_aside):
             dot.invoke("test", None, 1000)
-            signed_file = None
-            if signed_url is not None:
-                signed_file = Path(tmp) / "signed.url"
-                signed_file.write_text(signed_url, encoding="utf-8")
-            return dot.invoke(
-                "test",
-                msg,
-                1000,
-                attachment_path=attach_file,
-                signed_url_file=signed_file,
-                now=NOW,
-            )
+            return dot.invoke("test", msg, 1000, attachment_path=attach_file)
 
     def assert_unverified_upload(self, **kwargs):
         with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_ATTACHMENT_UNVERIFIED$"):
@@ -283,7 +166,7 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            self.assert_unverified_upload(attach_file=f, signed_url=make_v4_url())
+            self.assert_unverified_upload(attach_file=f)
             self.assertEqual(self.effects[:4], [1, 1, ["check artifact"], [["ok.png"]]])
 
     def test_upload_that_turns_busy_before_the_click_is_not_sent_or_left_typed(self):
@@ -294,25 +177,19 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                 self.run_invoke(attach_file=f, busyAtClick=True)
             self.assertEqual((self.effects[0], self.effects[5]), (0, ""))
 
-    def test_link_that_expires_before_the_click_is_not_sent_or_left_typed(self):
-        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_SIGNED_URL_EXPIRED$"):
-            self.run_invoke(signed_url=make_v4_url(), expireAfterTyping=True)
-        self.assertEqual((self.effects[0], self.effects[5]), (0, ""))
+    def test_changed_or_unfocused_composer_is_left_untouched(self):
+        with TemporaryDirectory() as tmp:
+            f = Path(tmp) / "ok.png"
+            f.write_bytes(b"img")
+            for case in (dict(richAfterTyping=True), dict(busyAtClick=True, focusLostAfterTyping=True),
+                         dict(busyAtClick=True, stuckText=True)):
+                with self.subTest(case=case):
+                    with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_DRAFT_CLEAR_FAILED$"):
+                        self.run_invoke(attach_file=f, **case)
+                    self.assertEqual(self.effects[0], 0)
+                    self.assertIn("check artifact", self.effects[5])
 
-    def test_failed_clear_of_typed_text_is_reported(self):
-        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_DRAFT_CLEAR_FAILED$"):
-            self.run_invoke(signed_url=make_v4_url(), expireAfterTyping=True, stuckText=True)
-        self.assertEqual(self.effects[0], 0)
-
-    def test_older_link_draft_is_never_auto_sent(self):
-        for draft in ("old\n\nAttachment (private signed GCS link):\nx", "see " + make_v4_url()):
-            for kwargs in (dict(), dict(signed_url=make_v4_url(path="/b/new.png"))):
-                with self.subTest(draft=draft[:12], link=bool(kwargs)):
-                    with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_STALE_LINK_DRAFT$"):
-                        self.run_invoke(draft=draft, **kwargs)
-                    self.assertEqual((self.effects[0], self.effects[5]), (0, draft))
-
-    def test_chip_not_proven_ours_is_left_alone_and_blocks_fallback(self):
+    def test_chip_not_proven_ours_is_left_alone_and_blocks_send(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
@@ -322,13 +199,9 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
             ]:
                 with self.subTest(case=case):
                     with self.assertRaisesRegex(SystemExit, f"^DOT_ASIDE_{code}$"):
-                        self.run_invoke(attach_file=f, signed_url=make_v4_url(), **case)
+                        self.run_invoke(attach_file=f, **case)
                     self.assertEqual(self.effects[0], 0)
                     self.assertEqual(self.effects[4], left)
-
-    def test_nearly_expired_link_is_rejected(self):
-        with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_SIGNED_URL_EXPIRED$"):
-            self.run_invoke(signed_url=make_v2_url(expires=int(NOW + 200)))
 
     def test_old_banner_text_in_history_is_not_a_failure(self):
         with TemporaryDirectory() as tmp:
@@ -348,14 +221,14 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
-            for kwargs in (dict(), dict(attach_file=f, signed_url=make_v4_url())):
+            for kwargs in (dict(), dict(attach_file=f)):
                 with self.subTest(upload=bool(kwargs)):
                     with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_DRAFT$"):
                         self.run_invoke(staleChips=["theirs.pdf"], **kwargs)
                     self.assertEqual(self.effects[:2], [0, 0])
                     self.assertEqual(self.effects[4], ["theirs.pdf"])
 
-    def test_failed_upload_sends_nothing_without_fallback(self):
+    def test_failed_upload_sends_nothing(self):
         with TemporaryDirectory() as tmp:
             f = Path(tmp) / "ok.png"
             f.write_bytes(b"img")
@@ -374,43 +247,6 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
                     self.assertEqual(self.effects[0], 0)
                     if not case.get("stuckChips"):
                         self.assertEqual(self.effects[4], [])
-
-    def test_failed_upload_falls_back_to_signed_link_without_a_chip(self):
-        signed = make_v4_url()
-        with TemporaryDirectory() as tmp:
-            f = Path(tmp) / "ok.png"
-            f.write_bytes(b"img")
-            for case in [
-                dict(ignoreFile=True),
-                dict(neverFinishes=True),
-                dict(attachBanner=att.ATTACHMENT_SIZE_ERROR_TEXT),
-                dict(fileInputCount=0),
-            ]:
-                with self.subTest(case=case):
-                    out = self.run_invoke(attach_file=f, signed_url=signed, **case)
-                    self.assertEqual(out, "DOT_SENT_VERIFIED")
-                    self.assertEqual(self.captured_result["attachmentMode"], "signed_gcs_fallback")
-                    self.assertEqual(self.effects[0], 1)
-                    self.assertEqual(self.effects[3], [[]])
-                    self.assertIn(signed, self.effects[2][0])
-
-    def test_signed_url_only_skips_file_input(self):
-        signed = make_v4_url()
-        out = self.run_invoke(signed_url=signed, fileInputCount=0)
-        self.assertEqual(out, "DOT_SENT_VERIFIED")
-        self.assertEqual(self.captured_result["attachmentMode"], "signed_gcs_link")
-        self.assertEqual(self.effects[:2], [1, 0])
-        self.assertIn(signed, self.effects[2][0])
-
-    def test_expired_signed_url_rejected_before_cli(self):
-        with TemporaryDirectory() as tmp, \
-                patch.object(dot, "STATE", Path(tmp)), \
-                patch.object(dot, "aside") as cli:
-            expired = Path(tmp) / "expired.url"
-            expired.write_text(make_v2_url(expires=int(NOW - 5)), encoding="utf-8")
-            with self.assertRaisesRegex(SystemExit, "^DOT_ASIDE_SIGNED_URL_EXPIRED$"):
-                dot.invoke("test", "hello", 1000, signed_url_file=expired, now=NOW)
-            cli.assert_not_called()
 
 
 if __name__ == "__main__":

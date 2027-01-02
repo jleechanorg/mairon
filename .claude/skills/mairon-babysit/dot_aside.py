@@ -11,11 +11,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import time
 
 from cloud import frontmost_app
-from dot_aside_attachments import (MIN_SIGNED_URL_REMAINING_SECONDS, AttachmentError,
-                                   resolve_attachment_plan)
+from dot_aside_attachments import AttachmentError, validate_local_attachment
 
 STATE = Path.home() / ".local/state/mairon-babysit"
 
@@ -53,24 +51,14 @@ def binding(account):
     return accounts[0], live[0], expected, url
 
 
-def _load_attachment_plan(attachment_path=None, signed_url_file=None, *, now=None):
-    signed_url = None
-    if signed_url_file is not None:
-        url_path = Path(signed_url_file).expanduser()
-        require(url_path.is_file(), "SIGNED_URL_FILE_MISSING")
-        signed_url = url_path.read_text(encoding="utf-8").strip()
-        require(signed_url, "SIGNED_URL_INVALID")
-    try:
-        return resolve_attachment_plan(attachment_path, signed_url, now=now)
-    except AttachmentError as exc:
-        raise SystemExit("DOT_ASIDE_" + exc.code) from None
-
-
-def invoke(account, message, limit, attachment_path=None, signed_url_file=None, *, now=None):
-    plan = None
-    if attachment_path is not None or signed_url_file is not None:
+def invoke(account, message, limit, attachment_path=None):
+    attachment = None
+    if attachment_path is not None:
         require(message is not None, "ATTACHMENT_REQUIRES_SEND")
-        plan = _load_attachment_plan(attachment_path, signed_url_file, now=now)
+        try:
+            attachment = validate_local_attachment(attachment_path)
+        except AttachmentError as exc:
+            raise SystemExit("DOT_ASIDE_" + exc.code) from None
     user, profile, expected, url = binding(account)
     require(re.fullmatch(r"[a-zA-Z0-9_-]+", profile), "PROFILE_INVALID")
     # One writer per profile across scheduled and manual dispatch (mairon-steer step 3).
@@ -86,25 +74,15 @@ def invoke(account, message, limit, attachment_path=None, signed_url_file=None, 
         if pinned is not None:
             require(pinned == url or re.fullmatch(r"https://chatgpt\.com/dots/[a-f0-9-]{36}~[a-f0-9]{32}", pinned),
                     "DESTINATION")
-        js_attachment = None
-        intent_suffix = ""
-        if plan is not None:
-            js_attachment = {"fallbackText": plan["fallbackText"]}
-            if plan.get("signedMeta"):
-                # Recheck after waiting for the lock; leave the reader time to open the link.
-                left = plan["signedMeta"]["expires_at"] - (time.time() if now is None else now)
-                require(left >= MIN_SIGNED_URL_REMAINING_SECONDS, "SIGNED_URL_EXPIRED")
-                js_attachment["fallbackMs"] = int((left - MIN_SIGNED_URL_REMAINING_SECONDS) * 1000)
-            if plan["path"]:
-                # Bytes are injected in the page: Aside setInputFiles rejects outside paths (orch-ff24).
-                js_attachment.update(
-                    name=plan["name"],
-                    type=mimetypes.guess_type(plan["name"])[0] or "application/octet-stream",
-                    base64=base64.b64encode(plan["data"]).decode("ascii"))
-            intent_suffix = json.dumps([plan["mode"], plan.get("sha256"), plan.get("signedMeta", {}).get("path") if plan.get("signedMeta") else None])
         params_dict = dict(front=front, expected=expected, url=url, pinned=pinned, message=message, limit=limit)
-        if js_attachment is not None:
-            params_dict["attachment"] = js_attachment
+        intent_suffix = ""
+        if attachment is not None:
+            # Bytes are injected in the page: Aside setInputFiles rejects outside paths (orch-ff24).
+            params_dict["attachment"] = dict(
+                name=attachment["name"],
+                type=mimetypes.guess_type(attachment["name"])[0] or "application/octet-stream",
+                base64=base64.b64encode(attachment["data"]).decode("ascii"))
+            intent_suffix = attachment["sha256"]
         params = json.dumps(params_dict)
         # The CLI accepts one REPL statement per line. Keep message contents off argv.
         script = "await (" + " ".join(code.splitlines()) + ")(" + params + ")\n"
@@ -152,25 +130,20 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--account", required=True)
-    parser.add_argument("--attachment", default=None, help="Optional local attachment file (<= 20 MB)")
-    parser.add_argument(
-        "--signed-url-file",
-        default=None,
-        help="Optional file containing a private HTTPS signed GCS URL fallback",
-    )
+    parser.add_argument("--attachment", default=None, help="Optional local file to attach (<= 20 MB)")
     parser.add_argument("operation", choices=("read", "send-once"))
     parser.add_argument("value")
     args = parser.parse_args()
     try:
         if args.operation == "read":
-            require(args.attachment is None and args.signed_url_file is None, "ATTACHMENT_REQUIRES_SEND")
+            require(args.attachment is None, "ATTACHMENT_REQUIRES_SEND")
             n = int(args.value)
             require(n > 0, "INVALID_LIMIT")
             print(invoke(args.account, None, n))
         else:
             text = Path(args.value).read_text().strip()
             require(text, "EMPTY_MESSAGE")
-            print(invoke(args.account, text, 0, args.attachment, args.signed_url_file))
+            print(invoke(args.account, text, 0, args.attachment))
     except (KeyError, TypeError, ValueError, OSError, subprocess.TimeoutExpired):
         sys.exit("DOT_ASIDE_CONFIG_OR_RESULT_INVALID")
 

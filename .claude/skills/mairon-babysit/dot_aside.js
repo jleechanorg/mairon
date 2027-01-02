@@ -11,7 +11,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
   let attached = [];
   let typed = false;
   let sentBefore = [];
-  let clickedAt = 0;
+  let newestBefore = 0;
   let clearAttached = async () => {};
   const token = String(Date.now()) + "-" + String(Math.random()).slice(2);
   const unchanged = async () => {
@@ -41,7 +41,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
       stage = action.toUpperCase();
       if (before !== await selection()) return {error:"FOCUS_CHANGED",unsent:!draftSubmitted && action !== "receipt"};
       if (onSubmit) onSubmit();
-      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners, sentBefore, clickedAt}) => {
+      const state = await tab.evaluate(({field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file, banners, sentBefore, newestBefore}) => {
         const here = location.href;
         if (pinned && here !== pinned) return {error:"DESTINATION"};
         if (here !== url && !/^https:\/\/chatgpt\.com\/dots\/[a-f0-9-]{36}~[a-f0-9]{32}$/.test(here))
@@ -62,15 +62,17 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
         const chipButtons = [...document.querySelectorAll(chipSelector)];
         const chips = chipButtons.map(b => b.getAttribute("aria-label").slice(7));
         const own = chipButtons.filter(b => b.getAttribute("data-mairon-attempt") === token);
-        const messageIds = () => [...document.querySelectorAll("article[data-message-id]")].map(a => a.getAttribute("data-message-id"));
+        const messages = () => [...document.querySelectorAll("article[data-message-id]")];
+        const messageId = a => a.getAttribute("data-message-id");
+        const sentAt = a => Date.parse(a.querySelector("time[datetime]")?.getAttribute("datetime")) || 0;
         if (action === "attach_receipt") {
-          const squash = s => (s || "").replace(/\s+/g, "");
-          const found = [...document.querySelectorAll('article[data-message-id][data-dot-quote-author="You"]')].filter(a =>
-            !sentBefore.includes(a.getAttribute("data-message-id")) &&
-            Date.parse(a.querySelector("time[datetime]")?.getAttribute("datetime")) > clickedAt - 60000 &&
-            squash(a.querySelector("[data-fitted-message-text]")?.textContent) === squash(target) &&
-            [...a.querySelectorAll("[data-attachment-id] img")].some(i => i.getAttribute("alt") === file));
-          return {confirmed:found.length === 1};
+          const all = messages();
+          const anchor = all.reduce((last, a, i) => sentBefore.includes(messageId(a)) ? i : last, -1);
+          const fresh = all.slice(anchor + 1).filter(a => a.getAttribute("data-dot-quote-author") === "You");
+          const [only] = fresh;
+          return {confirmed:anchor >= 0 && fresh.length === 1 && sentAt(only) > newestBefore &&
+            only.querySelector("[data-fitted-message-text]")?.textContent.trim() === target &&
+            [...only.querySelectorAll("[data-attachment-id] img")].some(i => i.getAttribute("alt") === file)};
         }
         if (action === "attach_inject") {
           const inputs = [...document.querySelectorAll(fileInput)];
@@ -125,12 +127,12 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
             .filter(b => b.getClientRects().length && !b.disabled);
           if (rich || draft !== target || buttons.length !== 1) return {error:"DRAFT_UNVERIFIED"};
           if (attached.length && (own.length !== 1 || document.querySelector(busySelector))) return {error:"ATTACH_NOT_READY"};
-          const sent = attached.length ? {sentBefore:messageIds(), clickedAt:Date.now()} : {};
+          const sent = attached.length ? {sentBefore:messages().map(messageId), newestBefore:Math.max(0, ...messages().map(sentAt))} : {};
           buttons[0].click();
           return {preCount:nonEd(target), ...sent};
         }
         return {sent:!draft && !editorRich && !chips.length && nonEd(target) > preCount};
-      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : action === "attach_receipt" ? attachment.name : null, banners: attachment?.banners ?? 0, sentBefore, clickedAt});
+      }, {field, fileInput, chipSelector, busySelector, token, sizeBanner, expected, url, pinned, action, target, limit, preCount, attached, file: action === "attach_inject" ? attachment : action === "attach_receipt" ? attachment.name : null, banners: attachment?.banners ?? 0, sentBefore, newestBefore});
       await unchanged();
       return state;
     };
@@ -211,7 +213,7 @@ async ({url, pinned, front, expected, limit, message, attachment = null}) => {
     const receipt = await inspect("receipt", message, submitted.preCount);
     if (attachmentMode && receipt.sent === true) {
       stage = "ATTACH_RECEIPT";
-      ({sentBefore, clickedAt} = submitted);
+      ({sentBefore, newestBefore} = submitted);
       for (let i=0; i < 10 && !receipt.attachmentReceipt; i++) {
         if (i) await sleep(1000);
         receipt.attachmentReceipt = (await inspect("attach_receipt", message)).confirmed === true;

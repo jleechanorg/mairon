@@ -19,10 +19,12 @@ const test = JSON.parse(process.env.CASE);
 const url = "https://chatgpt.com/dots/home";
 let body = test.body ?? "history", clicks=0, injects=0, reads=0;
 const sentTexts = [], sentChips = [], articles = [];
-const article=(id,author,text,names,age=0)=>({
+let seq=0;
+const article=(id,author,text,names,age=0,at=new Date(Date.now()-age+(seq++)).toISOString())=>({
   getAttribute:k=>({"data-message-id":id,"data-dot-quote-author":author})[k],
-  querySelector:s=>s.startsWith("time")?{getAttribute:()=>new Date(Date.now()-age).toISOString()}:{textContent:text},
+  querySelector:s=>s.startsWith("time")?{getAttribute:()=>at}:{textContent:text},
   querySelectorAll:()=>names.map(n=>({getAttribute:()=>n}))});
+if(!test.noHistory) articles.push(article("old","jlc","earlier reply",[],60000));
 const node=name=>{const attrs={"aria-label":"Remove "+name};return {name,
   getAttribute:k=>attrs[k]??null, setAttribute:(k,v)=>{attrs[k]=v},
   click(){if(!test.stuckChips) chips=chips.filter(c=>c!==this)}}};
@@ -35,6 +37,8 @@ const button={getClientRects:()=>[1],click(){
   sentTexts.push(editor.innerText);
   sentChips.push(chips.map(c=>c.name));
   const names=test.dropAttachment?[]:chips.map(c=>c.name);
+  if(test.unrelatedOnly) articles.push(article("u"+clicks,"You",test.unrelatedOnly,["ok.png"],30000));
+  else
   articles.push(article("m"+clicks,"You",editor.innerText,names));
   if(test.unrelated) articles.push(article("u"+clicks,...test.unrelated.slice(0,2),["ok.png"],test.unrelated[2]));
   body+="\\n"+editor.innerText;
@@ -182,9 +186,15 @@ class AsideDotAttachmentFlowTests(unittest.TestCase):
 
     def test_filename_elsewhere_does_not_verify_a_dropped_attachment(self):
         for unrelated in (None, ["jlc-mini", "check artifact", 0], ["You", "other text", 0],
-                          ["You", "check artifact", 3_600_000]):
+                          ["You", "check artifact", 3_600_000], ["You", "check artifact", 0]):
             with self.subTest(unrelated=unrelated):
                 self.assert_upload(False, dropAttachment=True, unrelated=unrelated)
+
+    def test_receipt_needs_exact_text_newer_message_and_an_anchor(self):
+        # The page-wide text receipt passes, but the only new article differs by one space.
+        for case in (dict(unrelatedOnly="check  artifact", body="history"), dict(noHistory=True)):
+            with self.subTest(case=case):
+                self.assert_upload(False, **case)
 
     def test_upload_that_turns_busy_before_the_click_is_not_sent_or_left_typed(self):
         with TemporaryDirectory() as tmp:

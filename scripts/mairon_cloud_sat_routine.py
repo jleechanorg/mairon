@@ -18,7 +18,7 @@ import mairon_refill as refill
 import mairon_refill_live as live
 
 ORCH = Path(os.path.expanduser("~/.local/state/mairon-orch"))
-COORD = "surface:1000520190"
+COORD = "surface:1000520263"
 STAMP = ORCH / "cloud-sat-routine.json"
 
 

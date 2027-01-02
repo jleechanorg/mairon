@@ -31,8 +31,10 @@ test("manifest is MV3 v1.5.0 with a toolbar popup and keeps the Gemini Agent con
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(manifest.content_scripts[0].matches, [
     "https://gemini.google.com/agent",
+    "https://gemini.google.com/agent?*",
     "https://gemini.google.com/agent/*",
     "https://gemini.google.com/u/*/agent",
+    "https://gemini.google.com/u/*/agent?*",
     "https://gemini.google.com/u/*/agent/*",
   ]);
   assert.equal(manifest.action.default_popup, "popup.html");

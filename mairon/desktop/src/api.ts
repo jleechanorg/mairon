@@ -83,7 +83,7 @@ async function post(
   });
   if (response.ok) return response;
   const parsed: unknown = await response.json().catch(() => null);
-  const info = (parsed !== null && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
+  const info = (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}) as Record<string, unknown>;
   const req = body as Request;
   const notSent =
     (response.status === 503 || response.status === 409) &&
@@ -99,7 +99,7 @@ async function post(
     instinctOffline
       ? "destination is offline"
       : response.status === 409 && notSent
-        ? typeof info.error === "string" ? info.error : "Not sent"
+        ? typeof info.error === "string" && info.error.trim() ? info.error : "Not sent"
         : response.status === 409
           ? "The revision changed. Refresh to review the latest commit."
           : response.status === 422

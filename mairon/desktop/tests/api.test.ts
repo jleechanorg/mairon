@@ -80,3 +80,18 @@ test("a non-OK response whose body is JSON null still fails cleanly", async () =
   assert.equal(error.status, 503);
   assert.equal(error.notSent, false);
 });
+
+test("blank 409 not_sent error falls back to 'Not sent' and array error bodies normalize cleanly", async () => {
+  for (const badError of ["", "   "]) {
+    reply(409, { error: badError, not_sent: true, id: ID, lane: "dot" });
+    const err = await failure(chat({ op: "send", id: ID, lane: "dot", text: "hi" }));
+    assert.equal(err.status, 409);
+    assert.equal(err.notSent, true);
+    assert.equal(err.message, "Not sent");
+  }
+  reply(503, ["not-an-object"] as unknown as object);
+  const arrErr = await failure(chat({ op: "send", id: ID, lane: "dot", text: "hi" }));
+  assert.equal(arrErr.status, 503);
+  assert.equal(arrErr.notSent, false);
+  assert.deepEqual((arrErr as Error & { body: unknown }).body, {});
+});
